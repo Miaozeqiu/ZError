@@ -3,6 +3,7 @@
 import { normalizeThinkingOptions, resolveRuntimeModelId } from './protocol'
 import { resolveModelApiProtocol } from './configTypes'
 import type { AIModel, AIPlatform } from './configTypes'
+import { isZEPlatform, ZE_AI_BASE_URL } from './builtinPlatforms'
 export type ProviderMessage = { role: string; content?: unknown; tool_calls?: unknown[]; tool_call_id?: string; name?: string; [key: string]: unknown }
 export type ProviderRequest = { messages: ProviderMessage[]; tools?: unknown[]; stream?: boolean; model?: string }
 export type ProviderConfig = { baseUrl: string; apiKey: string; modelId?: string; model?: string; customHeaders?: Record<string, string>; temperature?: number; topP?: number; maxTokens?: number }
@@ -808,7 +809,49 @@ const {
 
 }
 
-export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform, 'apiProtocol'>): ProviderAdapter | null => {
+let zeBalanceRefreshAt = 0
+export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform, 'apiProtocol'> & { id?: string }): ProviderAdapter | null => {
+ if (isZEPlatform(platform)) {
+   const adapter = chatProvider(resolveRuntimeModelId(model), normalizeThinkingOptions(model))
+   const requestIds = new Map<string, string>()
+   return async (input, config, fetch, signal) => {
+     const auth = await import('../app/auth')
+     const { restoreAuthSession, authToken, openLoginDialog } = auth
+     if (signal.aborted) throw new DOMException('已停止', 'AbortError')
+     await restoreAuthSession()
+     if (signal.aborted) throw new DOMException('已停止', 'AbortError')
+     if (!authToken.value) {
+       openLoginDialog()
+       throw new Error('请先登录 ZError 后使用 ZE 默认AI平台，无需填写 API Key。')
+     }
+     const safeFetch: ProviderFetch = async (url, init) => {
+       const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(init.body || '')))))
+         .map(byte => byte.toString(16).padStart(2, '0')).join('')
+       if (!requestIds.has(hash)) requestIds.set(hash, crypto.randomUUID())
+       const headers = new Headers(init.headers)
+       headers.set('Idempotency-Key', requestIds.get(hash)!)
+       const response = await fetch(url, { ...init, headers: Object.fromEntries(headers.entries()) })
+       if (response.status === 401) {
+         auth.clearAuthSession()
+         openLoginDialog()
+       }
+       return response
+     }
+     const refreshBalance = () => {
+       if (Date.now() - zeBalanceRefreshAt < 5000) return
+       zeBalanceRefreshAt = Date.now()
+       void auth.fetchAuthUser().catch(() => {})
+     }
+     try {
+       const result = await adapter(input, { ...config, baseUrl: ZE_AI_BASE_URL, apiKey: authToken.value, customHeaders: {} }, safeFetch, signal)
+       if (Symbol.asyncIterator in result) {
+         return (async function* () { try { yield* result } finally { refreshBalance() } })()
+       }
+       refreshBalance()
+       return result
+     } catch (error) { refreshBalance(); throw error }
+   }
+ }
  const protocol = resolveModelApiProtocol(model, platform)
  if (protocol === 'custom' && model.jsCode?.trim()) return null
  const factory = protocol === 'anthropic' ? anthropicProvider : protocol === 'openai-response' ? responsesProvider : chatProvider

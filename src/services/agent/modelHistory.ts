@@ -2,6 +2,7 @@ import type { ImportTaskStep } from '../app/importTasks'
 import type { AgentChatMessage, AgentTranscriptItem } from './chatTypes'
 import { projectToolResult } from '../model/toolResultProjection'
 import { isWebsiteHostCommand } from './websiteRuntime/protocol'
+import { normalizeToolMessage } from './toolMessage'
 
 /** 落盘与近几轮回放的上限 */
 export const TOOL_ARGS_KEEP = 8000
@@ -81,6 +82,7 @@ export const assistantTurnToHistory = (
   message: AgentChatMessage,
   limits?: ClipLimits,
 ): ModelHistoryItem[] => {
+  message = normalizeToolMessage(message)
   if (message.transcript?.length) return clipTranscript(message.transcript, limits)
   const out: ModelHistoryItem[] = []
   const tools = replayableTools(message.steps)
@@ -169,6 +171,7 @@ const transcriptAsText = (items: AgentTranscriptItem[]) => {
 }
 
 export const messageHistoryText = (message: AgentChatMessage) => {
+  message = normalizeToolMessage(message)
   if (message.transcript?.length) {
     const spoken = String(message.content || '').trim()
     const tools = transcriptAsText(message.transcript)

@@ -1,4 +1,5 @@
 import { validateToolCall } from '../agent/core/tools'
+import { isZEPlatform } from './builtinPlatforms'
 import { createBuiltinProvider } from './providers'
 import { secureFetch } from '../security/secureFetch'
 import { redactNative } from '../security/secureStore'
@@ -285,7 +286,7 @@ export async function runTextModel(
     throw new Error('未找到模型所属平台')
   }
   const apiKey = modelConfigManager.getPlatformApiKey(platform)
-  if (!apiKey?.trim()) {
+  if (!apiKey?.trim() && !isZEPlatform(platform)) {
     throw new Error('当前平台还没有填写 API Key')
   }
 

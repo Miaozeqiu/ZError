@@ -320,7 +320,10 @@
                 <div v-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-thinking" role="status">正在监控视频，等待完成后继续任务</div>
                 <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
                 <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
-                <div v-if="message.error" class="chat-error">{{ message.error }}</div>
+                <template v-if="message.error">
+                  <div class="chat-error">{{ message.error }}</div>
+                  <ModelResponseHint :message="message.error" />
+                </template>
               </div>
             </div>
             <div class="chat-thread-spacer" aria-hidden="true"></div>
@@ -362,6 +365,7 @@ import type { HomeworkProgress } from '../../services/agent/homeworkProgress'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
 import { parseOptions } from '../../utils/question/quizPractice'
 import UnifiedContextMenu from '../../components/ui/UnifiedContextMenu.vue'
+import ModelResponseHint from '../../components/ui/ModelResponseHint.vue'
 import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
 import AgentQuizReview from './AgentQuizReview.vue'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
@@ -742,12 +746,14 @@ defineExpose({
 
 .user-bubble {
   max-width: 100%;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: var(--bg-tertiary, #e8e8ed);
-  font-size: 13px;
+  padding: 10px 16px;
+  border-radius: 22px;
+  background: var(--chat-user-bubble-bg, #e8f3fe);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
   line-height: 1.55;
-  color: var(--text-primary, #2d3748);
+  color: var(--chat-user-bubble-text, #0d274a);
   white-space: pre-wrap;
 }
 

@@ -1,6 +1,7 @@
 import type { AIPlatform, ModelSettings } from '../../model/configTypes'
 import type { CliHandler, CliHandlerGroup, CliParams } from '../contracts'
 import { requiredText, webUrl } from '../values'
+import { ZE_DEFAULT_PLATFORM_ID } from '../../model/builtinPlatforms'
 
 type Mutation = Exclude<keyof CliHandlerGroup<'models'>, 'models.list'>
 function mutateModel<M extends Mutation>(mutate: (settings: ModelSettings, p: CliParams<M>) => void): CliHandler<M> {
@@ -60,6 +61,9 @@ export const modelHandlers = {
   'models.platform_remove': mutateModel<'models.platform_remove'>((settings, p) => {
     const platform = platformOf(settings, p.platformId)
     if (platform.isRemote) throw new Error('不能删除远程供应商')
+    if (p.platformId === ZE_DEFAULT_PLATFORM_ID) {
+      settings.deletedPredefinedPlatforms = [...new Set([...(settings.deletedPredefinedPlatforms || []), p.platformId])]
+    }
     settings.platforms = settings.platforms.filter(row => row.id !== p.platformId)
     clearSelection(settings, new Set(platform.models.map(model => model.id)))
   }),

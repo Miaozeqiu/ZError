@@ -10,6 +10,7 @@ import type { SearchSettings } from '../searchProviders'
 import type { AIModel, AIPlatform, ApiProtocol, ModelSettings } from './configTypes'
 import { inferPlatformApiProtocol, isBuiltinApiProtocol, MAX_ANSWER_MODELS, modelHasVision } from './configTypes'
 import { REMOTE_MODELS_REQUEST_COOLDOWN_MS, sanitizeStoredPlatforms } from './configRemote'
+import { createZEDefaultPlatform, includeBuiltinPlatforms, ZE_DEFAULT_PLATFORM_ID, isZEPlatform, normalizeZEPlatform } from './builtinPlatforms'
 
 const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   selectedTextModel: null,
@@ -17,7 +18,7 @@ const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   selectedSummaryModel: null,
   selectedSummaryModels: [],
   selectedAgentModel: null,
-  platforms: [],
+  platforms: [createZEDefaultPlatform()],
   globalSettings: {
     timeout: 30000,
     retryCount: 10,
@@ -70,7 +71,7 @@ class ModelConfigManager {
       const saved = await readSecureDocument<ModelSettings>('model_settings', MODEL_SETTINGS_STORAGE_KEY)
       if (saved) {
         Object.assign(this.settings, { ...DEFAULT_MODEL_SETTINGS, ...saved,
-          platforms: sanitizeStoredPlatforms(saved.platforms || []) })
+          platforms: includeBuiltinPlatforms(sanitizeStoredPlatforms(saved.platforms || []), saved.deletedPredefinedPlatforms) })
         this.normalizeSelectedModels()
       }
       this.settings.deepseekApiKey ??= this.settings.platforms
@@ -288,6 +289,7 @@ class ModelConfigManager {
   }
 
   getPlatformApiKey(platform: AIPlatform): string {
+    if (isZEPlatform(platform)) return ''
     return usesSharedDeepSeekKey(platform) ? this.settings.deepseekApiKey || '' : platform.apiKey
   }
 
@@ -556,6 +558,7 @@ class ModelConfigManager {
       }
       const wasEnabled = platform.enabled !== false
       Object.assign(platform, updates)
+      if (isZEPlatform(platform)) Object.assign(platform, normalizeZEPlatform(platform))
       if (platform.isRemote && updates.baseUrl !== undefined) {
         platform.baseUrlOverride = platform.baseUrl === platform.remoteBaseUrl ? undefined : platform.baseUrl
       }
@@ -580,6 +583,9 @@ class ModelConfigManager {
   removePlatform(platformId: string): void {
     const duplicatedPlatforms = this.settings.platforms.filter(platform => platform.id === platformId)
     if (!duplicatedPlatforms.length) return
+    if (platformId === ZE_DEFAULT_PLATFORM_ID) {
+      this.settings.deletedPredefinedPlatforms = [...new Set([...(this.settings.deletedPredefinedPlatforms || []), platformId])]
+    }
 
     const duplicatedModelIds = new Set(duplicatedPlatforms.flatMap(platform => (platform.models || []).map(model => model.id)))
 
@@ -661,7 +667,7 @@ class ModelConfigManager {
    * 重置配置
    */
   reset(): void {
-    Object.assign(this.settings, DEFAULT_MODEL_SETTINGS, { deepseekApiKey: '' })
+    Object.assign(this.settings, JSON.parse(JSON.stringify(DEFAULT_MODEL_SETTINGS)), { deepseekApiKey: '' })
   }
 
   /**
@@ -682,7 +688,7 @@ class ModelConfigManager {
           ...DEFAULT_MODEL_SETTINGS,
           ...importedSettings,
           deepseekApiKey: this.settings.deepseekApiKey,
-          platforms: sanitizeStoredPlatforms(importedSettings.platforms || []),
+          platforms: includeBuiltinPlatforms(sanitizeStoredPlatforms(importedSettings.platforms || []), importedSettings.deletedPredefinedPlatforms),
         })
         this.normalizeSelectedModels()
       } else {

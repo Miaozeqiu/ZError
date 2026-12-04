@@ -141,7 +141,14 @@
         </div>
 
         <!-- API Key 配置 -->
-        <div class="detail-section">
+        <div v-if="isZEPlatform(selectedPlatform)" class="detail-section">
+          <h4 class="subsection-title">ZE 默认AI服务</h4>
+          <p class="model-list-hint">{{ isLoggedIn ? '已使用软件登录账户，无需填写 API Key 或 Base URL。' : '登录 ZError 后即可使用，无需填写 API Key 或 Base URL。' }}</p>
+          <button v-if="!isLoggedIn" type="button" class="connection-reset" @click="openLoginDialog">登录 ZError</button>
+          <p class="model-list-hint">按各模型的实际输入、输出和缓存用量消耗题库次数，小额消耗累计结算；请求前预占额度，结束后退回未使用部分。</p>
+          <a class="connection-reset" href="https://webapi.zerrorai.com/ai/pricing" target="_blank" rel="noopener noreferrer">查看各模型价格和次数折算</a>
+        </div>
+        <div v-else class="detail-section">
           <h4 class="subsection-title">API 配置</h4>
           <div class="form-group">
             <div class="form-label-row">
@@ -236,7 +243,7 @@
               <!-- 模型分类筛选 -->
               <ModelCategorySwitch v-model="selectedCategory" />
               <!-- 添加模型按钮 -->
-              <button class="icon-action-btn icon-action-btn--add icon-action-btn--model-add" @click="openQuickAdd" title="添加模型">
+              <button v-if="!isZEPlatform(selectedPlatform)" class="icon-action-btn icon-action-btn--add icon-action-btn--model-add" @click="openQuickAdd" title="添加模型">
                 <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="20" height="20">
                   <path d="M544.256 480.256h307.2a32.256 32.256 0 0 1 0 64h-307.2v307.2a32.256 32.256 0 0 1-64 0v-307.2h-307.2a32.256 32.256 0 1 1 0-64h307.2v-307.2a32.256 32.256 0 1 1 64 0z" fill="currentColor"/>
                 </svg>
@@ -392,6 +399,8 @@
 
 <script setup lang="ts">
 import { MAX_ANSWER_MODELS, modelConfigManager } from '../../services/model/config'
+import { isZEPlatform } from '../../services/model/builtinPlatforms'
+import { isLoggedIn, openLoginDialog } from '../../services/app/auth'
 import SecureSecretInput from '../../components/ui/SecureSecretInput.vue'
 import PlatformConfigDialog from './ModelSettings/PlatformConfigDialog.vue'
 import PlatformContextMenu from './ModelSettings/PlatformContextMenu.vue'

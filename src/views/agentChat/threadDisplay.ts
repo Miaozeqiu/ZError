@@ -1,6 +1,7 @@
 import type { AgentChatMessage, AgentChatSession, AgentQuizAttempt, AgentQuizAttemptRef } from '../../services/agent/chat'
 import { isFileAttachment, isImageAttachment } from '../../services/agent/chat'
 import { formatQuizAttempt } from '../../services/agent/quizAttemptText'
+import { normalizeToolMessage } from '../../services/agent/toolMessage'
 import type { ImportStepPreview, ImportTaskStep } from '../../services/app/importTasks'
 import { getQuizCards, getQuizTitle, parseMarkdownQuizzes, parseQuizCards, stripMarkdownQuizzes, type QuizCard } from '../../utils/question/quizPractice'
 
@@ -41,6 +42,7 @@ export const stepQuizCards = (message: AgentChatMessage) =>
     .flatMap((step) => quizCardsFor(step))
 
 export const displayAssistantContent = (message: AgentChatMessage) => {
+  message = normalizeToolMessage(message)
   const dumped = parseMarkdownQuizzes(message.content)
   if (!dumped.length) return message.content
   const stripped = stripMarkdownQuizzes(message.content, dumped)
@@ -81,6 +83,7 @@ export type AssistantTimelineBlock =
 
 /** 按工具调用时的正文位置穿插显示，避免工具全部挤在最前面。 */
 export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineBlock[] => {
+  message = normalizeToolMessage(message)
   const content = displayAssistantContent(message)
   const steps = visibleSteps(message.steps || [])
   if (!steps.length) {

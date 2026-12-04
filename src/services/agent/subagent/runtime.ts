@@ -2,7 +2,7 @@ import { createChatToolContext } from '../chatToolContextFactory'
 import { createHostToolRunner } from '../hostToolRunner'
 import { isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
 import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../toolDiscovery'
-import { toolRegistry } from '../core/tools'
+import { toolRegistry, validateToolCall } from '../core/tools'
 import { WEBSITE_HOST_TOOLS } from '../websiteRuntime/hostTools'
 import { websiteCheckpoints } from '../websiteRuntime/checkpoints'
 import { websitePrimaryHost } from '../websiteIdentity'
@@ -113,10 +113,18 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   const liveMessage = () =>
     sessions.value.find((item) => item.id === sessionId)
       ?.messages.find((message) => message.id === assistantId)
+  const currentCatalog = async () => await liveTools?.() ?? tools
   const run = createRunController({
     run: liveMessage()?.run || newRun(assistantId),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
+    validateTool: async call => {
+      const catalog = [...toolRegistry(await currentCatalog()).values()]
+      const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
+        ? modelAgentTools(catalog, liveSession(sessionId))
+        : [...new Map([...toolRegistry(catalog), ...toolRegistry(WEBSITE_HOST_TOOLS)]).values()]
+      return validateToolCall(available, call)
+    },
     prepareBrowser: async () => {
       const { ensureAgentBrowser } = await import('../agentBrowser')
       return ensureAgentBrowser(parentSessionId || sessionId)
@@ -263,7 +271,6 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     let startupContext = ''
 
     const projectTools = (available: unknown[]) => modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId))
-    const currentCatalog = async () => await liveTools?.() ?? tools
     const currentModelTools = async () => {
       const catalog = [...toolRegistry(await currentCatalog()).values()]
       return input.deferTools ? projectTools(catalog) : catalog

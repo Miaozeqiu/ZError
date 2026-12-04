@@ -104,14 +104,10 @@ const categories = [
   color: var(--text-primary);
 }
 
-.category-item.active {
-  background: var(--color-accent-light);
-  color: var(--color-accent);
-}
-
+.category-item.active,
 .category-item.active:hover {
-  background: var(--color-accent-light);
-  color: var(--color-accent);
+  background: var(--nav-item-bg-active);
+  color: var(--nav-item-text-active);
 }
 
 .category-icon {
@@ -140,7 +136,7 @@ const categories = [
 }
 .category-item.active .category-icon svg,
 .category-item.active .category-icon svg * {
-  color: var(--color-accent);
+  color: var(--nav-item-text-active);
 }
 
 .category-name {

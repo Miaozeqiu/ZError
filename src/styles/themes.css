@@ -4,7 +4,7 @@
 
 /* 主题系统 - CSS变量定义 */
 
-/* 浅色主题（默认）- macOS Monterey 风格 */
+/* 浅色主题（默认）- 中性灰白 */
 :root {
   /* 基础颜色 - macOS 原生配色 */
   --color-primary: #007aff;
@@ -30,7 +30,7 @@
   --general-settings-select-folder-btn-hover-border: var(--border-secondary);
 
   /* 平台开关颜色 */
-  --platform-toggle-bg: #e2e8f0;
+  --platform-toggle-bg: #e6e6e6;
   --platform-toggle-slider: #ffffff;
   --platform-toggle-active: #48bb78;
   --platform-toggle-active-hover: #38a169;
@@ -55,9 +55,9 @@
 
   /* 题目详情相关颜色 */
   --question-detail-search-placeholder: #9ca3af;
-  --question-detail-clear-btn-bg: #f3f4f6;
+  --question-detail-clear-btn-bg: #f4f4f4;
   --question-detail-clear-btn-text: #6b7280;
-  --question-detail-clear-btn-hover-bg: #e5e7eb;
+  --question-detail-clear-btn-hover-bg: #e7e7e7;
   --question-detail-clear-btn-hover-text: #374151;
   --question-detail-add-btn-bg: #10b981;
   --question-detail-add-btn-text: #ffffff;
@@ -88,10 +88,10 @@
 
   /* 复选框颜色 */
   --checkbox-bg: #ffffff;
-  --checkbox-border: #d1d5db;
+  --checkbox-border: #d5d5d5;
   --checkbox-checked-bg: #3b82f6;
   --checkbox-checked-border: #3b82f6;
-  --checkbox-hover-bg: #f9fafb;
+  --checkbox-hover-bg: #fafafa;
   --checkbox-hover-border: #9ca3af;
 
   /* 服务器切换按钮颜色 */
@@ -103,8 +103,8 @@
 
   /* 请求表格颜色 */
   --request-table-header-text: #868686;
-  --request-table-border: #f1f5f9;
-  --request-table-hover-bg: #f8fafc;
+  --request-table-border: #f1f1f1;
+  --request-table-hover-bg: #fafafa;
 
   /* 题库列表颜色 */
   --ql-th-text: #4f4f4f;
@@ -149,32 +149,32 @@
 
   /* 请求详情面板颜色 */
   --request-details-bg: #ffffff;
-  --request-details-border: #e2e8f0;
+  --request-details-border: #e6e6e6;
   --request-details-shadow: rgba(0, 0, 0, 0.1);
   --request-details-header-text: #2d3748;
   --request-details-back-btn-text: #666666;
-  --request-details-back-btn-hover: #e2e8f0;
+  --request-details-back-btn-hover: #e6e6e6;
   --request-details-tab-text: #4a5568;
   --request-details-tab-active: #f7c934;
   --request-details-section-title: #2d3748;
-  --request-details-section-border: #e2e8f0;
+  --request-details-section-border: #e6e6e6;
   --request-details-label-text: #4a5568;
   --request-details-value-text: #2d3748;
-  --request-details-headers-bg: #f8fafc;
-  --request-details-headers-border: #e2e8f0;
+  --request-details-headers-bg: #fafafa;
+  --request-details-headers-border: #e6e6e6;
   --request-details-headers-text: #4a5568;
   --request-details-headers-strong: #2d3748;
-  --request-details-code-bg: #f8fafc;
+  --request-details-code-bg: #fafafa;
   --request-details-code-text: #1e293b;
   --request-details-code-border: #dbe4f0;
-  --request-details-model-calling-bg: #f7fafc;
+  --request-details-model-calling-bg: #f8f8f8;
   --request-details-model-calling-text: #4a5568;
   --request-details-streaming-bg: #f0fff4;
   --request-details-streaming-border: #9ae6b4;
   --request-details-streaming-text: #22543d;
   --request-details-streaming-cursor: #38a169;
   --request-details-selected-bg: #ebf4ff;
-  --request-details-resizer-hover: #e2e8f0;
+  --request-details-resizer-hover: #e6e6e6;
   --request-details-resizer-active: #667eea;
   --multi-model-tab-bg: #f4f4f4;
   --multi-model-tab-text: #475569;
@@ -184,7 +184,7 @@
   --multi-model-tab-hover-border: #cbd5e1;
   --multi-model-tab-hover-text: #334155;
   --multi-model-tab-hover-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
-  --multi-model-tab-active-bg: #e2e8f0;
+  --multi-model-tab-active-bg: #e6e6e6;
   --multi-model-tab-active-border: #cbd5e1;
   --multi-model-tab-active-text: #1e293b;
   --multi-model-tab-active-shadow: 0 8px 18px rgba(15, 23, 42, 0.12);
@@ -209,29 +209,33 @@
 
   /* 模型响应卡片颜色 */
   --model-response-card-bg: #f4f4f4;
-  --model-response-card-divider: #e2e8f0;
+  --model-response-card-divider: #e6e6e6;
   --model-response-card-title: #2d3748;
   --model-response-card-muted-text: #4a5568;
   --model-response-card-success-text: #22c55e;
   --model-response-card-loading-border: #9ae6b4;
   --model-response-card-loading-shadow: 0 0 0 2px rgba(99, 102, 241, 0.08);
-  --model-response-card-spinner-track: #e2e8f0;
+  --model-response-card-spinner-track: #e6e6e6;
   --model-response-card-spinner-accent: #6366f1;
   --model-response-card-summary-bg: #f4f4f4;
   --model-response-card-summary-header-bg: #f4f4f4;
-  --model-response-card-summary-divider: #e2e8f0;
+  --model-response-card-summary-divider: #e6e6e6;
   --model-response-card-summary-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
   --model-response-card-summary-border: rgba(217, 119, 6, 0.18);
   --model-response-card-summary-accent: #b45309;
   --model-response-card-summary-tag-bg: rgba(217, 119, 6, 0.12);
   --model-response-card-summary-tag-text: #b45309;
 
-  /* 背景颜色 - macOS 原生灰白 */
-  --bg-primary: #f5f5f7;
+  /* 背景颜色 - 中性灰白，避免大面积背景偏蓝 */
+  --bg-primary: #f5f5f5;
   --bg-secondary: #ffffff;
-  --bg-tertiary: #e8e8ed;
-  --bg-sidebar: #f5f5f7;
+  --bg-tertiary: #e8e8e8;
+  --bg-sidebar: #f5f5f5;
   --bg-overlay: rgba(0, 0, 0, 0.4);
+
+  /* 用户消息气泡 */
+  --chat-user-bubble-bg: #e8f3fe;
+  --chat-user-bubble-text: #0d274a;
 
   /* 文字颜色 - macOS 原生黑灰 */
   --text-primary: #1d1d1f;
@@ -242,10 +246,10 @@
   --text-accent: #007aff;
 
   /* 边框颜色 - macOS 原生边框 */
-  --border-primary: #d2d2d7;
-  --border-secondary: #c7c7cc;
+  --border-primary: #d2d2d2;
+  --border-secondary: #c7c7c7;
   --border-focus: #007aff;
-  --border-color: #e5e5ea;
+  --border-color: #e5e5e5;
 
   /* 阴影 */
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.1);
@@ -260,10 +264,10 @@
   --color-info: #007aff;
 
   /* 交互状态 */
-  --hover-bg: #f7fafc;
-  --active-bg: #edf2f7;
+  --hover-bg: #f8f8f8;
+  --active-bg: #efefef;
   --selected-bg: #e3f2fd;
-  --disabled-bg: #e2e8f0;
+  --disabled-bg: #e6e6e6;
   --disabled-text: #a0aec0;
 
   /* 主要颜色映射 */
@@ -271,11 +275,11 @@
   --primary-hover: var(--color-primary-hover);
 
   /* 表格分割线 */
-  --table-divider: #e5e7eb;
-  --table-divider-hover: #d1d5db;
+  --table-divider: #e7e7e7;
+  --table-divider-hover: #d5d5d5;
   --table-divider-active: #93c5fd;
   --table-divider-selected: #bfdbfe;
-  --table-header-divider: #d1d5db;
+  --table-header-divider: #d5d5d5;
 
   /* 右键菜单相关颜色 */
   --context-menu-bg: rgba(255, 255, 255, 0.42);
@@ -293,8 +297,8 @@
   --nav-item-text: #858589;
   --nav-item-text-hover: #46464d;
   --nav-item-text-active: #29292d;
-  --nav-item-bg-hover: #ececef;
-  --nav-item-bg-active: #e7e7eb;
+  --nav-item-bg-hover: #ededed;
+  --nav-item-bg-active: #e7e7e7;
 
   /* 平台列表项颜色 */
   --platform-item-bg: transparent;
@@ -310,14 +314,14 @@
 
   /* 平台详情面板相关颜色 */
   --platform-detail-bg: #ffffff;
-  --platform-detail-border: #e2e8f0;
+  --platform-detail-border: #e6e6e6;
   --platform-detail-content-bg: #ffffff;
-  --platform-detail-section-border: #f7fafc;
+  --platform-detail-section-border: #f8f8f8;
   --platform-detail-header-text: #2d3748;
   --platform-detail-description-text: #718096;
   --platform-detail-form-label-text: #2d3748;
   --platform-detail-form-input-bg: #ffffff;
-  --platform-detail-form-input-border: #e2e8f0;
+  --platform-detail-form-input-border: #e6e6e6;
   --platform-detail-form-input-focus-border: #3182ce;
   --form-input-focus-border: #e3e3e3;
   --platform-detail-form-input-text: #2d3748;
@@ -344,8 +348,8 @@
   --dialog-button-primary-hover: #2563eb;
   --dialog-button-secondary-bg: #ffffff;
   --dialog-button-secondary-text: #374151;
-  --dialog-button-secondary-border: #d1d5db;
-  --dialog-button-secondary-hover-bg: #f9fafb;
+  --dialog-button-secondary-border: #d5d5d5;
+  --dialog-button-secondary-hover-bg: #fafafa;
   --dialog-button-secondary-hover-border: #9ca3af;
   --dialog-button-danger-bg: #d73a49;
   --dialog-button-danger-text: #ffffff;
@@ -357,11 +361,11 @@
 
   /* UpdateDialog 颜色变量 */
   --update-dialog-header-icon-bg: #fafafa;
-  --update-dialog-header-icon-border: #e5e7eb;
+  --update-dialog-header-icon-border: #e7e7e7;
   --update-dialog-header-icon-color: #f59e0b;
   --update-dialog-close-btn-bg: transparent;
   --update-dialog-close-btn-text: #6b7280;
-  --update-dialog-close-btn-hover-bg: #f3f4f6;
+  --update-dialog-close-btn-hover-bg: #f4f4f4;
   --update-dialog-close-btn-hover-text: #1f2937;
   --update-dialog-neutral-btn-bg: #e6e6e6;
   --update-dialog-neutral-btn-text: #4b5563;
@@ -381,58 +385,58 @@
   /* 平台配置对话框相关颜色 */
   --platform-config-dialog-bg: #ffffff;
   --platform-config-overlay-bg: rgba(0, 0, 0, 0.5);
-  --platform-config-dialog-border: #e2e8f0;
-  --platform-config-dialog-header-border: #e2e8f0;
+  --platform-config-dialog-border: #e6e6e6;
+  --platform-config-dialog-header-border: #e6e6e6;
   --platform-config-dialog-title-text: #2d3748;
   --platform-config-dialog-close-text: #718096;
-  --platform-config-dialog-close-hover-bg: #f7fafc;
+  --platform-config-dialog-close-hover-bg: #f8f8f8;
   --platform-config-dialog-close-hover-text: #2d3748;
   --platform-config-form-label-text: #2d3748;
-  --platform-config-form-input-border: #e2e8f0;
+  --platform-config-form-input-border: #e6e6e6;
   --platform-config-form-input-focus-border: #667eea;
-  --platform-config-btn-secondary-bg: #f7fafc;
+  --platform-config-btn-secondary-bg: #f8f8f8;
   --platform-config-btn-secondary-text: #4a5568;
-  --platform-config-btn-secondary-border: #e2e8f0;
+  --platform-config-btn-secondary-border: #e6e6e6;
   --platform-config-btn-secondary-hover-bg: #667eea;
   --platform-config-btn-secondary-hover-text: #ffffff;
-  --platform-config-icon-display-bg: #f7fafc;
-  --platform-config-icon-display-border: #e2e8f0;
+  --platform-config-icon-display-bg: #f8f8f8;
+  --platform-config-icon-display-border: #e6e6e6;
   --platform-config-icon-fallback-text: #718096;
   --platform-config-icon-dropdown-bg: #ffffff;
-  --platform-config-icon-dropdown-border: #e2e8f0;
+  --platform-config-icon-dropdown-border: #e6e6e6;
   --platform-config-icon-section-title-text: #718096;
-  --platform-config-icon-section-title-bg: #f7fafc;
+  --platform-config-icon-section-title-bg: #f8f8f8;
   --platform-config-icon-option-bg: #ffffff;
-  --platform-config-icon-option-border: #e2e8f0;
+  --platform-config-icon-option-border: #e6e6e6;
   --platform-config-icon-option-hover-border: #667eea;
   --platform-config-icon-option-hover-bg: #f0f4ff;
   --platform-config-icon-option-active-border: #667eea;
   --platform-config-icon-option-active-bg: #667eea;
   --platform-config-icon-option-active-text: #ffffff;
-  --platform-config-toggle-button-bg: #f7fafc;
+  --platform-config-toggle-button-bg: #f8f8f8;
   --platform-config-toggle-button-text: #4a5568;
-  --platform-config-toggle-button-border: #e2e8f0;
-  --platform-config-toggle-button-hover-bg: #edf2f7;
+  --platform-config-toggle-button-border: #e6e6e6;
+  --platform-config-toggle-button-hover-bg: #efefef;
   --platform-config-toggle-button-hover-border: #cbd5e0;
-  --platform-config-icon-picker-content-bg: #f7fafc;
-  --platform-config-icon-picker-content-border: #e2e8f0;
+  --platform-config-icon-picker-content-bg: #f8f8f8;
+  --platform-config-icon-picker-content-border: #e6e6e6;
   --platform-config-icon-category-title-text: #718096;
   --platform-config-error-text: #e53e3e;
   --platform-config-error-bg: #fed7d7;
 
   /* AboutApp 专用颜色变量（浅色模式） */
   --about-section-title-color: #2d3748;
-  --about-section-title-border: #e2e8f0;
+  --about-section-title-border: #e6e6e6;
   --about-text: #2d3748;
   --about-text-secondary: #4a5568;
   --about-card-bg: #ffffff;
-  --about-card-border: #e2e8f0;
+  --about-card-border: #e6e6e6;
   --about-card-hover-bg: #f4f4f4;
   --about-accent: #667eea;
   --about-accent-hover: #5a67d8;
   --about-link-icon-bg: #667eea;
   --about-debug-button-bg: #ffffff;
-  --about-debug-button-border: #e2e8f0;
+  --about-debug-button-border: #e6e6e6;
   --about-debug-button-color: #2d3748;
   --about-debug-button-hover-bg: #f4f4f4;
   --about-debug-button-hover-border: #667eea;
@@ -443,16 +447,16 @@
   /* QuestionEditor 专用颜色变量（浅色模式） */
   --question-editor-overlay-bg: rgba(0, 0, 0, 0.5);
   --question-editor-modal-bg: #ffffff;
-  --question-editor-header-border: #e2e8f0;
+  --question-editor-header-border: #e6e6e6;
   --question-editor-header-title: #2d3748;
   --question-editor-label-text: #374151;
   --question-editor-textarea-bg: #ffffff;
-  --question-editor-textarea-border: #d1d5db;
+  --question-editor-textarea-border: #d5d5d5;
   --question-editor-textarea-text: #2d3748;
   --question-editor-textarea-placeholder: #9ca3af;
   --question-editor-textarea-focus-border: var(--border-focus);
   --question-editor-textarea-focus-shadow: var(--border-focus);
-  --question-editor-actions-border: #e2e8f0;
+  --question-editor-actions-border: #e6e6e6;
   --question-editor-submit-bg: #5f83e7;
   --question-editor-submit-text: #ffffff;
   --question-editor-submit-hover-bg: #2563eb;
@@ -461,7 +465,7 @@
 
   --filetree-node-text: var(--text-primary);
   --filetree-node-hover-bg: var(--hover-bg);
-  --filetree-node-selected-bg: #f3f3f5;
+  --filetree-node-selected-bg: #f3f3f3;
   --filetree-node-dragover-bg: var(--filetree-node-selected-bg);
   --filetree-node-dragging-bg: var(--active-bg);
   --filetree-level-line-color: #dfdfdf;
@@ -713,6 +717,10 @@
   --bg-tertiary: #3a3a3c;
   --bg-sidebar: #1c1c1e;
   --bg-overlay: rgba(0, 0, 0, 0.6);
+
+  /* 用户消息气泡 */
+  --chat-user-bubble-bg: var(--bg-tertiary);
+  --chat-user-bubble-text: var(--text-primary);
 
   /* 文字颜色 - macOS Dark Mode */
   --text-primary: #f5f5f7;

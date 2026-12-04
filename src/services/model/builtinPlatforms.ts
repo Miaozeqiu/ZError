@@ -1,0 +1,53 @@
+import cheaptokensIcon from '../../assets/platforms/cheaptokens.svg?raw'
+import type { AIPlatform } from './configTypes'
+
+export const ZE_DEFAULT_PLATFORM_ID = 'ze-default'
+export const ZE_AI_BASE_URL = 'https://webapi.zerrorai.com/ai/v1'
+export const isZEPlatform = (platform?: { id?: string } | null) => platform?.id === ZE_DEFAULT_PLATFORM_ID
+
+export const ZE_DEFAULT_MODELS = [
+  ['deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
+  ['deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017'],
+  ['zai-org/GLM-5.3-Flash', 'GLM 5.3 Flash'],
+  ['kimi-k3.1-pro', 'Kimi K3.1 Pro'],
+  ['qwen3.8-max', 'Qwen 3.8 Max'],
+] as const
+
+export function normalizeZEPlatform(platform: AIPlatform): AIPlatform {
+  if (!isZEPlatform(platform)) return platform
+  const models = platform.models.filter(model => ZE_DEFAULT_MODELS.some(([id]) => id === (model.modelId || model.id)))
+  return { ...platform, baseUrl: ZE_AI_BASE_URL, remoteBaseUrl: ZE_AI_BASE_URL, baseUrlOverride: undefined,
+    apiKey: '', customHeaders: {}, apiProtocol: 'openai-chat', remoteApiProtocol: 'openai-chat', apiProtocolOverride: undefined,
+    models: (models.length ? models : createZEDefaultPlatform().models).map(model => ({ ...model, apiProtocol: 'openai-chat', jsCode: undefined })) }
+}
+
+export const createZEDefaultPlatform = (): AIPlatform => ({
+  id: ZE_DEFAULT_PLATFORM_ID,
+  name: 'ZE 默认AI平台',
+  displayName: 'ZE 默认AI平台',
+  baseUrl: ZE_AI_BASE_URL,
+  apiProtocol: 'openai-chat',
+  apiKey: '',
+  enabled: true,
+  isRemote: false,
+  models: ZE_DEFAULT_MODELS.map(([modelId, displayName]) => ({
+    id: `ze-default_${modelId}`, modelId, displayName, platformId: ZE_DEFAULT_PLATFORM_ID,
+    apiProtocol: 'openai-chat', category: 'text', maxTokens: 4096, temperature: 0.7, topP: 1,
+    enabled: true, supportsTools: true, hasVision: false, isRemote: false,
+  })),
+  url: 'https://tiku.zerrorai.com',
+  icon: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cheaptokensIcon)}`,
+})
+
+/** Add the built-in entry to older settings without replacing edits or deletions. */
+export function includeBuiltinPlatforms(platforms: AIPlatform[], deleted: string[] = []): AIPlatform[] {
+  if (platforms.some(platform => platform.id === ZE_DEFAULT_PLATFORM_ID)) {
+    return platforms.map(platform => {
+      if (!isZEPlatform(platform)) return platform
+      const defaults = createZEDefaultPlatform()
+      return normalizeZEPlatform({ ...platform, models: platform.models?.length ? platform.models : defaults.models })
+    })
+  }
+  if (deleted.includes(ZE_DEFAULT_PLATFORM_ID)) return platforms
+  return [...platforms, createZEDefaultPlatform()]
+}

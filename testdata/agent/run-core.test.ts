@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { newRun, transitionRun, interruptRun, classifyFailure, assertBudget, DEFAULT_RUN_LIMITS, verifyOperation } from '../../src/services/agent/core/run'
 import { createRunController } from '../../src/services/agent/core/controller'
+import { validateToolCall } from '../../src/services/agent/core/tools'
 const setup = (previous?: ReturnType<typeof newRun>) => {
   let snapshot = newRun('run', 1, previous)
   const abort = new AbortController()
@@ -11,6 +12,21 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('live validation rejects unavailable or invalid actions before creating an uncertain operation', async () => {
+    let snapshot = newRun('run')
+    const act = vi.fn(async () => '{"ok":true}')
+    const prepareBrowser = vi.fn(async () => 'tab')
+    const controller = createRunController({ run: snapshot, changed: value => { snapshot = value }, checkpoint: async () => {},
+      browserId: () => 'tab', prepareBrowser, signal: new AbortController().signal,
+      validateTool: call => validateToolCall([], call) })
+    controller.state('running')
+    expect(JSON.parse(await controller.execute(call('unloaded', 'browser_type'), act))).toMatchObject({ ok: false, reason: 'invalid', dispatched: false })
+    expect(snapshot.operations).toEqual([])
+    expect(act).not.toHaveBeenCalled()
+    expect(prepareBrowser).not.toHaveBeenCalled()
+    expect(newRun('resume', 2, snapshot).operations).toEqual([])
+    controller.dispose()
+  })
   it('records the course landing snapshot as a current-tab observation only after verified entry', async () => {
     const test = setup()
     const open = (id: string, opened: boolean) => test.controller.execute(call(id, 'browser_site_academy__open'), async () => JSON.stringify({

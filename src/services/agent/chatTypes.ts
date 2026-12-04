@@ -77,7 +77,7 @@ export interface AgentChatMessage {
   /** Redacted reasoning text returned by the model provider, for display. */
   reasoning?: string
   reasoningDurationMs?: number
-  kind?: 'watch'
+  kind?: 'watch' | 'tool'
   /** 发给模型的用户正文；监控钩子的展示文案和模型文案不同时才写 */
   modelContent?: string
   attachments?: AgentChatAttachment[]

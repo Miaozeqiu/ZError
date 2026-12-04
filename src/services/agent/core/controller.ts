@@ -7,6 +7,7 @@ const object = (raw: string): Record<string, any> => { try { const value = JSON.
 /** Mandatory lifecycle/receipt gates surround optional middleware; hooks cannot bypass them. */
 export const createRunController = (input: {
   run: RunCheckpoint; changed: (run: RunCheckpoint) => void; checkpoint: () => Promise<unknown>
+  validateTool?: (call: Readonly<CoreToolCall>) => string | undefined | Promise<string | undefined>
   browserId: () => string; prepareBrowser?: () => Promise<string>; browserTabs?: () => string[]; selectBrowser?: (id: string) => Promise<boolean>; signal: AbortSignal; limits?: RunLimits; middleware?: ToolMiddleware[]
 }) => {
   let run: RunCheckpoint = JSON.parse(JSON.stringify(input.run))
@@ -60,6 +61,11 @@ export const createRunController = (input: {
     dispose: () => input.signal.removeEventListener('abort', stop),
     context: () => `【宿主运行状态】${JSON.stringify({ runId: run.id, status: run.status, usage: run.usage, limits, needsObservation: run.needsObservation, unresolved: run.operations.filter(op => op.state === 'uncertain').map(op => ({ id: op.id, tool: op.tool, browserId: op.browserId })) })}`,
     execute: async (call: CoreToolCall, execute: (browserId?: string) => Promise<string>): Promise<string> => {
+      if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
+      // A tool rejected by the live registry never reached the browser. Validate
+      // before creating a pending action, including calls from package runners.
+      const invalid = input.validateTool ? await input.validateTool(call) : undefined
+      if (invalid) return JSON.stringify({ ok: false, reason: 'invalid', dispatched: false, error: invalid })
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
       const internal = isWebsiteHostCommand(call.name)
       // Deterministic package commands have their own invocation limit; one model tool

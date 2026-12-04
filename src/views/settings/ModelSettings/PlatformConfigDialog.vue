@@ -108,7 +108,8 @@
             >
           </div>
 
-          <div class="form-group">
+          <p v-if="isZEPlatform(platform)">此平台使用软件登录账户，无需设置 API Key 或 API 地址。</p>
+          <div v-else class="form-group">
             <label class="form-label">API 基础URL</label>
             <div class="base-url-row">
               <input
@@ -164,8 +165,9 @@
           </div>
 
           <div class="form-group">
-            <label class="form-label" for="platform-dialog-api-key">API Key</label>
+            <label v-if="!isZEPlatform(platform)" class="form-label" for="platform-dialog-api-key">API Key</label>
             <SecureSecretInput
+              v-if="!isZEPlatform(platform)"
               id="platform-dialog-api-key"
               v-model="formData.apiKey"
               kind="api"
@@ -186,6 +188,7 @@ import { fetchRemoteModelsCatalog, modelConfigManager, type AIPlatform, type Api
 import SecureSecretInput from '../../../components/ui/SecureSecretInput.vue'
 import { getPlatformIconDisplayUrl, isImageIconValue, resolvePlatformIconUrl } from '../../../services/app/iconCache'
 import { useExclusiveMenu } from '../../../composables/useExclusiveMenu'
+import { isZEPlatform } from '../../../services/model/builtinPlatforms'
 
 interface Props {
   show: boolean
