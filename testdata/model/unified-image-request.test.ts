@@ -1,13 +1,13 @@
 vi.mock('../../src/services/model/providers', () => ({ createBuiltinProvider: () => null }))
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-const state = vi.hoisted(() => ({ inputs: [] as any[] }))
+const state = vi.hoisted(() => ({ inputs: [] as any[], settings: { questionCustomPrompt: '' } }))
 vi.mock('../../src/services/model/config', () => ({ fetchRemoteModelsCatalog: vi.fn().mockResolvedValue({}) }))
 vi.mock('../../src/services/model/providers', () => ({ createBuiltinProvider: () => null }))
 vi.mock('../../src/services/model/protocol', () => ({
   resolveRuntimeModelId: () => 'vision',
   resolveExecutableModelJsCode: () => `async function processModel(input) { globalThis.__imageQuestionInputs.push(input); return 'ANSWER: 2'; }`,
 }))
-vi.mock('../../src/services/questionServer/deps', () => ({ modelApi: {
+vi.mock('../../src/services/questionServer/deps', () => ({ settingsApi: { settings: state.settings }, modelApi: {
   getPlatformApiKey: () => 'test-key',
   platforms: { value: [{ models: [{ id: 'vision' }] }] },
   selectedVisionModel: { value: { id: 'vision', displayName: 'Vision' } },
@@ -39,7 +39,7 @@ const question = (title: string, options: string, supplied?: string[]) => ({
   analysisResult: null, analysisError: '', streamingResponse: '', streamingReasoning: '', reasoningContent: '',
 })
 beforeEach(() => {
-  vi.clearAllMocks(); state.inputs.length = 0
+  vi.clearAllMocks(); state.inputs.length = 0; state.settings.questionCustomPrompt = ''
   vi.stubGlobal('__imageQuestionInputs', state.inputs)
   vi.stubGlobal('window', { clearInterval, setInterval })
   clearAllRequestRuntimeState(); requestLogs.value = []
@@ -91,4 +91,13 @@ it('keeps the backend active while legacy images are still downloading', async (
   expect(state.inputs).toHaveLength(0)
   finish!(images[0]); await task
   expect(state.inputs).toHaveLength(1)
+})
+
+it('passes saved custom instructions to vision models without losing image content', async () => {
+  state.settings.questionCustomPrompt = '按大学物理课程作答'
+  requestLogs.value = [{ id: 'custom', timestamp: 0, method: 'POST', path: '/query', ip: '', userAgent: '',
+    urlQuestion: question('图片题', 'A. [图片1]\nB. [图片2]', images) }]
+  await analyzeUrlQuestion('custom')
+  expect(state.inputs[0].messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining(state.settings.questionCustomPrompt) })
+  expect(state.inputs[0].messages[1].content.filter(part => part.type === 'image_url')).toHaveLength(2)
 })

@@ -1,3 +1,4 @@
+import { applyQuestionCustomPrompt } from './customPrompt'
 import type { AIModel } from '../model/config'
 import { resolveExecutableModelJsCode, resolveRuntimeModelId } from '../model/protocol'
 import { resolveModelOutputLimit } from '../model/contextBudget'
@@ -145,7 +146,8 @@ export const callModelWithStreaming = async (
   requestId: string,
   onChunk?: (content: string) => void,
   onReasoning?: (text: string) => void,
-  searchContext?: string
+  searchContext?: string,
+  useCustomPrompt = true
 ) => {
   if (isRequestCancelled(requestId)) {
     throw createCancelledRequestError()
@@ -176,7 +178,7 @@ export const callModelWithStreaming = async (
     else chatMessages.push({ role: 'user', content: searchContext })
   }
   const testInput: any = {
-    messages: chatMessages,
+    messages: useCustomPrompt ? applyQuestionCustomPrompt(chatMessages, settings.questionCustomPrompt) : chatMessages,
     model: runtimeModelId,
     stream: true,
     tools: []

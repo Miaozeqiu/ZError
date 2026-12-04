@@ -20,6 +20,7 @@ export interface AppSettings {
   modelResponseTimeout: number
   // 模型失败自动重试次数（仅单模型 / 总结模型 / 视觉模型）；0 表示不重试
   modelRetryCount: number
+  questionCustomPrompt: string
 
   
   // 题目显示设置
@@ -80,6 +81,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoAddToQuestionBank: true,
   modelResponseTimeout: 40,
   modelRetryCount: 2,
+  questionCustomPrompt: '',
 
   defaultDifficulty: 'medium',
   itemsPerPage: 20,
@@ -331,6 +333,7 @@ class SettingsManager {
       () => !settings.language || ['zh-CN', 'en-US'].includes(settings.language),
       () => !settings.autoSave || typeof settings.autoSave === 'boolean',
       () => !settings.autoAddToQuestionBank || typeof settings.autoAddToQuestionBank === 'boolean',
+      () => settings.questionCustomPrompt === undefined || typeof settings.questionCustomPrompt === 'string',
       () => !settings.algorithms || (
 
         Array.isArray(settings.algorithms) && settings.algorithms.every((a: any) => (
@@ -358,6 +361,7 @@ class SettingsManager {
       autoAddToQuestionBank: '自动将AI返回的题目添加到本地题库',
       modelResponseTimeout: '文本模型最长响应时间（秒）',
       modelRetryCount: '模型失败自动重试次数',
+      questionCustomPrompt: '题库服务自定义提示词',
 
       network: '网络配置设置',
       windowSize: '窗口大小',

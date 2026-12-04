@@ -54,6 +54,15 @@
               <span class="tooltip">选择模型</span>
             </div>
             <div class="tooltip-container">
+              <button class="config-btn prompt-config" type="button" aria-label="自定义提示词"
+                :class="{ active: customPromptActive }" @click="$emit('open-prompt')">
+                <svg width="20" height="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                  <path d="M4 4h16v12H9l-5 4V4Z M8 8h8 M8 12h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <span class="tooltip">自定义提示词{{ customPromptActive ? '（已启用）' : '' }}</span>
+            </div>
+            <div class="tooltip-container">
               <button class="config-btn network-config" :class="{ active: networkOpen }" @click="$emit('toggle-network')">
                 <svg width="20" height="20" viewBox="0 0 1544 1024" xmlns="http://www.w3.org/2000/svg">
                   <path
@@ -95,6 +104,7 @@ defineProps<{
   serverUrl: string
   isToggling: boolean
   networkOpen: boolean
+  customPromptActive?: boolean
 }>()
 
 defineEmits<{
@@ -102,6 +112,7 @@ defineEmits<{
   'open-ocs': []
   'configure-port': []
   'open-model': []
+  'open-prompt': []
   'toggle-network': []
   'open-folder': []
 }>()

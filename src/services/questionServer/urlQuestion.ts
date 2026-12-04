@@ -10,7 +10,8 @@ import {
   classifyUrlQuestionMode,
   resolveUrlAnswer,
 } from '../../utils/answer/urlQuestion'
-import { modelApi } from './deps'
+import { modelApi, settingsApi } from './deps'
+import { applyQuestionCustomPrompt } from './customPrompt'
 import { runSearchForRequest } from './search'
 import {
   assertSuccessfulModelResponse,
@@ -486,7 +487,7 @@ export const analyzeUrlQuestion = async (requestId: string) => {
     const preparedMultimodalContent = await prepareVisionRequestContent(contentWithSearch)
 
     const analysisInput = {
-      messages: [{ role: 'user', content: preparedMultimodalContent }],
+      messages: applyQuestionCustomPrompt([{ role: 'user', content: preparedMultimodalContent }], settingsApi.settings.questionCustomPrompt),
 
       model: resolveRuntimeModelId(visionModel),
       stream: true

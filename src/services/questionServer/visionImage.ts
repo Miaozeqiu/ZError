@@ -141,7 +141,8 @@ export const executeVisionModelWithAutoUpscale = async (processModel: any, input
     return await processModel(input, config, requestFetch, abortSignal)
   } catch (error) {
     const minimumSize = extractVisionImageSizeError(error)
-    const originalContent = input?.messages?.[0]?.content
+    const imageMessageIndex = input?.messages?.findIndex((message: any) => message.role === 'user' && Array.isArray(message.content)) ?? -1
+    const originalContent = input?.messages?.[imageMessageIndex]?.content
     if (!minimumSize || !Array.isArray(originalContent)) {
       throw error
     }
@@ -154,10 +155,7 @@ export const executeVisionModelWithAutoUpscale = async (processModel: any, input
     console.warn(`视觉模型图片尺寸不足，已自动放大到至少 ${minimumSize}px 后重试一次`)
     return await processModel({
       ...input,
-      messages: [{
-        ...input.messages[0],
-        content
-      }]
+      messages: input.messages.map((message: any, index: number) => index === imageMessageIndex ? { ...message, content } : message)
     }, config, requestFetch, abortSignal)
   }
 }
