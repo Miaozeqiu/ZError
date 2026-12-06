@@ -28,6 +28,7 @@ const QuestionBank = defineAsyncComponent(() => import('./views/QuestionBank.vue
 const CampusWorkspace = defineAsyncComponent(() => import('./views/campus/CampusWorkspace.vue'));
 const Study = defineAsyncComponent(() => import('./views/Study.vue'));
 const Agent = defineAsyncComponent(() => import('./views/Agent.vue'));
+const Profile = defineAsyncComponent(() => import('./views/Profile.vue'));
 
 // 当前活跃的页面
 const activeTab = ref('home');
@@ -507,6 +508,10 @@ onUnmounted(() => {
 
         <div v-show="activeTab === 'agent' || activeTab === 'import-tasks'" class="content-view">
           <Agent v-if="visitedWorkspaces.has('agent')" :active="activeTab === 'agent' || activeTab === 'import-tasks'" :browser-obscured="loginDialogVisible || showUpdateDialog" @open-folder="handleOpenQuestionFolder" />
+        </div>
+
+        <div v-if="activeTab === 'profile'" class="content-view">
+          <Profile />
         </div>
 
         <div v-show="activeTab === 'settings'" class="content-view">

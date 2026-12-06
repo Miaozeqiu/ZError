@@ -38,3 +38,9 @@ it.each([
   if (expected) expect(root.textContent).toContain(expected)
   else expect(root.querySelector('.model-response-hint')).toBeNull()
 })
+
+it.each(['HTTP 402: 题库次数不足', 'HTTP 402: 积分不足'])('额度不足统一显示积分，不展示结算实现：%s', message => {
+  app = createApp({ render: () => h(ModelResponseHint, { message }) }); app.mount(root)
+  expect(root.textContent).toContain('积分不足')
+  expect(root.textContent).not.toMatch(/次数|预占|结算/)
+})

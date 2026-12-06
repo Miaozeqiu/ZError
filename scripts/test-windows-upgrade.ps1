@@ -3,6 +3,17 @@ param([Parameter(Mandatory = $true)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+# NSIS 在部分 Windows Runner 上不暴露 AutomationId，通过原生按钮句柄点击同一可见向导。
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpgradeWizardNative {
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr parent, int id);
+  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+
 $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ZError'
 $saved = Get-ItemProperty $registry
 $expectedVersion = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
@@ -50,8 +61,21 @@ function Invoke-UpgradeWizard {
         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
         $_.Current.AutomationId -eq '1' -and $_.Current.IsEnabled
       } | Select-Object -First 1
-      if ($next) { $next.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+      $nextHandle = [UpgradeWizardNative]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 1)
+      if ($nextHandle -ne [IntPtr]::Zero -and [UpgradeWizardNative]::IsWindowEnabled($nextHandle)) {
+        # 异步发送点击，避免 UI Automation 在向导切页时阻塞测试进程。
+        [void][UpgradeWizardNative]::PostMessage($nextHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+      } elseif ($next) {
+        $next.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+      }
       Start-Sleep -Milliseconds 350
+    }
+    $diagnostic = $windows | ForEach-Object {
+      "window=$($_.Current.Name) pid=$($_.Current.ProcessId) handle=$($_.Current.NativeWindowHandle)"
+    }
+    Write-Output ($diagnostic -join "`n")
+    if ($window) {
+      $controls | ForEach-Object { Write-Output "control=$($_.Current.Name) id=$($_.Current.AutomationId) enabled=$($_.Current.IsEnabled) type=$($_.Current.ControlType.ProgrammaticName)" }
     }
     throw 'Upgrade wizard timed out'
   } finally {

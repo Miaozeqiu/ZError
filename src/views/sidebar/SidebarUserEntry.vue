@@ -34,10 +34,17 @@
         <span class="user-menu-status" :class="certificationStatus.tone">{{ certificationStatus.label }}</span>
       </div>
       <div v-if="authUser?.campus_name" class="user-menu-meta">{{ authUser.campus_name }}</div>
+      <div class="user-menu-meta user-menu-balance" aria-live="polite">
+        <span>积分</span>
+        <span class="user-menu-balance-value">{{ userPoints }}</span>
+      </div>
       <div class="user-menu-divider" aria-hidden="true"></div>
+      <button class="user-menu-item" type="button" @click="goProfile">个人中心</button>
+      <button class="user-menu-item" type="button" @click="showRecharge">充值</button>
       <button class="user-menu-item" type="button" @click="goCampus">校园题库</button>
       <button class="user-menu-item is-danger" type="button" @click="handleLogout">退出登录</button>
     </div>
+    <RechargeDialog v-if="rechargeVisible" @close="rechargeVisible = false" />
   </div>
 </template>
 
@@ -48,11 +55,24 @@ import 'blobatar/motion.css'
 import 'blobatar/gaze.css'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useExclusiveMenu } from '../../composables/useExclusiveMenu'
-import { authUser, isLoggedIn, logoutAuth, openLoginDialog, userDisplayName } from '../../services/app/auth'
+import { authUser, isLoggedIn, logoutAuth, openLoginDialog, userDisplayName, fetchAuthUser } from '../../services/app/auth'
+import RechargeDialog from '../../components/ui/RechargeDialog.vue'
 
 const emit = defineEmits<{ navigate: [tab: string] }>()
 const entryRef = ref<HTMLElement | null>(null)
 const userMenuOpen = ref(false)
+const rechargeVisible = ref(false)
+const showRecharge = () => {
+  userMenuOpen.value = false
+  if (!isLoggedIn.value) { openLoginDialog(); return }
+  rechargeVisible.value = true
+}
+let refreshingUser = false
+const pointsFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
+const userPoints = computed(() => {
+  const value = authUser.value?.api_call_count
+  return value != null && Number.isFinite(Number(value)) ? pointsFormatter.format(Math.max(0, Math.trunc(Number(value)))) : '—'
+})
 const avatar = ref<InstanceType<typeof Blobatar> | null>(null)
 const { lookAt } = useGaze(avatar, { travel: 3, target: 'rest' })
 const avatarSeed = computed(() => {
@@ -77,6 +97,8 @@ const closeUserMenu = (event: Event) => {
 }
 onMounted(() => document.addEventListener('mousedown', closeUserMenu, true))
 onUnmounted(() => document.removeEventListener('mousedown', closeUserMenu, true))
+onMounted(() => window.addEventListener('open-recharge', showRecharge))
+onUnmounted(() => window.removeEventListener('open-recharge', showRecharge))
 
 const onUserChipClick = () => {
   if (!isLoggedIn.value) {
@@ -84,12 +106,17 @@ const onUserChipClick = () => {
     return
   }
   userMenuOpen.value = !userMenuOpen.value
+  if (userMenuOpen.value && !refreshingUser) {
+    refreshingUser = true
+    void fetchAuthUser().catch(() => {}).finally(() => { refreshingUser = false })
+  }
 }
 
 const goCampus = () => {
   userMenuOpen.value = false
   emit('navigate', 'campus')
 }
+const goProfile = () => { userMenuOpen.value = false; emit('navigate', 'profile') }
 
 const handleLogout = async () => {
   userMenuOpen.value = false
@@ -195,6 +222,19 @@ const handleLogout = async () => {
 }
 
 .user-menu-id {
+  font-variant-numeric: tabular-nums;
+}
+
+.user-menu-balance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.user-menu-balance-value {
+  color: var(--text-primary, #242424);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 

@@ -2,6 +2,16 @@
   "schemaVersion": 1,
   "features": [
     {
+      "id": "recharge",
+      "name": "软件充值、订单恢复与账号隔离",
+      "tests": [
+        "testdata/ui/recharge-dialog.test.ts",
+        "testdata/ui/profile.test.ts",
+        "testdata/ui/recharge-entry.test.ts",
+        "testdata/security/recharge.test.ts"
+      ]
+    },
+    {
       "id": "settings",
       "name": "设置、模型配置与并发持久化",
       "tests": [
