@@ -792,7 +792,9 @@ export async function runTextModel(
           let toolError: string | undefined
           let toolImages: string[] = []
           try {
-            const invalid = options.validateTools ? validateToolCall(input.tools || [], call) : undefined
+            const invalid = options.validateTools
+              ? validateToolCall(input.tools || [], call, { includeArgumentHint: true })
+              : undefined
             if (invalid) throw new Error(invalid)
             const raw = await options.executeTool!({ ...call, arguments: redactObject(call.arguments) })
             const taken = takeToolImages(raw)

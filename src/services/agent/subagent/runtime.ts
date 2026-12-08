@@ -123,7 +123,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
         ? modelAgentTools(catalog, liveSession(sessionId))
         : [...new Map([...toolRegistry(catalog), ...toolRegistry(WEBSITE_HOST_TOOLS)]).values()]
-      return validateToolCall(available, call)
+      return validateToolCall(available, call, { includeArgumentHint: true })
     },
     prepareBrowser: async () => {
       const { ensureAgentBrowser } = await import('../agentBrowser')

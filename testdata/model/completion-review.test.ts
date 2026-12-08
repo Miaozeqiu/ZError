@@ -34,6 +34,38 @@ describe('真实模型 runner 的最终回复检查', () => {
     await expect(runTextModel('整理这份文件')).rejects.toThrow('本次响应未完成')
     expect(mock.fetch).toHaveBeenCalledOnce()
   })
+  it.each([
+    ['{"parameters":{}}', '参数.parameters 未声明'],
+    ['{"additionalProperties":false}', '参数.additionalProperties 未声明'],
+    ['{"accept_terms":false}', '参数.accept_terms 未声明'],
+    ['{', '工具参数不是合法 JSON'],
+  ])('拒绝错参 %s，并在本轮把合法写法交给模型', async (invalidArgs, error) => {
+    const name = 'browser_site_uai__logout'
+    const call = (id: string, args: string) => ({ tool_calls: [{ id, function: { name, arguments: args } }] })
+    const executeTool = vi.fn(async () => '{"ok":true,"result":{"status":"logged_out"}}')
+    mock.fetch.mockResolvedValueOnce(call('invalid', invalidArgs))
+      .mockResolvedValueOnce(call('corrected', '{}'))
+      .mockResolvedValueOnce({ content: '已退出' })
+
+    await expect(runTextModel('退出登录', undefined, {
+      maxRounds: 3,
+      validateTools: true,
+      tools: [{ type: 'function', function: { name, parameters: {
+        type: 'object',
+        properties: { verify_only: { type: 'boolean' } },
+        additionalProperties: false,
+        description: '普通退出传 {}。仅核验传 {"verify_only":true}。',
+      } } }],
+      executeTool,
+    })).resolves.toBe('已退出')
+
+    const messages = JSON.parse(mock.fetch.mock.calls[1][1].body).messages
+    const feedback = messages.find((message: { tool_call_id?: string }) => message.tool_call_id === 'invalid')
+    expect(feedback).toMatchObject({ role: 'tool', content: expect.stringContaining(error) })
+    expect(feedback.content).toContain('本次工具调用未执行')
+    expect(feedback.content).toContain('普通退出传 {}。仅核验传 {"verify_only":true}。')
+    expect(executeTool).toHaveBeenCalledExactlyOnceWith({ id: 'corrected', name, arguments: '{}' })
+  })
   it('文件工具重复查询时提示利用已有结果，不注入播放下一节或禁止询问用户的指令', async () => {
     const call = (id: string) => ({ tool_calls: [{ id, function: { name: 'get_file_info', arguments: '{}' } }] })
     mock.fetch.mockResolvedValueOnce(call('first')).mockResolvedValueOnce(call('again')).mockResolvedValueOnce({ content: '已根据文件信息完成整理。' })

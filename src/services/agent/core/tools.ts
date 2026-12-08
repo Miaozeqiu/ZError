@@ -33,7 +33,26 @@ const validate = (value: unknown, schema: Record<string, any>, path: string): st
   if (typeof value === 'number' && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) return `${path} 数值超出范围`
   return undefined
 }
-export const validateToolCall = (definitions: unknown[], call: { name: string; arguments: string }) => {
+const argumentRecoveryHint = (schema: Record<string, any>) => {
+  const messages = ['本次工具调用未执行。请按本工具的参数定义修正后再调用。']
+  const description = typeof schema.description === 'string' ? schema.description.trim() : ''
+  if (schema.type === 'object') {
+    messages.push('请直接在 JSON 对象的顶层填写已声明的字段。')
+    const fields = Object.keys(schema.properties || {})
+    const required = schema.required || []
+    if (fields.length) messages.push(`已声明字段为 ${fields.join('、').slice(0, 300)}。`)
+    if (required.length) messages.push(`必填字段为 ${required.join('、').slice(0, 300)}。`)
+    if (!description && !validate({}, schema, '参数')) messages.push('当前操作无需填写可选字段时，可传 {}。')
+  }
+  if (description) messages.push(description.slice(0, 300))
+  return messages.join('')
+}
+
+export const validateToolCall = (
+  definitions: unknown[],
+  call: { name: string; arguments: string },
+  options?: { includeArgumentHint?: boolean },
+) => {
   const registry = toolRegistry(definitions)
   const tool = registry.get(call.name)
   if (!tool) {
@@ -44,7 +63,13 @@ export const validateToolCall = (definitions: unknown[], call: { name: string; a
     }
     return '工具未在本轮注册，不能执行；请只使用当前提供的工具。'
   }
+  const schema = tool.function.parameters || { type: 'object' }
   let args: unknown
-  try { args = JSON.parse(call.arguments || '{}') } catch { return '工具参数不是合法 JSON；请根据工具定义修正，不会尝试执行。' }
-  return validate(args, tool.function.parameters || { type: 'object' }, '参数')
+  try { args = JSON.parse(call.arguments || '{}') } catch {
+    return options?.includeArgumentHint
+      ? `工具参数不是合法 JSON。${argumentRecoveryHint(schema)}`
+      : '工具参数不是合法 JSON；请根据工具定义修正，不会尝试执行。'
+  }
+  const error = validate(args, schema, '参数')
+  return error && options?.includeArgumentHint ? `${error}。${argumentRecoveryHint(schema)}` : error
 }
