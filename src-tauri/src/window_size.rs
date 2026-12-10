@@ -10,6 +10,7 @@ pub struct WindowSizePreset {
     pub height_ratio: f64,
     pub max_width: f64,
     pub max_height: f64,
+    adaptive_width_floor: f64,
     use_work_area: bool,
 }
 
@@ -33,6 +34,7 @@ impl WindowSizePreset {
             height_ratio,
             max_width,
             max_height,
+            adaptive_width_floor: 640.0,
             use_work_area: false,
         }
     }
@@ -46,16 +48,39 @@ pub struct ResolvedWindowSize {
     pub min_height: f64,
 }
 
+const MAIN_WINDOW_MIN_WIDTH: f64 = 1000.0;
+
 #[cfg(windows)]
 pub const MAIN_WINDOW_PRESET: WindowSizePreset = WindowSizePreset {
+    adaptive_width_floor: MAIN_WINDOW_MIN_WIDTH,
     use_work_area: true,
-    ..WindowSizePreset::new(1280.0, 760.0, 780.0, 540.0, 0.84, 0.88, 1720.0, 1100.0)
+    ..WindowSizePreset::new(
+        1280.0,
+        760.0,
+        MAIN_WINDOW_MIN_WIDTH,
+        540.0,
+        0.84,
+        0.88,
+        1720.0,
+        1100.0,
+    )
 };
 
 #[cfg(not(windows))]
-pub const MAIN_WINDOW_PRESET: WindowSizePreset =
+pub const MAIN_WINDOW_PRESET: WindowSizePreset = WindowSizePreset {
+    adaptive_width_floor: MAIN_WINDOW_MIN_WIDTH,
     // 略加大：1920x1080 约 1180x740，笔记本仍按比例收敛
-    WindowSizePreset::new(1120.0, 740.0, 780.0, 540.0, 0.615, 0.685, 1280.0, 900.0);
+    ..WindowSizePreset::new(
+        1120.0,
+        740.0,
+        MAIN_WINDOW_MIN_WIDTH,
+        540.0,
+        0.615,
+        0.685,
+        1280.0,
+        900.0,
+    )
+};
 
 pub const URL_CONTENT_WINDOW_PRESET: WindowSizePreset =
     WindowSizePreset::new(1200.0, 800.0, 1000.0, 600.0, 0.84, 0.86, 1720.0, 1180.0);
@@ -108,7 +133,7 @@ pub fn resolve_window_size(app: &AppHandle, preset: WindowSizePreset) -> Resolve
 
         width = clamp(
             (screen_width * preset.width_ratio).floor(),
-            640.0_f64.min(max_width),
+            preset.adaptive_width_floor.min(max_width),
             max_width,
         );
         height = clamp(
