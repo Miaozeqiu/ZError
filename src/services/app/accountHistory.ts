@@ -24,12 +24,23 @@ export const getPointsHistory = (signal: AbortSignal, cursor = '') =>
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   })
 
-export function consumedPoints(item: PointsUsage): string {
-  if (item.status !== 'completed' && item.status !== 'refunded') return '—'
+export function pointsConsumed(item: PointsUsage): number | undefined {
+  if (item.status !== 'completed' && item.status !== 'refunded') return
   const unit = Number(item.nano_cny_per_question_call)
   const amount = Number(item.actual_nano_cny)
-  if (!(unit > 0) || !Number.isFinite(unit) || !Number.isFinite(amount) || amount < 0) return '—'
+  if (!(unit > 0) || !Number.isFinite(unit) || !Number.isFinite(amount) || amount < 0) return
   const points = amount / unit
+  return Number.isFinite(points) ? points : undefined
+}
+
+const pointsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 })
+
+export function formatConsumedPoints(points: number): string {
   if (points > 0 && points < 0.000001) return '<0.000001'
-  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 }).format(points)
+  return pointsFormat.format(points)
+}
+
+export function consumedPoints(item: PointsUsage): string {
+  const points = pointsConsumed(item)
+  return points === undefined ? '—' : formatConsumedPoints(points)
 }
