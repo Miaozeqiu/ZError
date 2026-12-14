@@ -127,7 +127,7 @@ const agentIconNames = [
   'book-open',
   'notebook-pen',
   'shield',
-  'circle-dot',
+  'wrench',
   'circle-check',
   'circle-minus',
   'circle',

@@ -47,5 +47,5 @@ export const activityIconName = (name: string) => {
   ) {
     return id('play')
   }
-  return id('circle-dot')
+  return id('wrench')
 }

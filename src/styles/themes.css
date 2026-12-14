@@ -233,9 +233,10 @@
   --bg-sidebar: #f5f5f5;
   --bg-overlay: rgba(0, 0, 0, 0.4);
 
-  /* 用户消息气泡 */
+  /* 对话文字 */
   --chat-user-bubble-bg: #e8f3fe;
   --chat-user-bubble-text: #0d274a;
+  --chat-assistant-text: #1a1c1f;
 
   /* 文字颜色 - macOS 原生黑灰 */
   --text-primary: #1d1d1f;
@@ -718,9 +719,10 @@
   --bg-sidebar: #1c1c1e;
   --bg-overlay: rgba(0, 0, 0, 0.6);
 
-  /* 用户消息气泡 */
+  /* 对话文字 */
   --chat-user-bubble-bg: var(--bg-tertiary);
   --chat-user-bubble-text: var(--text-primary);
+  --chat-assistant-text: var(--text-primary);
 
   /* 文字颜色 - macOS Dark Mode */
   --text-primary: #f5f5f7;

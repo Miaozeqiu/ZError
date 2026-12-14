@@ -117,7 +117,7 @@
                       :aria-expanded="block.groupHead ? expandedToolGroups.has(block.groupHead.key) : block.step.name === 'web_search' && block.step.status === 'done' ? expandedSearchSteps.has(block.step.id) : undefined"
                       @click="block.groupHead ? toggleToolGroup(block.groupHead.key) : block.step.name === 'web_search' && block.step.status === 'done' && toggleSearchResults(block.step.id)"
                     >
-                      <span class="activity-icon" aria-hidden="true">
+                      <span class="activity-icon" aria-hidden="true" title="工具调用">
                         <Icon :icon="activityIconName(block.step.name)" width="14" height="14" />
                       </span>
                       <span class="activity-text" :class="{ 'is-live': block.step.status === 'running', 'is-url': /https?:\/\//i.test(block.step.label) }" :title="/https?:\/\//i.test(block.step.label) ? block.step.label : undefined">{{ block.step.name === 'web_search' ? `正在搜索 ${searchQueryFor(block.step) || '网页资料'}` : block.step.label }}</span>
@@ -790,10 +790,12 @@ defineExpose({
 }
 
 .assistant-turn {
+  --assistant-meta-color: color-mix(in srgb, var(--text-secondary, #86868b) 78%, var(--text-primary, #1d1d1f));
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   max-width: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
 }
 
 .activity-entry {
@@ -803,8 +805,9 @@ defineExpose({
 }
 
 .activity-line {
+  --activity-line-height: 22px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -828,8 +831,9 @@ button.activity-line,
 .activity-group-count,
 .activity-search-action {
   flex-shrink: 0;
-  color: var(--text-secondary, #718096);
-  font-size: 11px;
+  color: var(--assistant-meta-color);
+  font-size: 12px;
+  line-height: var(--activity-line-height, 1.6);
 }
 
 .activity-search-action:hover {
@@ -838,7 +842,7 @@ button.activity-line,
 
 .search-results-chevron {
   flex: 0 0 auto;
-  margin-left: 0;
+  margin-block-start: calc((var(--activity-line-height) - 14px) / 2);
   transition: transform 160ms ease-out;
 }
 
@@ -853,29 +857,29 @@ button.activity-line,
 }
 
 .activity-icon {
-  width: 16px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  flex: 0 0 16px;
+  height: var(--activity-line-height);
+  display: grid;
+  place-items: center;
 }
 
-.activity-text,
-.assistant-text {
+.activity-text {
   font-size: 13px;
-  line-height: 1.7;
-  color: color-mix(in srgb, var(--text-primary, #2d3748) 86%, transparent);
+  line-height: var(--activity-line-height);
 }
 
 .assistant-text {
-  font-size: 14px;
-  font-weight: 450;
+  color: var(--chat-assistant-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.65;
 }
 
 .activity-icon,
 .activity-text,
 .search-results-chevron {
-  color: color-mix(in srgb, var(--text-secondary, #718096) 85%, transparent);
+  color: var(--assistant-meta-color);
 }
 
 .search-results-block {
@@ -1001,13 +1005,13 @@ button.activity-line,
 
 .assistant-text :deep(.markstream-vue) {
   --fade-duration: 0.32s;
-  --ms-text-body: 14px;
-  --ms-text-h1: 18px;
-  --ms-text-h2: 16px;
-  --ms-text-h3: 14px;
-  --ms-text-h4: 13px;
-  --ms-text-h5: 13px;
-  --ms-text-h6: 13px;
+  --ms-text-body: 1em;
+  --ms-text-h1: 19px;
+  --ms-text-h2: 17px;
+  --ms-text-h3: 15px;
+  --ms-text-h4: 14px;
+  --ms-text-h5: 14px;
+  --ms-text-h6: 14px;
   --ms-text-label: 11px;
   --ms-leading-body: 1.65;
   --ms-flow-paragraph-y: 0.55em;
@@ -1028,9 +1032,7 @@ button.activity-line,
   --diagram-header-bg: var(--code-bg);
   --ms-shadow-subtle: none;
   --vscode-editor-font-size: 12px;
-  font-size: 14px;
-  font-weight: inherit;
-  line-height: 1.65;
+  font-family: inherit;
 }
 
 .activity-text {
@@ -1042,10 +1044,6 @@ button.activity-line,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.activity-icon {
-  flex-shrink: 0;
 }
 
 .activity-line.is-failed .activity-text {
@@ -1131,7 +1129,7 @@ button.activity-line,
   content: '•';
   position: absolute;
   left: -1em;
-  color: color-mix(in srgb, var(--text-primary, #2d3748) 45%, transparent);
+  color: var(--assistant-meta-color);
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1151,7 +1149,7 @@ button.activity-line,
   content: counter(agent-ol) '.';
   position: absolute;
   left: -1.15em;
-  color: color-mix(in srgb, var(--text-primary, #2d3748) 45%, transparent);
+  color: var(--assistant-meta-color);
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
@@ -1244,10 +1242,11 @@ button.activity-line,
 }
 
 .assistant-text :deep(:not(pre) > code) {
-  font-size: 12px;
+  color: var(--chat-assistant-text);
+  font-size: 0.875em;
   padding: 1px 5px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 6%, transparent);
+  background: color-mix(in srgb, var(--text-primary, #1d1d1f) 8%, var(--bg-secondary, #fff));
 }
 
 .assistant-text :deep(.code-block),
@@ -1269,7 +1268,7 @@ button.activity-line,
 
 .assistant-reasoning {
   margin: 0 0 6px;
-  color: var(--text-secondary);
+  color: var(--assistant-meta-color);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -1334,7 +1333,7 @@ button.activity-line,
 .assistant-thinking {
   font-size: 13px;
   line-height: 1.7;
-  color: var(--text-secondary, #718096);
+  color: var(--assistant-meta-color);
   animation: chat-think-pulse 1.2s ease-in-out infinite;
 }
 
