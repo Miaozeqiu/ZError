@@ -1,3 +1,4 @@
+import { registerPackageWait } from './submissionWait'
 import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
@@ -6,7 +7,7 @@ import { onAppBrowserClosed } from '../../browser/appBrowser'
 import { browserDocuments } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
-import { executeWebsitePackage } from './execute'
+import { executeWebsitePackage, type WebsiteHost } from './execute'
 import { waitForWebsitePage } from './pageEvents'
 import { WEBSITE_TOOL_TIMEOUT_MS } from './protocol'
 import { scopedWebsiteHost } from './scopedHost'
@@ -77,8 +78,11 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   resume()
   const services = registerWebsiteServices({ ctx, browserId, host: pinned.host, owner: pinned.host + '\n' + (pinned.source || ''), signal: scope.signal, pause, resume, background })
   const scoped = scopedWebsiteHost({ serviceScope: services.id, host: installed.host, browserId, ctx, signal: scope.signal, pause, resume })
+  const clearWait = registerPackageWait(browserId, { signal:scope.signal, pause, resume })
   try {
-    const result = await executeWebsitePackage(pinned, args, {
+    let state = saved?.state
+    let writes = 0
+    const host: WebsiteHost = {
       signal: scope.signal, browserId,
       readOnly: () => ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict',
       isActive: active,
@@ -88,10 +92,12 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         return state.documents[0].url
       },
       scoped: async (command, input) => await redactNative(await scoped.execute(command, input)),
-      checkpoint: async state => {
+      checkpoint: async nextState => {
         await websiteCheckpoints.save({ id: checkpointId, sessionId: ctx.sessionId, browserId, name, installed: pinned,
-          input: args as Record<string, unknown>, state, updatedAt: Date.now() })
+          input: args as Record<string, unknown>, state: nextState, updatedAt: Date.now() })
+        state = nextState
         checkpointWritten = true
+        writes++
         return { ok: true, checkpoint_id: checkpointId }
       },
       invoke: async (tool, input) => {
@@ -105,15 +111,30 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         if (scope.signal.aborted) abort()
       }),
       waitForPage: ms => waitForWebsitePage(browserId, scope.signal, ms),
-    }, saved ? { state: saved.state, checkpoint_id: saved.id, requiresObservation: true } : undefined)
-    if (checkpointWritten && (result.result as Record<string, unknown>).workflowPending !== true) await websiteCheckpoints.remove(ctx.sessionId, checkpointId)
-    return JSON.stringify(await redactNative(result))
+    }
+    const resumeInput = () => state ? { state, checkpoint_id: checkpointId, requiresObservation: true } : undefined
+    let result, observed = false, readOnly = true
+    for (let batch = 0; ; batch++) {
+      const before = writes
+      result = await executeWebsitePackage(pinned, args, host, resumeInput())
+      observed = result.observed || (result.read_only && observed)
+      readOnly &&= result.read_only
+      const outcome = result.result as Record<string, unknown>
+      // 仅在运行包保存了新的检查点并明确请求继续时，原任务直接进入下一批。
+      if (background || batch >= 31 || writes === before || outcome.workflowPending !== true || outcome.workflowContinue !== true) break
+    }
+    result = { ...result, observed, read_only: readOnly }
+    if (!checkpointWritten) return JSON.stringify(await redactNative(result))
+    const workflowPending = (result.result as Record<string, unknown>).workflowPending === true
+    if (!workflowPending) await websiteCheckpoints.remove(ctx.sessionId, checkpointId)
+    // 恢复入口的调用名是 browser_workflows，业务回执仍须绑定原网站工具和检查点。
+    return JSON.stringify(await redactNative({ ...result, workflow_id: checkpointId, workflow_tool: name, workflowPending }))
   } catch (error) {
     if (ctx.abort.aborted) throw error
     return JSON.stringify(await redactNative({ ok: false, error: error instanceof Error ? error.message : String(error) }))
   } finally {
     clearTimeout(deadline)
-    scoped.dispose(); services.dispose()
+    clearWait(); scoped.dispose(); services.dispose()
     ctx.abort.removeEventListener('abort', abort)
     stopRepository(); stopBrowser(); stopSelection()
   }

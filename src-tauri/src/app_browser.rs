@@ -4,6 +4,8 @@ mod evaluation_linux;
 pub use evaluation::*;
 mod protocol;
 mod documents;
+#[cfg(target_os = "macos")]
+pub(crate) use documents::cdp_frame_url;
 pub use protocol::*;
 
 use serde::Serialize;

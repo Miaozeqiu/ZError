@@ -20,8 +20,14 @@ const objectSchema = (properties: Record<string, unknown>, required: string[] = 
 })
 const string = { type: 'string' }
 const target = { ref: string }
+const clickEffect = { type: 'string', enum: ['interact', 'draft', 'submit', 'accept_terms'] }
 const document = objectSchema({ frameId: string, loaderId: string, url: string }, ['frameId', 'loaderId', 'url'])
-const element = { document, selector: string, nth: { type: 'integer', minimum: 1, maximum: 100 } }
+const locator = { selector: string, nth: { type: 'integer', minimum: 1, maximum: 100 } }
+const element = { document, ...locator }
+export const documentEdits = { type: 'array', minItems: 1, maxItems: 12, items: { anyOf: [
+  objectSchema({ ...locator, action: { type: 'string', enum: ['click'] } }, ['action', 'selector']),
+  objectSchema({ ...locator, action: { type: 'string', enum: ['fill'] }, text: string }, ['action', 'selector', 'text']),
+] } }
 const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mutates: boolean; schema: Record<string, unknown> }> = {
   'context.publish': { scoped: true, mutates: false, schema: objectSchema({ document, json: string }, ['document', 'json']) },
   'resource.read': { scoped: true, mutates: false, schema: objectSchema({ id: string, offset: { type: 'integer', minimum: 0, maximum: 1048576 }, length: { type: 'integer', minimum: 1, maximum: 8192 } }, ['id', 'offset', 'length']) },
@@ -35,7 +41,7 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'page.wait': { mutates: false, schema: objectSchema({ timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['timeoutMs']) },
   'document.list': { scoped: true, mutates: false, schema: objectSchema({}) },
   'document.frames': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
-  'document.query': { scoped: true, mutates: false, schema: objectSchema({ ...element, attributes: { type: 'array', maxItems: 12, items: string }, limit: { type: 'integer', minimum: 1, maximum: 40 }, offset: { type: 'integer', minimum: 0, maximum: 10000 } }, ['document', 'selector', 'limit']) },
+  'document.query': { scoped: true, mutates: false, schema: objectSchema({ ...element, attributes: { type: 'array', maxItems: 12, items: string }, limit: { type: 'integer', minimum: 1, maximum: 40 }, offset: { type: 'integer', minimum: 0, maximum: 10000 }, textLimit: { type: 'integer', minimum: 1, maximum: 12000 } }, ['document', 'selector', 'limit']) },
   'document.glyphs': { scoped: true, mutates: false, schema: objectSchema({ ...element, characters: string,
     raster: objectSchema({ size: { type: 'integer', minimum: 32, maximum: 512 }, fontSize: { type: 'integer', minimum: 16, maximum: 512 }, baseline: { type: 'integer', minimum: 0, maximum: 512 }, threshold: { type: 'integer', minimum: 0, maximum: 255 }, coarse: { type: 'integer', minimum: 8, maximum: 32 }, fine: { type: 'integer', minimum: 8, maximum: 32 } }, ['size', 'fontSize', 'baseline', 'threshold', 'coarse', 'fine']) }, ['document', 'selector', 'characters', 'raster']) },
   'document.reveal': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
@@ -45,9 +51,13 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'document.image': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
   'document.compare': { scoped: true, mutates: false, schema: objectSchema({ ...element, text: string }, ['document', 'selector', 'text']) },
   'document.navigate': { scoped: true, mutates: true, schema: objectSchema({ document, url: string }, ['document', 'url']) },
-  'document.click': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
+  'document.click': { scoped: true, mutates: true, schema: objectSchema({ ...element, effect: clickEffect }, ['document', 'selector']) },
   'document.fill': { scoped: true, mutates: true, schema: objectSchema({ ...element, text: string }, ['document', 'selector', 'text']) },
+  'document.edit': { scoped: true, mutates: true, schema: objectSchema({ document, edits: documentEdits }, ['document', 'edits']) },
   'media.read': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
+  'media.transcribe': { scoped: true, mutates: false, schema: objectSchema({ document, selector: string,
+    sources: { type: 'array', minItems: 1, maxItems: 13, items: string }, language: { type: 'string', enum: ['auto', 'en', 'zh', 'ja'] },
+  }, ['document', 'selector', 'sources', 'language']) },
   'media.wait': { scoped: true, mutates: false, schema: objectSchema({ ...element, until: { type: 'string', enum: ['ended', 'playing', 'paused'] }, timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['document', 'selector', 'until', 'timeoutMs']) },
   'media.play': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
   'media.pause': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
@@ -65,7 +75,7 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'state.read': { scoped: true, mutates: false, schema: objectSchema({ session_id: string, key: string }, ['session_id', 'key']) },
   'state.write': { scoped: true, mutates: true, schema: objectSchema({ session_id: string, key: string, json: { anyOf: [string, { type: 'null' }] } }, ['session_id', 'key', 'json']) },
   'knowledge.search': { scoped: true, mutates: false, schema: objectSchema({ title: string, type: { type: 'string', enum: ['single', 'multiple', 'judgement', 'completion'] }, options: string }, ['title', 'type']) },
-  'model.generate': { scoped: true, mutates: true, schema: objectSchema({ prompt: string, system: string }, ['prompt', 'system']) },
+  'model.generate': { scoped: true, mutates: true, schema: objectSchema({ prompt: string, system: string, role: { type: 'string', enum: ['answer', 'agent'] } }, ['prompt', 'system']) },
   'questions.publish': { scoped: true, mutates: false, schema: objectSchema({ document, assignmentId: string, title: string, total: { type: 'integer', minimum: 0, maximum: 10000 }, phase: { type: 'string', enum: ['read', 'result'] },
     questions: { type: 'array', maxItems: 8, items: objectSchema({ question_id: string, number: { type: 'integer', minimum: 1 }, order: { type: 'integer', minimum: 1 }, type: string, stem: string, status: string, source: { type: 'string', enum: ['bank', 'agent'] },
       options: { type: 'array', maxItems: 32, items: objectSchema({ label: string, text: string }, ['label', 'text']) }, actual: objectSchema({ choices: { type: 'array', maxItems: 32, items: string }, blanks: { type: 'array', maxItems: 32, items: string } }) }, ['question_id', 'number', 'order', 'type', 'stem', 'status', 'options', 'actual']) } }, ['document', 'assignmentId', 'total', 'phase', 'questions']) },

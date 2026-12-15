@@ -5,13 +5,14 @@ import type { ChatToolContext } from '../toolContext'
 import type { WebsiteCommandName } from './protocol'
 import { requestChatLogin } from '../chatLogin'
 import { browserDocuments, documentRecord, sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
+import { Channel, invoke as invokeNative } from '@tauri-apps/api/core'
 
 type References = { account: string; password: string }
 type Grant = { document: BrowserDocument; references: References; fields: Set<string> }
 const actions: Partial<Record<WebsiteCommandName, string>> = {
   'document.glyphs': 'glyphs',
   'document.frames': 'frames', 'document.reveal': 'reveal',
-  'document.value': 'value', 'document.scroll': 'scroll', 'document.select': 'select', 'document.image': 'image', 'document.compare': 'compare', 'document.navigate': 'navigate', 'document.list': 'list', 'document.query': 'query', 'document.click': 'click', 'document.fill': 'fill',
+  'document.value': 'value', 'document.scroll': 'scroll', 'document.select': 'select', 'document.image': 'image', 'document.compare': 'compare', 'document.navigate': 'navigate', 'document.list': 'list', 'document.query': 'query', 'document.click': 'click', 'document.fill': 'fill', 'document.edit': 'edit',
   'media.read': 'media_read', 'media.play': 'media_play', 'media.pause': 'media_pause', 'media.mute': 'media_mute',
 }
 
@@ -23,10 +24,11 @@ export function scopedWebsiteHost(input: {
   let watchKey = '', closed = false, ownedWatchId: number | undefined
   const active = () => { input.signal.throwIfAborted(); if (closed) throw new Error('网站宿主授权已释放') }
   const mediaSamples = new Map<string, Record<string, any>>()
+  const transcriptCache = new Map<string, string>()
   const invoke = (action: string, args: Record<string, unknown>) => {
     if (action !== 'media_cancel') active()
     return input.ctx.invokeHostTool!(
-    ['list', 'frames', 'query', 'glyphs', 'value', 'image', 'compare', 'media_read', 'media_wait', 'media_cancel'].includes(action) ? 'browser_package_read' : 'browser_package_act',
+    ['list', 'frames', 'query', 'glyphs', 'value', 'image', 'compare', 'media_read', 'media_wait', 'media_cancel', 'media_sources'].includes(action) ? 'browser_package_read' : 'browser_package_act',
     { ...args, host: input.host, action },
     )
   }
@@ -39,7 +41,7 @@ export function scopedWebsiteHost(input: {
     return current
   }
   return {
-    dispose: () => { closed = true; grants.clear(); mediaSamples.clear(); if (watchKey && nativeWatchFor(input.browserId)?.watchId === ownedWatchId) stopNativeWatch(input.browserId); watchKey = '' },
+    dispose: () => { closed = true; grants.clear(); mediaSamples.clear(); transcriptCache.clear(); if (watchKey && nativeWatchFor(input.browserId)?.watchId === ownedWatchId) stopNativeWatch(input.browserId); watchKey = '' },
     execute: async (command: WebsiteCommandName, args: Record<string, unknown>) => {
       active()
       if (command === 'context.publish') {
@@ -55,6 +57,35 @@ export function scopedWebsiteHost(input: {
         if (!input.serviceScope) throw new Error('宿主未授权通用服务')
         return input.ctx.invokeHostTool!(serviceMutation(command, args) ? 'browser_package_act' : 'browser_package_read',
           { host: input.host, action: 'service', service_scope: input.serviceScope, service_op: command, request: args })
+      }
+      if (command === 'media.transcribe') {
+        const { document, selector, sources, language } = args
+        const verify = () => invoke('media_sources', { document, selector, sources })
+        const changed = { ok: false, reason: 'media_changed', error: '课程音频已更换，请重新读取' }
+        if (!(await verify()).ok) return changed
+        const addresses = sources as string[]
+        const key = (source: string) => `${language}\n${source}`
+        const missing = [...new Set(addresses.filter(source => !transcriptCache.has(key(source))))]
+        if (!missing.length) return { ok: true, transcripts: addresses.map(source => transcriptCache.get(key(source))) }
+        input.pause()
+        try {
+          await invokeNative('speech_prepare', { progress: new Channel() })
+          if (!(await verify()).ok) return changed
+          const transcripts = await invokeNative<string[]>('speech_transcribe_media', {
+            documentUrl: documentRecord(document).url, sources: missing, language,
+          })
+          if (!(await verify()).ok) return changed
+          if (transcripts.length !== missing.length) throw new Error('课程音频转写结果不完整')
+          // 只在本次课程流程内复用材料转写，不把课程内容写入持久缓存。
+          const results = new Map(missing.map((source, index) => [key(source), transcripts[index]]))
+          const ordered = addresses.map(source => results.get(key(source)) ?? transcriptCache.get(key(source)))
+          for (const [id, text] of results) transcriptCache.set(id, text)
+          while (transcriptCache.size > 32) transcriptCache.delete(transcriptCache.keys().next().value!)
+          return { ok: true, transcripts: ordered }
+        } catch (error) {
+          active()
+          return { ok: false, reason: 'transcription_unavailable', error: String(error) }
+        } finally { input.resume() }
       }
       if (command === 'media.wait') {
         const key = JSON.stringify([args.document, args.selector, args.nth])

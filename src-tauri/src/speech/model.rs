@@ -156,6 +156,15 @@ pub(super) fn transcribe(
     sample_rate: i32,
     samples: &[f32],
 ) -> Result<String, String> {
+    let engine = recognizer(directory, "auto")?;
+    let text = decode(&engine, sample_rate, samples);
+    if text.is_empty() {
+        return Err("没有听清语音，请重新录音".into());
+    }
+    Ok(text)
+}
+
+pub(super) fn recognizer(directory: &Path, language: &str) -> Result<OfflineRecognizer, String> {
     let path = |file| {
         directory
             .join(file)
@@ -167,23 +176,22 @@ pub(super) fn transcribe(
     config.model_config.tokens = Some(path(MODEL_FILES[1].0)?);
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
         model: Some(path(MODEL_FILES[0].0)?),
-        language: Some("auto".into()),
+        language: Some(language.into()),
         use_itn: false,
     };
     config.model_config.provider = Some("cpu".into());
     config.model_config.num_threads = 4;
-    let engine = OfflineRecognizer::create(&config).ok_or("无法加载语音模型")?;
+    OfflineRecognizer::create(&config).ok_or_else(|| "无法加载语音模型".into())
+}
+
+pub(super) fn decode(engine: &OfflineRecognizer, sample_rate: i32, samples: &[f32]) -> String {
     let stream = engine.create_stream();
     stream.accept_waveform(sample_rate, samples);
     engine.decode(&stream);
-    let text = stream
+    stream
         .get_result()
         .map(|result| result.text.trim().to_owned())
-        .unwrap_or_default();
-    if text.is_empty() {
-        return Err("没有听清语音，请重新录音".into());
-    }
-    Ok(text)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ export type WebsiteServiceDependencies = {
   login: (replace: boolean) => Promise<boolean>
   request: (path: string, init: RequestInit) => Promise<Response>
   search: (query: Record<string, unknown>) => Promise<unknown>
-  generate: (prompt: string, system: string) => Promise<string>
+  generate: (prompt: string, system: string, role?: 'answer' | 'agent') => Promise<string>
   publish: (value: unknown) => Promise<void>
   readStates: (principal: string, keys: string[]) => Promise<Array<string | null>>
   readState: (principal: string, key: string) => Promise<string | null>
@@ -204,7 +204,8 @@ export function createWebsiteServiceBroker(deps: WebsiteServiceDependencies, bac
       }
       if (op === 'model.generate') {
         if (typeof args.prompt !== 'string' || size(args.prompt) > 64 * 1024 || typeof args.system !== 'string' || size(args.system) > 8192) throw new Error('模型请求超过限制')
-        const text = await deps.generate(args.prompt, args.system); active()
+        if (args.role !== undefined && args.role !== 'answer' && args.role !== 'agent') throw new Error('模型角色无效')
+        const text = await deps.generate(args.prompt, args.system, args.role); active()
         if (typeof text !== 'string' || size(text) > 32768) throw new Error('模型返回超过限制')
         return { ok: true, text }
       }

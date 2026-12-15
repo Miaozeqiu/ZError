@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const api = vi.hoisted(() => ({ documents: [] as any[], login: vi.fn() }))
+const api = vi.hoisted(() => ({ documents: [] as any[], login: vi.fn(), native: vi.fn() }))
+vi.mock('@tauri-apps/api/core', async original => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), Channel: class {}, invoke: api.native,
+}))
 vi.mock('../../src/services/agent/chatLogin', () => ({ requestChatLogin: api.login }))
 vi.mock('../../src/services/browser/documents', async original => ({
   ...await original<typeof import('../../src/services/browser/documents')>(), browserDocuments: async () => ({ documents: api.documents }),
@@ -71,5 +74,21 @@ describe('隔离凭据及文档宿主', () => {
     expect(host.invoke.mock.calls[1][1]).toMatchObject({ action: 'media_cancel', wait_id: wait.wait_id })
     finish({ ok: true, event: 'cancelled' }); await pending
     expect(host.pause).toHaveBeenCalledOnce(); expect(host.resume).toHaveBeenCalledOnce()
+  })
+  it('仅转写已绑定文档的音频，并在同一流程中按原顺序复用素材', async () => {
+    const host = makeHost()
+    const sources = ['https://media.academy.example/material.mp3', 'https://media.academy.example/question.mp3']
+    const args = { document, selector: 'audio', sources, language: 'en' }
+    api.native.mockResolvedValueOnce(undefined).mockResolvedValueOnce(['材料', '题干'])
+    expect(await host.execute('media.transcribe', args)).toEqual({ ok: true, transcripts: ['材料', '题干'] })
+    expect(host.invoke).toHaveBeenCalledTimes(3)
+    expect(host.invoke).toHaveBeenNthCalledWith(1, 'browser_package_read', {
+      document, selector: 'audio', sources, host: 'academy.example', action: 'media_sources',
+    })
+    expect(await host.execute('media.transcribe', { ...args, sources: sources.toReversed() })).toEqual({ ok: true, transcripts: ['题干', '材料'] })
+    expect(api.native).toHaveBeenCalledTimes(2)
+    host.invoke.mockResolvedValueOnce({ ok: false, filled: false })
+    expect(await host.execute('media.transcribe', args)).toMatchObject({ ok: false, reason: 'media_changed' })
+    expect(api.native).toHaveBeenCalledTimes(2)
   })
 })

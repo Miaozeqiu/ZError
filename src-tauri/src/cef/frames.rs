@@ -30,7 +30,7 @@ pub fn flatten(tree: &Value, path: &str, session: Option<&str>, out: &mut Vec<Fr
   let id = string(frame, "id");
   if id.is_empty() { return; }
   let row = FrameContext {
-    id: id.clone(), loader_id: string(frame, "loaderId"), url: string(frame, "url"),
+    id: id.clone(), loader_id: string(frame, "loaderId"), url: crate::app_browser::cdp_frame_url(frame),
     name: string(frame, "name"), path: path.to_string(), session: session.map(str::to_string),
   };
   if let Some(prev) = out.iter_mut().find(|row| row.id == id) { *prev = row; }
@@ -322,9 +322,10 @@ mod tests {
   fn identity_survives_reorder_but_rejects_document_replacement() {
     let mut rows = Vec::new();
     flatten(&json!({ "frame": { "id": "main" }, "childFrames": [
-      { "frame": { "id": "video", "loaderId": "new", "url": "https://example.com/video" } }
+      { "frame": { "id": "video", "loaderId": "new", "url": "https://example.com/video", "urlFragment": "#chapter-1" } }
     ] }), "", Some("session"), &mut rows);
     assert_eq!(select(&rows, &json!({ "frameId": "video", "loaderId": "new" })).unwrap().unwrap().path, "0");
+    assert_eq!(rows[1].url, "https://example.com/video#chapter-1");
     assert!(select(&rows, &json!({ "frameId": "video", "loaderId": "old" })).is_err());
     assert!(select(&rows, &json!({ "frameId": "removed" })).is_err());
   }

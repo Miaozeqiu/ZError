@@ -1,4 +1,5 @@
 mod capture;
+mod media;
 mod model;
 
 use std::sync::mpsc;
@@ -60,6 +61,21 @@ pub(crate) async fn speech_prepare(
         return Ok(());
     }
     model::download(&directory, progress).await
+}
+
+#[tauri::command]
+pub(crate) async fn speech_transcribe_media(
+    webview: Webview,
+    document_url: String,
+    sources: Vec<String>,
+    language: String,
+) -> Result<Vec<String>, String> {
+    check_view(&webview)?;
+    let directory = model_dir(&webview)?;
+    if !model::ready(&directory) {
+        return Err("语音模型尚未下载，请重试".into());
+    }
+    media::transcribe(directory, &document_url, sources, language).await
 }
 
 #[tauri::command]
