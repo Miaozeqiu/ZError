@@ -20,7 +20,7 @@ export interface PointsHistory {
   nano_cny_per_question_call: number
 }
 export const getPointsHistory = (signal: AbortSignal, cursor = '') =>
-  remoteJson<PointsHistory>(`https://webapi.zerrorai.com/ai/billing?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {
+  remoteJson<PointsHistory>(`https://webapi.zerrorai.com/ai/billing?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
   })
 
