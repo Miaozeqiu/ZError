@@ -1,0 +1,13 @@
+{
+  "name": "zerror-speech-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test prototype.test.mjs"
+  },
+  "dependencies": {
+    "@fugood/whisper.node": "1.2.0-rc.3",
+    "opencc-js": "1.0.5",
+    "sherpa-onnx-node": "2.0.4"
+  }
+}

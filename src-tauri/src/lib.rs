@@ -26,6 +26,7 @@ mod linux_elevation;
 #[cfg(target_os = "linux")]
 mod linux_documents;
 mod model_response;
+mod speech;
 pub mod server;
 pub mod secret_vault;
 pub mod secret_http;
@@ -190,7 +191,11 @@ pub fn run() {
     }
 
     builder
+        .manage(speech::Speech::default())
         .invoke_handler(tauri::generate_handler![
+            speech::speech_prepare,
+            speech::speech_record,
+            speech::speech_stop,
             crate::cli::broker::cli_connect,
             crate::cli::broker::cli_take,
             crate::cli::broker::cli_request_active,

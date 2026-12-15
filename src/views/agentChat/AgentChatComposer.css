@@ -317,7 +317,15 @@
   gap: 2px;
 }
 
-.composer-add {
+.composer-speech-status {
+  margin: 0;
+  color: var(--text-secondary, #718096);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.composer-add,
+.composer-speech {
   flex-shrink: 0;
   width: 30px;
   height: 30px;
@@ -333,9 +341,27 @@
 }
 
 .composer-add:hover,
+.composer-speech:hover,
 .composer-add[aria-expanded="true"] {
   color: var(--text-primary, #2d3748);
   background: color-mix(in srgb, var(--text-primary, #2d3748) 6%, transparent);
+}
+
+.composer-speech.is-recording {
+  color: #d43f49;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.composer-speech-spinner {
+  animation: composer-speech-spin 800ms linear infinite;
+}
+
+@keyframes composer-speech-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-speech-spinner { animation: none; }
 }
 
 .composer-attachment-picker {

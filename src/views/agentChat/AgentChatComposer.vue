@@ -12,7 +12,7 @@
       回到底部
     </button>
     <div class="composer-status"><slot name="status" /></div>
-    <form class="composer-box" @submit.prevent="emit('submit')">
+    <form class="composer-box" @submit.prevent="submitComposer">
       <div
         v-if="composerImages.length || composerFiles.length || quizOptionQuotes?.length"
         class="composer-attachments"
@@ -82,6 +82,9 @@
         />
       </div>
       <p v-if="imageError" class="composer-image-notice" role="status">{{ imageError }}</p>
+      <p v-if="speechStatus || speechError" class="composer-speech-status" role="status">
+        {{ speechError || speechStatus }}
+      </p>
       <p v-if="composerImages.length && !agentHasVision" class="composer-image-notice" role="status">
         发送图片需要支持视觉的模型。<button type="button" @click="emit('choose-vision-model')">选择视觉模型</button>
       </p>
@@ -157,6 +160,26 @@
           </svg>
         </div>
         <button
+          type="button"
+          class="composer-speech"
+          :class="{ 'is-recording': speechPhase === 'recording' }"
+          :title="speechLabel"
+          :aria-label="speechLabel"
+          @click="toggleSpeech"
+          @keydown.esc="onSpeechEscape"
+        >
+          <svg v-if="speechPhase === 'recording'" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2" />
+          </svg>
+          <svg v-else-if="speechPhase !== 'idle'" class="composer-speech-spinner" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 1-9 9" stroke-linecap="round" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="2.5" width="6" height="12" rx="3" />
+            <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5m-3 0h6" />
+          </svg>
+        </button>
+        <button
           v-if="sending"
           class="composer-send is-stop"
           type="button"
@@ -194,6 +217,12 @@
     @close="composerMenuVisible = false"
   />
 
+  <AgentVoiceDownloadDialog
+    v-if="speechDownloadProgress"
+    :progress="speechDownloadProgress"
+    @background="cancelSpeech"
+  />
+
   <Teleport to="body">
     <Transition name="context-meter-tip">
       <div
@@ -225,7 +254,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import '../../utils/ui/agentIcons'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
@@ -233,10 +262,14 @@ import UnifiedContextMenu, { type MenuItem } from '../../components/ui/UnifiedCo
 import { encodeFolderToken } from '../../services/agent/chat'
 import type { AgentChatAttachment, AgentQuizOptionQuote as QuizOptionQuote } from '../../services/agent/chat'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
+import AgentVoiceDownloadDialog from './AgentVoiceDownloadDialog.vue'
+import { useComposerSpeech } from './useComposerSpeech'
 import { shouldSubmitComposerEnter } from '../../utils/ui/composerEnter'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
 
 const props = defineProps<{
+  active: boolean
+  speechSessionId?: string | null
   threadPinned: boolean
   composerFiles: AgentChatAttachment[]
   composerImages: AgentChatAttachment[]
@@ -613,6 +646,38 @@ const insertComposerText = (text: string) => {
   resizeComposer()
 }
 
+const {
+  phase: speechPhase, status: speechStatus, error: speechError, downloadProgress: speechDownloadProgress,
+  toggle: toggleSpeech, cancel: cancelSpeech,
+} = useComposerSpeech(text => {
+  const input = composerRef.value
+  if (!input) return
+  // 语音追加到现有草稿，保留录音期间新输入的文字和文件夹引用。
+  savedComposerRange = null
+  insertComposerText((draft.value.trim() ? '\n' : '') + text)
+  saveComposerSelection()
+})
+
+const speechLabel = computed(() => {
+  if (speechPhase.value === 'idle') return '语音输入'
+  if (speechPhase.value === 'recording') return '停止录音'
+  return '取消语音输入'
+})
+
+watch(() => [props.active, props.speechSessionId], cancelSpeech, { flush: 'sync' })
+
+const onSpeechEscape = (event: KeyboardEvent) => {
+  if (speechPhase.value === 'idle') return
+  event.preventDefault()
+  event.stopPropagation()
+  cancelSpeech()
+}
+
+const submitComposer = () => {
+  cancelSpeech()
+  emit('submit')
+}
+
 const onComposerPaste = (event: ClipboardEvent) => {
   const data = event.clipboardData
   if (!data) return
@@ -671,7 +736,8 @@ const onComposerCompositionEnd = () => {
 
 const onComposerKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
-    if (props.sending) emit('stop')
+    if (speechPhase.value !== 'idle') onSpeechEscape(event)
+    else if (props.sending) emit('stop')
     return
   }
   if (event.key === 'Backspace' || event.key === 'Delete') {
@@ -688,7 +754,7 @@ const onComposerKeydown = (event: KeyboardEvent) => {
   }
   if (!shouldSubmitComposerEnter(event, composing.value, compositionEndedAt)) return
   event.preventDefault()
-  emit('submit')
+  submitComposer()
 }
 
 const composerMenuVisible = ref(false)
@@ -854,6 +920,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  cancelSpeech()
   composerObserver?.disconnect()
   window.removeEventListener('resize', closeContextTip)
   document.removeEventListener('pointerdown', onAttachmentOutside)

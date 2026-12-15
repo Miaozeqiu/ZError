@@ -41,12 +41,12 @@
       "exceptionDomain": "",
       "frameworks": [],
       "providerShortName": null,
-      "entitlements": null,
+      "entitlements": "entitlements.plist",
       "signingIdentity": null
     },
     "linux": {
       "deb": {
-        "depends": ["libsecret-tools"]
+        "depends": ["libsecret-tools", "libasound2"]
       }
     },
     "windows": {

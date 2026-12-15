@@ -28,6 +28,8 @@
         <AgentChatComposer
           ref="composerCompRef"
           v-model:draft="draft"
+          :active="active"
+          :speech-session-id="activeChatId"
           :thread-pinned="threadPinned"
           :composer-files="composerFiles"
           :composer-images="composerImages"
