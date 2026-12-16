@@ -4,7 +4,7 @@ export type FailureCode = 'cancelled' | 'credentials' | 'credit' | 'rate_limit' 
 export type Operation = { id: string; tool: string; browserId: string; state: 'pending' | 'dispatched' | 'uncertain' | 'verified' | 'not_completed'; at: number; sequence: number }
 export type RunTrace = { sequence: number; at: number; event: 'state' | 'request' | 'usage' | 'tool' | 'failure' | 'observation' | 'compaction'; code?: string; tool?: string }
 export type RunCheckpoint = {
-  version: 1; id: string; status: RunStatus; updatedAt: number; browserId?: string
+  version: 1; id: string; status: RunStatus; startedAt?: number; updatedAt: number; browserId?: string
   goalMessageId?: string; recoveredFrom?: string; needsObservation: boolean; observation?: { id: string; browserId: string; at: number; sequence: number }
   operations: Operation[]; trace: RunTrace[]; sequence: number
   usage: { requests: number; inputTokens: number; outputTokens: number; tools: number; hostCommands?: number; failures: number; noProgress?: number; compactions?: number; contextBefore?: number; contextAfter?: number }
@@ -40,7 +40,7 @@ export const recoveryHint = (code: FailureCode) => ({
   budget: '保存当前进度；用户继续时重新核对页面再执行。', unknown: '保留实际错误，核对当前页面；不要原样循环重试。',
 }[code])
 export const newRun = (id: string, now = Date.now(), previous?: RunCheckpoint): RunCheckpoint => ({
-  version: 1, id, status: 'preparing', updatedAt: now, needsObservation: Boolean(previous), recoveredFrom: previous?.id,
+  version: 1, id, status: 'preparing', startedAt: now, updatedAt: now, needsObservation: Boolean(previous), recoveredFrom: previous?.id,
   operations: previous?.operations.filter(op => op.state === 'pending' || op.state === 'uncertain' || (op.state === 'dispatched' && op.at >= (previous.observation?.at || 0))).map(op => ({ ...op, sequence: 0, state: 'uncertain' })) || [],
   trace: [], sequence: 0, usage: { requests: 0, inputTokens: 0, outputTokens: 0, tools: 0, failures: 0 },
 })

@@ -18,7 +18,7 @@
           <div class="profile-balance">
             <div class="profile-points">
               <span>积分余额</span>
-              <strong :title="balancePoints.unit ? `${formatConsumedPoints(authUser?.api_call_count)} 积分` : undefined">{{ balancePoints.value }} <small v-if="balancePoints.unit">{{ balancePoints.unit }}</small></strong>
+              <strong :title="balancePoints === '—' ? undefined : `${formatConsumedPoints(authUser?.api_call_count)} 积分`">{{ balancePoints }}</strong>
             </div>
             <button class="profile-button primary profile-recharge" type="button" @click="openRechargeDialog">充值</button>
           </div>
@@ -153,7 +153,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Blobatar } from '@blobatar/vue'
 import { Icon } from '@iconify/vue/offline'
 import { authRevision, authUser, fetchAuthUser, isLoggedIn, openLoginDialog, userDisplayName } from '../services/app/auth'
-import { consumedPoints, formatCompactPoints, formatConsumedPoints, getDailyPointsUsage, getPointsHistory, usageWithUnit, type PointsHistory, type PointsSummary, type PointsUsage } from '../services/app/accountHistory'
+import { consumedPoints, formatCompactPoints, formatConsumedPoints, getDailyPointsUsage, getPointsHistory, type PointsHistory, type PointsSummary, type PointsUsage } from '../services/app/accountHistory'
 import { getRechargeOrders, openRechargeCheckout, openRechargeDialog, type RechargeOrder } from '../services/app/recharge'
 import ProfileDatePicker from './profile/ProfileDatePicker.vue'
 import ProfileUsageCharts from './profile/ProfileUsageCharts.vue'
@@ -164,7 +164,7 @@ const avatarSeed = computed(() => {
   const identity = user && user.id > 0 ? user.id : user?.nickname?.trim()
   return `ze-user-${identity || 'guest'}`
 })
-const balancePoints = computed(() => usageWithUnit(authUser.value?.api_call_count))
+const balancePoints = computed(() => formatCompactPoints(authUser.value?.api_call_count))
 const tab = ref<'usage' | 'orders'>('usage')
 const orders = ref<RechargeOrder[]>([])
 const busy = ref(false), error = ref(''), nextOrderCursor = ref(''), sharedBalance = ref(false), paying = ref('')
@@ -427,20 +427,22 @@ h1 {
 
 .profile-balance {
   flex: none;
-  gap: 17px;
+  gap: 12px;
 }
 
-.profile-points { display: grid; min-width: 0; gap: 3px; }
+.profile-points {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+}
 
 .profile-points strong {
-  font-size: 34px;
-  font-weight: 700;
+  font-size: 20px;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
+  line-height: 1.2;
 }
-
-.profile-points small { color: var(--profile-muted); font-size: 14px; font-weight: 550; }
 
 .profile-button, .profile-tabs button {
   display: inline-flex;
@@ -472,9 +474,12 @@ h1 {
 
 .profile-button.primary:hover { background: var(--profile-accent-hover); }
 
-.profile-recharge {
+.profile-button.profile-recharge {
   --profile-accent: var(--recharge-button-bg);
   --profile-accent-hover: var(--recharge-button-hover-bg);
+  min-height: 28px;
+  padding-inline: 12px;
+  border-radius: 999px;
 }
 
 .profile-refresh { background: var(--profile-surface); }
