@@ -41,16 +41,18 @@ export const readSecureDocument = async <T>(name: string, legacyKey?: string): P
     return value
   } catch (error) { unread.add(name); throw report(error, name) }
 }
-export const writeSecureDocument = <T>(name: string, value: T): Promise<T> => {
+export function writeSecureDocument<T>(name: string, value: T): Promise<T>
+export function writeSecureDocument<T>(name: 'agent_chats' | 'website_workflows', value: T, options: { ackOnly: true }): Promise<void>
+export function writeSecureDocument<T>(name: string, value: T, options?: { ackOnly: true }): Promise<T | void> {
   const snapshot = clone(value)
   const pending = (queues.get(name) || Promise.resolve()).catch(() => undefined).then(async () => {
     try {
       if (unread.has(name)) throw new Error('原存储尚未成功读取，已阻止覆盖。请解锁后重新加载。')
       const saved = isNativeSecureStore()
-        ? await invoke<T>('secure_document_write', { name, value: snapshot })
-        : (volatile.set(name, snapshot), clone(snapshot))
+        ? await invoke<T>('secure_document_write', { name, value: snapshot, ...options })
+        : (volatile.set(name, snapshot), options?.ackOnly ? undefined : clone(snapshot))
       failures.delete(name); refreshError()
-      return saved
+      if (!options?.ackOnly) return saved
     } catch (error) { throw report(error, name, unread.has(name)) }
   })
   queues.set(name, pending)

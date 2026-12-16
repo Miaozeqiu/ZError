@@ -127,6 +127,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
           navigation.isShell(nodeId, graphUrl) ? navigation.shellHint : undefined,
           wantHw ? navigation.homeworkHint : undefined,
           frameHint,
+          page.protectedSnapshot ? '当前是脱敏登录快照。可以按最新 ref 点击控件，输入框内容仅显示填写状态。' : undefined,
           probes >= 2 ? '快照已经有了。' : undefined,
           page.framesCapped ? '子 frame 已到上限。要某句文案用 browser_find。' : undefined,
         ].filter(Boolean).join(' ') || undefined,

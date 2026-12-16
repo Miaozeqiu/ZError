@@ -48,6 +48,20 @@ describe('encrypted document bridge', () => {
     expect(await second).toEqual({ content: 'later-message' })
     expect(localStorage.length).toBe(0)
   })
+  it('waits for checkpoint persistence without retaining the full IPC response and propagates errors', async () => {
+    const store = await import('../../src/services/security/secureStore')
+    const value = { content: 'first' }
+    bridge.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('disk full')).mockResolvedValueOnce(null)
+    const first = store.writeSecureDocument('agent_chats', value, { ackOnly: true })
+    value.content = 'second'
+    const second = store.writeSecureDocument('agent_chats', value, { ackOnly: true })
+    await expect(first).resolves.toBeUndefined()
+    expect(bridge).toHaveBeenNthCalledWith(1, 'secure_document_write', { name: 'agent_chats', value: { content: 'first' }, ackOnly: true })
+    await expect(second).rejects.toThrow('disk full')
+    expect(store.secureStorageState.error).toBeTruthy()
+    await store.writeSecureDocument('agent_chats', value, { ackOnly: true })
+    expect(store.secureStorageState.error).toBe('')
+  })
   it('uses session-only memory in browser previews rather than a plaintext fallback', async () => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
     const store = await import('../../src/services/security/secureStore')

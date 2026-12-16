@@ -1,6 +1,7 @@
 mod capture;
 mod media;
 mod model;
+pub(crate) mod synthesis;
 
 use std::sync::mpsc;
 

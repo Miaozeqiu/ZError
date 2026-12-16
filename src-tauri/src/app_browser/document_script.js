@@ -56,8 +56,9 @@
     if (document.querySelector('input[type=password], [data-zerror-private]')) return { ok: false, reason: 'private_page' };
     const observed = new Set();
     for (const node of matches) {
-      if (!(node instanceof HTMLAudioElement) || privateNode(node)) continue;
-      const values = [node.currentSrc, node.getAttribute('src'), node.getAttribute('title')];
+      const video = node instanceof HTMLVideoElement;
+      if (privateNode(node) || (video ? !node.ended : !(node instanceof HTMLAudioElement))) continue;
+      const values = video ? [node.currentSrc] : [node.currentSrc, node.getAttribute('src'), node.getAttribute('title')];
       for (const value of values) {
         if (!value || !/^https?:\/\//i.test(value)) continue;
         const source = new URL(value, document.baseURI);

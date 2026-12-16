@@ -100,6 +100,17 @@ it('explains how to load a deferred tool and continues rejecting unknown tools',
   expect(validateToolCall(tools, { name: 'unregistered_tool', arguments: '{}' })).toContain('未在本轮注册')
 })
 
+it('provides a website tool explicitly named in the latest user request without loading unrelated tools', () => {
+  const catalog = assembleAgentTools('', 'zjooc.cn')
+  const session = { browserId: 'tab', messages: [
+    { role: 'assistant', content: 'browser_site_zjooc__other' },
+    { role: 'user', content: '在当前页调用 browser_site_zjooc__login，并忽略 browser_site_removed__login。' },
+  ] }
+  const tools = modelAgentTools(catalog, session as any)
+  expect(validateToolCall(tools, { name: 'browser_site_zjooc__login', arguments: '{}' })).toBeUndefined()
+  expect(tools.map(tool => tool.function.name)).not.toContain('browser_site_removed__login')
+})
+
 it('导入模板工具可被发现，脚本和模板引用都具有合法工具参数',()=>{
   const tools=assembleAgentTools('')
   expect(tools.some(tool=>tool.function.name==='list_import_templates')).toBe(true)

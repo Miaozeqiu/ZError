@@ -6,7 +6,7 @@ import { validateToolCall } from '../agent/core/tools'
 import { executeChatTool } from '../agent/executeChatTool'
 import { createHostToolRunner } from '../agent/hostToolRunner'
 import { createBrowserControlGate } from '../agent/browserControlGate'
-import { isWebsiteHostCommand } from '../agent/websiteRuntime/protocol'
+import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
 import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat } from '../agent/agentBrowser'
 import { listAppBrowsers, peekAppBrowserUrl } from '../browser/appBrowser'
 import { agentApprovalState } from '../agent/agentApproval'
@@ -18,6 +18,17 @@ import { sessionBusy } from './tasks'
 import { requiredText } from './values'
 import { describeActivity } from '../agent/activity'
 import { redactObject } from '../security/secretRedaction'
+
+const pageReads = new Set(['document.list', 'document.query', 'document.frames', 'document.value', 'document.compare', 'media.read', 'browser.wait'])
+async function isCliPageRead(call: { name: string; arguments: string }, browserId: string) {
+  if (!browserId || !listAppBrowsers().some(tab => tab.id === browserId)) return false
+  if (call.name === 'browser_get_page') return true
+  if (call.name === 'browser_workflows') return JSON.parse(call.arguments).action === 'list'
+  if (!isWebsiteRuntimeToolName(call.name)) return false
+  const { installedWebsiteRuntimeTool } = await import('../agent/websiteRepository')
+  const tool = installedWebsiteRuntimeTool(call.name)?.tool
+  return Boolean(tool?.commands.length && tool.commands.every(command => pageReads.has(command)))
+}
 
 export async function startCliTool(p: CliParams<'tools.run'>, context: CliContext) {
   await store.chatStoreReady
@@ -76,29 +87,46 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
     }))
   }
   const host = createHostToolRunner({ executeTool: execute, liveTools: () => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : '') }, call.id)
+  let savedFinal = false
   try {
     // 复用浏览器接管、策略、运行包授权、操作回执和持久检查点校验。
     await gate.liveContext()
-    await store.flushChatCheckpoint()
+    // Existing-tab reads need only the acknowledged result snapshot. The controller
+    // always checkpoints each actual browser mutation, including nested package calls.
+    if (!await isCliPageRead(call, browserId())) await store.flushChatCheckpoint()
     const result = await redactNative(await execute(call))
     let error = ''
     let parsed: any
     try { parsed = JSON.parse(result); if (parsed && (parsed.ok === false || parsed.error || parsed.denied)) error = String(parsed.error || '工具未成功执行') } catch { /* Text tool result. */ }
     const status = error ? 'failed' : 'done'
+    const taskOutcome = !error && parsed?.workflowPending === true && typeof parsed.workflow_id === 'string'
+      ? parsed.result?.status === 'needs_review' ? 'blocked' : 'incomplete'
+      : undefined
     store.patchStep(sessionId, assistantId, call.id, { result, status, detail: error || undefined, finishedAt: Date.now(),
       ...describeActivity(call.name, activityArgs, status, parsed) })
-    if (error) run.fail(new Error(error))
-    else await run.finish('completed')
-    store.patchMessage(sessionId, assistantId, { status, error: error || undefined })
+    if (error) {
+      run.fail(new Error(error))
+      store.patchMessage(sessionId, assistantId, { status, error })
+    } else {
+      const current = message()
+      if (current) current.taskOutcome = taskOutcome
+      await run.finish(taskOutcome ? 'blocked' : 'completed')
+      // Persisted terminal runs are restored as done. Expose success to CLI
+      // consumers only after the result and outcome have reached secure storage.
+      if (current && !abort.signal.aborted && (current.run?.status === 'completed' || current.run?.status === 'blocked')) {
+        current.status = 'done'
+        savedFinal = true
+      }
+    }
   } catch (error) {
     if (!abort.signal.aborted) run.fail(error)
     const detail = await redactNative(error instanceof Error ? error.message : String(error))
     store.patchStep(sessionId, assistantId, call.id, { status: 'failed', detail, finishedAt: Date.now(),
       ...describeActivity(call.name, activityArgs, 'failed') })
-    store.patchMessage(sessionId, assistantId, { status: abort.signal.aborted ? 'stopped' : 'failed', error: detail })
+    store.patchMessage(sessionId, assistantId, { status: abort.signal.aborted ? 'stopped' : 'failed', taskOutcome: undefined, error: detail })
   } finally {
     stopApprovalWatch(); run.dispose()
     if (store.chatAborts.get(sessionId) === abort) store.chatAborts.delete(sessionId)
-    await store.flushChatCheckpoint().catch(() => undefined)
+    if (!savedFinal) await store.flushChatCheckpoint().catch(() => undefined)
   }
 }

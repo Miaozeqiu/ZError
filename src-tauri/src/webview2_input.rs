@@ -60,14 +60,62 @@ const PROBE: &str = r#"function(){
     checkable:this.matches('input[type=checkbox],input[type=radio]')};
 }"#;
 
+// 仅重试设置焦点模拟和对同一 DOM 对象的落点检查。不得重放输入、填写或提交。
+async fn preflight<F, Fut>(mut inspect: F) -> Result<Value, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    match inspect().await {
+        Err(error) if error.ends_with("[Runtime.callFunctionOn: timeout]")
+            || error.ends_with("[Emulation.setFocusEmulationEnabled: timeout]") => inspect().await,
+        result => result,
+    }
+}
+
+async fn enable_focus(view: &Webview) -> Result<(), String> {
+    preflight(|| cdp(view, "Emulation.setFocusEmulationEnabled", json!({"enabled": true}))).await?;
+    Ok(())
+}
+
 async fn probe(view: &Webview, object: &str) -> Result<Value, String> {
-    let raw = cdp(
+    let raw = preflight(|| cdp(
         view,
         "Runtime.callFunctionOn",
         json!({"objectId":object,"functionDeclaration":PROBE,"returnByValue":true}),
-    )
-    .await?;
+    )).await?;
     Ok(raw["result"]["value"].clone())
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retries_only_one_timed_out_preflight_check() {
+        let timeout = "Windows CDP 输入操作失败 [Runtime.callFunctionOn: timeout]";
+        for (error, expected) in [
+            (timeout, 2),
+            ("[Emulation.setFocusEmulationEnabled: timeout]", 2),
+            ("[Input.dispatchMouseEvent: timeout]", 1),
+            ("[Runtime.callFunctionOn: TypeError]", 1),
+            (STALE, 1),
+        ] {
+            let mut calls = 0;
+            let result = preflight(|| {
+                calls += 1;
+                std::future::ready(Err(error.to_string()))
+            }).await;
+            assert_eq!(calls, expected);
+            assert_eq!(result.unwrap_err(), error);
+        }
+        let mut results = [
+            Err(timeout.to_string()),
+            Ok(json!({"result":{"value":{"ok":false,"reason":"not_found"}}})),
+        ].into_iter();
+        let result = preflight(|| std::future::ready(results.next().unwrap())).await.unwrap();
+        assert_eq!(result["result"]["value"]["reason"], "not_found");
+    }
 }
 
 async fn key(
@@ -88,7 +136,7 @@ async fn key(
 pub(crate) async fn press(app: &AppHandle, id: &str, name: &str) -> Result<Value, String> {
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
-    cdp(&view,"Emulation.setFocusEmulationEnabled",json!({"enabled":true})).await?;
+    enable_focus(&view).await?;
     let (key_name, code, vk) = match name {
         "Enter" | "Return" => ("Enter", "Enter", 13),
         "Tab" => ("Tab", "Tab", 9),
@@ -180,7 +228,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
     }
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
-    cdp(&view,"Emulation.setFocusEmulationEnabled",json!({"enabled":true})).await?;
+    enable_focus(&view).await?;
     if op == "fill" {
         crate::secret_browser::guard(app, id).await?;
     }
@@ -228,7 +276,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
 
 // The caller holds the tab operation lock and has already checked its scoped document.
 pub(crate) async fn click_object(view: &Webview, object: &str) -> Result<Value, String> {
-    cdp(view, "Emulation.setFocusEmulationEnabled", json!({"enabled":true})).await?;
+    enable_focus(view).await?;
     let allowed = cdp(view, "Runtime.callFunctionOn", json!({
         "objectId": object,
         "functionDeclaration": "function(){return this.isConnected && this.ownerDocument===document && this.matches('a,button,[role=button],input[type=submit],input[type=button]');}",

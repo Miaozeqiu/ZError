@@ -18,6 +18,7 @@ import { SUBAGENTS_ENABLED } from './enabled'
 export type BrowserToolRole = AgentToolRole
 
 const LOOK_NAMES = [
+  'browser_speech_input',
   'search_conversation_history', 'read_conversation_history',
   'set_website_icon', 'install_website_repository',
   'browser_get_page',

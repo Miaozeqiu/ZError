@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { newRun, transitionRun, interruptRun, classifyFailure, assertBudget, DEFAULT_RUN_LIMITS, verifyOperation } from '../../src/services/agent/core/run'
 import { createRunController } from '../../src/services/agent/core/controller'
+import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
 import { validateToolCall } from '../../src/services/agent/core/tools'
 const setup = (previous?: ReturnType<typeof newRun>) => {
   let snapshot = newRun('run', 1, previous)
@@ -12,6 +13,34 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('excludes only the host journal writes from package time and resumes after a failed save', async () => {
+    const test = setup()
+    const order: string[] = []
+    const unregister = registerPackageWait('tab', {
+      signal: test.abort.signal, pause: () => order.push('pause'), resume: () => order.push('resume'),
+    })
+    try {
+      test.checkpoint.mockImplementation(async () => { order.push('save'); return undefined })
+      const act = vi.fn(async () => { order.push('click'); return '{"ok":true}' })
+      await test.controller.execute(call('first', 'browser_package_act'), act)
+      expect(order).toEqual(['pause', 'save', 'resume', 'click', 'pause', 'save', 'resume'])
+      test.checkpoint.mockRejectedValueOnce(new Error('disk full'))
+      await expect(test.controller.execute(call('second', 'browser_package_act'), act)).rejects.toThrow('disk full')
+      expect(order.slice(-2)).toEqual(['pause', 'resume'])
+      expect(act).toHaveBeenCalledTimes(1)
+    } finally { unregister(); test.controller.dispose() }
+  })
+  it('does not carry a completed model response into the next run as an uncertain browser click', async () => {
+    const test = setup()
+    const generate = call('generate', 'browser_package_act', { action: 'service', service_op: 'model.generate' })
+    await test.controller.execute(generate, async () => JSON.stringify({ ok: true, text: 'incomplete answer' }))
+    expect(test.checkpoint).toHaveBeenCalledTimes(2)
+    expect(test.read().operations[0].state).toBe('verified')
+    expect(newRun('next', 2, test.read()).operations).toEqual([])
+    await test.controller.execute(call('click', 'browser_package_act', { action: 'click' }), async () => '{"ok":true}')
+    expect(newRun('after-click', 3, test.read()).operations).toMatchObject([{ state: 'uncertain' }])
+    test.controller.dispose()
+  })
   it('live validation rejects unavailable or invalid actions before creating an uncertain operation', async () => {
     let snapshot = newRun('run')
     const act = vi.fn(async () => '{"ok":true}')

@@ -9,6 +9,7 @@ use url::Url;
 use super::model;
 
 const MAX_BYTES: usize = 24 * 1024 * 1024;
+const MAX_VIDEO_BYTES: usize = 96 * 1024 * 1024;
 const MAX_SECONDS: usize = 360;
 
 fn site_url(value: &str) -> Result<Url, String> {
@@ -51,6 +52,11 @@ fn public_ip(address: IpAddr) -> bool {
 }
 
 async fn fetch(url: Url) -> Result<Vec<u8>, String> {
+    let limit = if url.path().to_ascii_lowercase().ends_with(".mp4") {
+        MAX_VIDEO_BYTES
+    } else {
+        MAX_BYTES
+    };
     let host = url.host_str().ok_or("音频地址无效")?;
     let addresses: Vec<_> = tokio::time::timeout(
         Duration::from_secs(10),
@@ -78,13 +84,13 @@ async fn fetch(url: Url) -> Result<Vec<u8>, String> {
     if !response.status().is_success()
         || response
             .content_length()
-            .is_some_and(|size| size > MAX_BYTES as u64)
+            .is_some_and(|size| size > limit as u64)
     {
         return Err("课程音频无法下载或超出大小限制".into());
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "课程音频下载中断")? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
+        if bytes.len() + chunk.len() > limit {
             return Err("课程音频超出大小限制".into());
         }
         bytes.extend_from_slice(&chunk);
@@ -92,7 +98,7 @@ async fn fetch(url: Url) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn decode_audio(bytes: Vec<u8>) -> Result<(u32, Vec<f32>), String> {
+pub(super) fn decode_audio(bytes: Vec<u8>) -> Result<(u32, Vec<f32>), String> {
     let bad_audio = |_| "课程音频格式无法读取".to_owned();
     let input = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
@@ -104,7 +110,17 @@ fn decode_audio(bytes: Vec<u8>) -> Result<(u32, Vec<f32>), String> {
         )
         .map_err(bad_audio)?
         .format;
-    let track = format.default_track().ok_or("课程媒体没有音轨")?;
+    // MP4 的第一条轨道可能是视频。选取解码器支持的第一条音轨。
+    let track = format
+        .tracks()
+        .iter()
+        .find(|track| {
+            track.codec_params.sample_rate.is_some()
+                && symphonia::default::get_codecs()
+                    .get_codec(track.codec_params.codec)
+                    .is_some()
+        })
+        .ok_or("课程媒体没有支持的音轨")?;
     let id = track.id;
     let rate = track
         .codec_params

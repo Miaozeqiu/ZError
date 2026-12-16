@@ -102,6 +102,27 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     return
   }
   if (!agreement && (!submission || policy.submit === 'allow')) return
+  const grant = wait?.submissions
+  const label = target.label.replace(/\s+/g, '')
+  if (!agreement && grant && args.effect === 'submit' && sessionId === grant.sessionId &&
+    args.host === grant.host && url.startsWith(`https://${grant.host}/`) && target.identity &&
+    label && Array.isArray(grant.labels) && grant.labels.includes(label)) {
+    const { siteAccountOf, siteAccountsReady, siteAccountsState } = await import('../siteAccounts')
+    await siteAccountsReady
+    const documents = await browserDocuments(browserId, grant.host)
+    const top = documents.documents[0]
+    const current = args.document as BrowserDocument
+    const latestTarget = await inspectTarget(input)
+    signal.throwIfAborted()
+    wait.signal.throwIfAborted()
+    if (!siteAccountsState.ready || (siteAccountOf(grant.host)?.updatedAt ?? null) !== grant.accountUpdatedAt ||
+      JSON.stringify(latestTarget) !== JSON.stringify(target) || currentBrowser() !== browserId ||
+      !top || top.url !== current.url || top.frameId !== current.frameId ||
+      top.loaderId !== current.loaderId || getAgentPolicy().permissionMode === 'strict' || packageWaitFor(browserId) !== wait) {
+      return refused('当前账号、页面或流程已变化，请核对后再提交')
+    }
+    return
+  }
   if (agreement && (!target.label || /^(?:a|link)$/i.test(target.role || ''))) {
     return refused('请先读取网页上的协议控件')
   }
@@ -118,6 +139,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     const approved = await requestAgentApproval({
       sessionId,
       kind: 'submit',
+      websiteSubmission: submission && !agreement,
       signal: abort.signal,
       title: agreement ? '同意勾选登录协议？' : '确认提交作业？',
       detail: [websitePrimaryHost(url), target.label.slice(0, 100)].filter(Boolean).join(' · '),

@@ -197,6 +197,7 @@ pub fn run() {
             speech::speech_record,
             speech::speech_stop,
             speech::speech_transcribe_media,
+            speech::synthesis::speech_synthesize,
             crate::cli::broker::cli_connect,
             crate::cli::broker::cli_take,
             crate::cli::broker::cli_request_active,

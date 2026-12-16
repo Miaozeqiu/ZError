@@ -1,6 +1,7 @@
 import { assertBudget, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
+import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
 export type ToolMiddleware = { before?: (call: Readonly<CoreToolCall>) => void | Promise<void>; after?: (call: Readonly<CoreToolCall>, result: string) => void | Promise<void> }
 const object = (raw: string): Record<string, any> => { try { const value = JSON.parse(raw); return value && typeof value === 'object' && !Array.isArray(value) ? value : {} } catch { return {} } }
@@ -85,7 +86,8 @@ export const createRunController = (input: {
         traceRun(run, 'observation', { code: args.outcome }); publish(); await input.checkpoint()
         return JSON.stringify({ ok: true, outcome: args.outcome, hint: args.outcome === 'completed' ? '不要重复已完成的操作。' : '页面证据已核对；仅在用户授权范围内重试。' })
       }
-      const mutates = browserMutation(call.name) || (call.name === 'browser_eval' && !isReadOnlyBrowserScript(String(object(call.arguments).script || '')))
+      const mutates = browserMutation(call.name) || (call.name === 'browser_speech_input' && object(call.arguments).action === 'arm')
+        || (call.name === 'browser_eval' && !isReadOnlyBrowserScript(String(object(call.arguments).script || '')))
       if ((mutates || call.name === 'browser_watch' || call.name === 'browser_course_plan' || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && run.needsObservation) return blocked('任务恢复后先读取当前页面、截图或仓库只读工具。')
       if ((mutates || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && run.operations.some(op => op.state === 'uncertain' || op.state === 'pending')) return blocked('存在结果不确定的网页操作。先观察原标签中的页面回执，再 browser_verify_operation；不可直接重试或声明完成。')
       if (mutates) {
@@ -103,8 +105,9 @@ export const createRunController = (input: {
       }
       traceRun(run, 'tool', { tool: call.name }); publish()
       // A failed durable write prevents dispatch. No action may precede this await.
+      const saveOperation = () => internal ? savePackageCheckpoint(browserId, input.checkpoint) : input.checkpoint()
       if (op) {
-        try { await input.checkpoint() } catch (error) { run.operations = run.operations.filter(item => item.id !== operationId); publish(); throw error }
+        try { await saveOperation() } catch (error) { run.operations = run.operations.filter(item => item.id !== operationId); publish(); throw error }
       }
       let raw: string
       let dispatched = false
@@ -130,7 +133,11 @@ export const createRunController = (input: {
       if (current) {
         // Only explicit non-dispatch receipts are safe; all ambiguous failures must be observed.
         const rejected = !result.clickDispatched && (result.denied === true || result.requiresRefresh === true || result.userTakeover === true || /^(not_found|ambiguous|disabled|covered|invalid|stale|verification_required)$/.test(result.reason || ''))
-        current.state = failed ? (rejected ? 'not_completed' : 'uncertain') : 'dispatched'
+        // 模型请求仍需权限和持久化检查点。收到生成结果后，网页上没有需要另行核对的操作。
+        const service = call.name === 'browser_package_act' ? object(call.arguments) : undefined
+        const generated = service?.action === 'service' && service.service_op === 'model.generate'
+          && result.ok === true && typeof result.text === 'string'
+        current.state = failed ? (rejected ? 'not_completed' : 'uncertain') : generated ? 'verified' : 'dispatched'
       }
       if (!failed && typeof result.snapshot === 'string' && result.snapshot.trim()) {
         const snap = result.snapshot.replace(/ref=e\d+/g, 'ref=[current]')
@@ -153,7 +160,7 @@ export const createRunController = (input: {
         raw = JSON.stringify({ ...result, observation_id: call.id, observed_browser_id: browserId, observed_at: run.observation.at,
           ...(run.operations.some(op => op.state === 'uncertain') ? { pendingOperations: run.operations.filter(op => op.state === 'uncertain').map(({ id, tool, browserId }) => ({ id, tool, browserId })) } : {}) })
       }
-      publish(); if (op) await input.checkpoint()
+      publish(); if (op) await saveOperation()
       for (const hook of input.middleware || []) await hook.after?.(hookCall, raw)
       if (failed) raw = JSON.stringify({ ...object(raw), recovery: { code: classifyFailure(result.error), hint: recoveryHint(classifyFailure(result.error)) }, ...(current?.state === 'uncertain' ? { operation_id: current.id, resultUncertain: true, hint: '操作可能已送达。先读取页面回执，再 browser_verify_operation；不要重复提交。' } : {}) })
       return raw

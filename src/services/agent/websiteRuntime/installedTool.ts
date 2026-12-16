@@ -1,4 +1,4 @@
-import { registerPackageWait } from './submissionWait'
+import { registerPackageWait, savePackageCheckpoint } from './submissionWait'
 import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
@@ -78,7 +78,11 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   resume()
   const services = registerWebsiteServices({ ctx, browserId, host: pinned.host, owner: pinned.host + '\n' + (pinned.source || ''), signal: scope.signal, pause, resume, background })
   const scoped = scopedWebsiteHost({ serviceScope: services.id, host: installed.host, browserId, ctx, signal: scope.signal, pause, resume })
-  const clearWait = registerPackageWait(browserId, { signal:scope.signal, pause, resume })
+  const clearWait = registerPackageWait(browserId, {
+    signal: scope.signal, pause, resume,
+    submissions: !background && !ctx.parentSessionId && (!ctx.role || ctx.role === 'parent') && saved?.submissions
+      ? { ...saved.submissions, sessionId: ctx.sessionId, host: pinned.host } : undefined,
+  })
   try {
     let state = saved?.state
     let writes = 0
@@ -93,8 +97,10 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
       },
       scoped: async (command, input) => await redactNative(await scoped.execute(command, input)),
       checkpoint: async nextState => {
-        await websiteCheckpoints.save({ id: checkpointId, sessionId: ctx.sessionId, browserId, name, installed: pinned,
-          input: args as Record<string, unknown>, state: nextState, updatedAt: Date.now() })
+        await savePackageCheckpoint(browserId, () => websiteCheckpoints.save({
+          id: checkpointId, sessionId: ctx.sessionId, browserId, name, installed: pinned,
+          input: args as Record<string, unknown>, state: nextState, updatedAt: Date.now(),
+        }))
         state = nextState
         checkpointWritten = true
         writes++
@@ -122,6 +128,10 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
       const outcome = result.result as Record<string, unknown>
       // 仅在运行包保存了新的检查点并明确请求继续时，原任务直接进入下一批。
       if (background || batch >= 31 || writes === before || outcome.workflowPending !== true || outcome.workflowContinue !== true) break
+      // 每批有独立的活跃执行预算；整个流程仍受批数、取消信号和原站点授权约束。
+      clearTimeout(deadline)
+      remaining = WEBSITE_TOOL_TIMEOUT_MS
+      resume()
     }
     result = { ...result, observed, read_only: readOnly }
     if (!checkpointWritten) return JSON.stringify(await redactNative(result))

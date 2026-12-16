@@ -34,6 +34,7 @@ export {
 export {
   activeChat,
   activeChatId,
+  activeModelRequests,
   addComposerAttachment,
   addComposerImage,
   attachFileToChat,

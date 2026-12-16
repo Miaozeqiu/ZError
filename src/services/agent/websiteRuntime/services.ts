@@ -45,9 +45,12 @@ export function registerWebsiteServices(input: { ctx: ChatToolContext; browserId
       const [rows] = await invoke<unknown[][]>('lookup_homework_bank_answers', { questions: [{ title: args.title, type: args.type, options: args.options || null }] })
       return rows || []
     },
-    generate: async (prompt, system, role) => {
+    generate: async (prompt, system, role, disableThinking) => {
       const { runTextModel } = await import('../../model/runner')
-      return runTextModel(prompt, undefined, { systemPrompt: system, signal, tools: [], maxRounds: 1, outputTokenLimit: 2048, timeoutMs: 45000, useAgentModel: role === 'agent' })
+      return runTextModel(prompt, undefined, {
+        systemPrompt: system, signal, tools: [], maxRounds: 1, outputTokenLimit: 2048, timeoutMs: 45000,
+        useAgentModel: role === 'agent', disableThinking,
+      })
     },
     publish: async value => {
       const { recordHomeworkProgress, liveSession } = await import('../chatStore')

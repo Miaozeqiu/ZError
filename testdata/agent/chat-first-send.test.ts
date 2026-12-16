@@ -182,7 +182,7 @@ describe('first message preparation', () => {
       expect.objectContaining({ messages: expect.arrayContaining([
         expect.objectContaining({ status: 'streaming', content: '视频播放中' }),
       ]) }),
-    ]))
+    ]), { ackOnly: true })
     model.resolve({ text: '完成', aborted: false }); await pending
   })
   it('distinguishes user browser takeover from normal generation completion', async () => {

@@ -1,7 +1,7 @@
 import { serviceMutation } from './serviceBroker'
 import { withWebsiteSandbox } from './sandbox'
 import { websiteHostAwait } from './abortable'
-import { validateWebsiteValue, verifyWebsiteRuntime, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
+import { validateWebsiteValue, verifyWebsiteRuntime, websiteUrlInScope, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
 
 export type WebsiteHost = {
   signal: AbortSignal
@@ -75,20 +75,14 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'state.read': { scoped: true, mutates: false, schema: objectSchema({ session_id: string, key: string }, ['session_id', 'key']) },
   'state.write': { scoped: true, mutates: true, schema: objectSchema({ session_id: string, key: string, json: { anyOf: [string, { type: 'null' }] } }, ['session_id', 'key', 'json']) },
   'knowledge.search': { scoped: true, mutates: false, schema: objectSchema({ title: string, type: { type: 'string', enum: ['single', 'multiple', 'judgement', 'completion'] }, options: string }, ['title', 'type']) },
-  'model.generate': { scoped: true, mutates: true, schema: objectSchema({ prompt: string, system: string, role: { type: 'string', enum: ['answer', 'agent'] } }, ['prompt', 'system']) },
+  'model.generate': { scoped: true, mutates: true, schema: objectSchema({
+    prompt: string, system: string, role: { type: 'string', enum: ['answer', 'agent'] }, disableThinking: { type: 'boolean' },
+  }, ['prompt', 'system']) },
   'questions.publish': { scoped: true, mutates: false, schema: objectSchema({ document, assignmentId: string, title: string, total: { type: 'integer', minimum: 0, maximum: 10000 }, phase: { type: 'string', enum: ['read', 'result'] },
     questions: { type: 'array', maxItems: 8, items: objectSchema({ question_id: string, number: { type: 'integer', minimum: 1 }, order: { type: 'integer', minimum: 1 }, type: string, stem: string, status: string, source: { type: 'string', enum: ['bank', 'agent'] },
       options: { type: 'array', maxItems: 32, items: objectSchema({ label: string, text: string }, ['label', 'text']) }, actual: objectSchema({ choices: { type: 'array', maxItems: 32, items: string }, blanks: { type: 'array', maxItems: 32, items: string } }) }, ['question_id', 'number', 'order', 'type', 'stem', 'status', 'options', 'actual']) } }, ['document', 'assignmentId', 'total', 'phase', 'questions']) },
   'workflow.checkpoint': { scoped: true, mutates: false, schema: objectSchema({ state: { type: 'object' } }, ['state']) },
 }
-const sameSite = (raw: string, host: string) => {
-  try {
-    const url = new URL(raw)
-    return url.protocol === 'https:' && !url.port && !url.username && !url.password
-      && (url.hostname === host || url.hostname.endsWith('.' + host))
-  } catch { return false }
-}
-
 /** 宿主逐条校验仓库发出的命令；运行包无法直接访问输入输出接口。 */
 export async function executeWebsitePackage(binding: InstalledWebsiteTool, input: unknown, host: WebsiteHost, resume?: Record<string, unknown>) {
   const pinned: InstalledWebsiteTool = JSON.parse(JSON.stringify(binding))
@@ -101,14 +95,15 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
   await verifyWebsiteRuntime(pinned.runtime)
   const resourceBytes = new Map<string, Uint8Array>()
   active()
-  return withWebsiteSandbox(async evaluate => {
-    active()
-    evaluate(`${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${JSON.stringify({ tool: pinned.tool.name, args: input, ...(resume ? { resume } : {}) })}); JSON.stringify(true)`, true)
+  const payload = JSON.stringify({ tool: pinned.tool.name, args: input, ...(resume ? { resume } : {}) })
+  const source = `${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${payload}); (json => JSON.stringify(__websiteTask.next(JSON.parse(json))))`
+  return withWebsiteSandbox(source, async next => {
     let requiresResumeRead = Boolean(resume), observed = false, mutated = false
-    let response: unknown = null
+    let receiptJson = 'null'
     for (let index = 0; index < 512; index++) {
       active()
-      const step = evaluate(`JSON.stringify(__websiteTask.next(${JSON.stringify(response)}))`) as { done?: unknown; value?: unknown } | null
+      const step = next(receiptJson) as { done?: unknown; value?: unknown } | null
+      let response: unknown = null
       if (!step || typeof step !== 'object' || typeof step.done !== 'boolean') throw new Error('网站流程回执无效')
       if (step.done) {
         if (requiresResumeRead) throw new Error('流程恢复后必须先核对实际页面')
@@ -128,8 +123,8 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       // Public, hash-pinned package assets do not access a tab. Avoid a native
       // frame-tree round trip for every small resource page; real DOM operations
       // still revalidate the current realm and exact document below.
-      if (!localResource && (!sameSite(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)
-        || ['browser.navigate', 'document.navigate'].includes(command.op) && !sameSite(String(args.url), pinned.host))) {
+      if (!localResource && (!websiteUrlInScope(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)
+        || ['browser.navigate', 'document.navigate'].includes(command.op) && !websiteUrlInScope(String(args.url), pinned.host))) {
         throw new Error('网站工具试图操作其域名范围之外的网页')
       }
       active()
@@ -165,9 +160,9 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
         : (command.op === 'document.query' || command.op === 'media.read') && receipt?.ok === true
       if (actualRead && receipt?.ok !== false && !receipt?.error && receipt?.denied !== true) { requiresResumeRead = false; observed = true }
       // A redirect must be checked before any page data is returned to package code.
-      if (!localResource && !sameSite(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
-      const serialized = JSON.stringify(response)
-      if (new TextEncoder().encode(serialized).length > 128 * 1024) throw new Error('网站命令结果超过大小限制')
+      if (!localResource && !websiteUrlInScope(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
+      receiptJson = JSON.stringify(response) ?? 'null'
+      if (new TextEncoder().encode(receiptJson).length > 128 * 1024) throw new Error('网站命令结果超过大小限制')
     }
     throw new Error('网站流程超过执行预算')
   })

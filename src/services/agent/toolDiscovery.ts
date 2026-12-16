@@ -1,5 +1,6 @@
 import type { AgentChatSession } from './chatTypes'
 import { parseToolArgs } from './toolArgs'
+import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
@@ -16,6 +17,11 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (session?.browserId) {
     // 浏览器一旦建立，常用读、点、填、按键和等待直接提供；扩展工具继续按需加载。
     for (const name of ['browser_get_page', 'browser_click', 'browser_type', 'browser_press', 'browser_wait', 'browser_todo', 'browser_finish', 'browser_watch', 'install_website_repository', 'read_agent_skill_file']) selected.add(name)
+    const request = [...session.messages].reverse().find(message => message.role === 'user')
+    const named = new Set((request?.content || '').match(/[a-z][a-z0-9_]*/g)?.filter(isWebsiteRuntimeToolName))
+    // An explicitly named, currently installed tool can join the first round.
+    // Its parameters and execution authority still come from the real catalog.
+    for (const tool of available) if (named.has(tool.function.name)) selected.add(tool.function.name)
   }
   // 对话保留已加载工具；最终仍按实时宿主目录剔除已禁用或卸载的工具。
   for (const message of session?.messages || []) {
@@ -44,7 +50,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     type: 'function' as const,
     function: {
       name: LOAD_AGENT_TOOLS,
-      description: '批量加载工具。收到新定义后继续调用，无需用户另发消息；不会执行所选操作。',
+      description: '仅加载工具定义，收到后直接调用，无需用户再发消息。',
       parameters: { type: 'object', required: ['names'], additionalProperties: false, properties: {
         names: { type: 'array', minItems: 1, items: { type: 'string', enum: catalog } },
       } },

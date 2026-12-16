@@ -9,10 +9,11 @@ const clipboard = vi.hoisted(() => vi.fn())
 const openReview = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: clipboard }))
 vi.mock('../../src/services/agent/chat', async () => {
-  const { ref } = await import('vue')
+  const { reactive, ref } = await import('vue')
   state.chat = ref({ messages: [{ id: 'reply', role: 'assistant', content: 'First paragraph', status: 'done', steps: [] }] })
   state.id = ref('one')
-  return { activeChat: state.chat, activeChatId: state.id, parseMessageParts: () => [], isFileAttachment: () => false, isImageAttachment: () => false }
+  state.modelRequests = reactive(new Map())
+  return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: () => [], isFileAttachment: () => false, isImageAttachment: () => false }
 })
 vi.mock('../../src/views/agentChat/useAgentChatPanes', async () => ({
   openedWriteStepId: (await import('vue')).ref(null), fallbackQuizCards: () => [], isQuizOpen: () => false, openWrite: vi.fn(), toggleQuiz: vi.fn(),
@@ -114,7 +115,7 @@ describe('native chat text selection', () => {
   })
 })
 
-it('folds consecutive tool calls under the first row and keeps search results and interleaved text accessible', async () => {
+it('folds consecutive tool calls and keeps search results and interleaved text accessible', async () => {
   const content = '\n\nChecking the result.'
   const search = {
     id: 'search', kind: 'tool', name: 'web_search', label: '搜索', status: 'done', startedAt: 1, atContentLength: 0,
@@ -135,7 +136,7 @@ it('folds consecutive tool calls under the first row and keeps search results an
   await nextTick()
   expect(group.getAttribute('aria-expanded')).toBe('true')
   expect(thread().textContent).toContain('读取网页')
-  root.querySelector<HTMLButtonElement>('.activity-search-action')!.click()
+  root.querySelector<HTMLButtonElement>('.activity-entry button.activity-line')!.click()
   await nextTick()
   expect(thread().textContent).toContain('Example result')
 
@@ -144,6 +145,65 @@ it('folds consecutive tool calls under the first row and keeps search results an
   expect(thread().textContent).not.toContain('读取网页')
   expect(thread().textContent).not.toContain('Example result')
   expect(thread().textContent).toContain('确认结果')
+})
+
+it('groups adjacent standalone tool receipts and preserves the group when more calls arrive', async () => {
+  const receipt = (id: string, label: string, status = 'done', detail?: string) => ({
+    id, role: 'assistant', kind: 'tool', content: '', status: status === 'running' ? 'streaming' : status,
+    error: detail,
+    steps: [{ id, kind: 'tool', name: 'browser_get_page', label, status, detail }],
+  })
+  state.chat.value = { messages: [
+    receipt('first-tool', '读取网页'),
+    receipt('second-tool', '点击按钮', 'failed', '按钮不可用'),
+  ] }
+  await nextTick()
+  const group = root.querySelector<HTMLButtonElement>('.is-group-toggle')!
+  expect(group.textContent).toContain('2 次调用 · 1 次失败')
+  expect(root.querySelectorAll('.chat-turn')).toHaveLength(1)
+  expect(root.querySelector('.activity-detail')).toBeNull()
+  group.click()
+  await nextTick()
+  expect(thread().textContent).toContain('读取网页')
+  expect(thread().textContent).toContain('按钮不可用')
+
+  state.chat.value.messages.push(receipt('third-tool', '运行脚本', 'running'))
+  await nextTick()
+  expect(group.getAttribute('aria-expanded')).toBe('true')
+  expect(group.textContent).toContain('正在执行工具')
+  expect(group.textContent).toContain('3 次调用')
+  expect(thread().textContent).toContain('运行脚本')
+  expect(thread().textContent).not.toContain('正在调用模型')
+
+  state.chat.value.messages.push(
+    { id: 'user', role: 'user', content: '继续', status: 'done', steps: [] },
+    receipt('fourth-tool', '再次读取'),
+  )
+  group.click()
+  await nextTick()
+  expect(group.textContent).toContain('3 次调用')
+  expect(thread().textContent).toContain('再次读取')
+  expect(thread().textContent).not.toContain('运行脚本')
+})
+
+it('shows only the active model request after collapsed tool calls', async () => {
+  state.chat.value = { messages: [{
+    id: 'reply', role: 'assistant', content: '', status: 'streaming', waiting: true,
+    steps: ['读取网页', '运行脚本'].map((label, id) => ({ id: String(id), kind: 'tool', label, name: 'browser_get_page', status: 'done' })),
+  }] }
+  state.modelRequests.set('reply', 'DeepSeek V4.1 Flash')
+  await nextTick()
+  expect(root.querySelector('.is-group-toggle')?.textContent).toContain('2 次调用')
+  expect(root.querySelector('[role=status]')?.textContent).toContain('正在调用模型 · DeepSeek V4.1 Flash')
+  state.modelRequests.delete('reply')
+  await nextTick()
+  expect(root.querySelector('[role=status]')).toBeNull()
+  state.modelRequests.set('reply', 'DeepSeek V4.1 Flash')
+  state.chat.value.messages[0].status = 'stopped'
+  await nextTick()
+  expect(thread().textContent).not.toContain('正在调用模型')
+  expect(thread().textContent).toContain('已停止生成')
+  state.modelRequests.clear()
 })
 
 it('shows collapsible reasoning with elapsed time and supports older messages without timing', async () => {

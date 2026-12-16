@@ -76,10 +76,11 @@ export const visibleSteps = (steps: ImportTaskStep[]) => {
 }
 
 type ToolActivityGroup = { key: string; count: number; failed: number; running: boolean }
+type ToolActivityBlock = { type: 'step'; key: string; step: ImportTaskStep; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
 
 export type AssistantTimelineBlock =
   | { type: 'text'; key: string; content: string }
-  | { type: 'step'; key: string; step: ImportTaskStep; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
+  | ToolActivityBlock
 
 /** 按工具调用时的正文位置穿插显示，避免工具全部挤在最前面。 */
 export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineBlock[] => {
@@ -91,22 +92,7 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
   }
   const blocks: AssistantTimelineBlock[] = []
   const appendStep = (step: ImportTaskStep) => {
-    const previous = blocks.at(-1)
-    if (step.kind === 'model' || previous?.type !== 'step' || previous.step.kind === 'model') {
-      blocks.push({ type: 'step', key: step.id, step })
-      return
-    }
-    if (!previous.group) {
-      previous.group = {
-        key: `${message.id}-tools-${previous.step.id}`, count: 1,
-        failed: Number(previous.step.status === 'failed'), running: previous.step.status === 'running',
-      }
-      previous.groupHead = previous.group
-    }
-    previous.group.count++
-    previous.group.failed += Number(step.status === 'failed')
-    previous.group.running ||= step.status === 'running'
-    blocks.push({ type: 'step', key: step.id, step, group: previous.group })
+    blocks.push({ type: 'step', key: `${message.id}-${step.id}`, step })
   }
   const hasAnchors = steps.some((step) => typeof step.atContentLength === 'number')
   if (!hasAnchors) {
@@ -114,12 +100,7 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
     if (content) blocks.push({ type: 'text', key: `${message.id}-text`, content })
     return blocks
   }
-  const sorted = [...steps].sort((a, b) => {
-    const sa = a.startedAt || 0
-    const sb = b.startedAt || 0
-    if (sa !== sb) return sa - sb
-    return String(a.id).localeCompare(String(b.id))
-  })
+  const sorted = [...steps].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))
   let lastAt = 0
   const anchors = sorted.map((step) => {
     const raw = step.atContentLength
@@ -146,8 +127,42 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
   return blocks
 }
 
-export const isThinking = (message: AgentChatMessage) =>
-  message.status === 'streaming' && message.waiting !== false
+export const threadTurns = (messages: AgentChatMessage[]) => {
+  let previousTool: ToolActivityBlock | undefined
+  let previousReceipt = false
+  return messages.map(raw => {
+    const message = normalizeToolMessage(raw)
+    const timeline = message.role === 'assistant' ? assistantTimeline(message) : []
+    const receipt = message.kind === 'tool' && message.status !== 'stopped' && !message.reasoning
+      && timeline.length > 0 && timeline.every(block => block.type === 'step')
+    if (!receipt || !previousReceipt) previousTool = undefined
+    previousReceipt = receipt
+
+    for (const block of timeline) {
+      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length) {
+        previousTool = undefined
+        continue
+      }
+      if (previousTool) {
+        if (!previousTool.group) {
+          previousTool.group = {
+            key: previousTool.key,
+            count: 1,
+            failed: Number(previousTool.step.status === 'failed'),
+            running: previousTool.step.status === 'running',
+          }
+          previousTool.groupHead = previousTool.group
+        }
+        block.group = previousTool.group
+        block.group.count++
+        block.group.failed += Number(block.step.status === 'failed')
+        block.group.running ||= block.step.status === 'running'
+      }
+      previousTool = block
+    }
+    return { message, timeline, receipt }
+  })
+}
 
 export const visiblePreview = (step: ImportTaskStep): ImportStepPreview[] => {
   const items = step.preview || []

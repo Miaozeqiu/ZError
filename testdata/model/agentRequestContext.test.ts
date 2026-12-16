@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { compactAgentRequestMessages, estimateRequestTextTokens } from '../../src/services/model/agentRequestContext'
+import { estimateContextTokens } from '../../src/services/model/contextBudget'
 
 const page = (index: number) => ({ role: 'tool', name: 'browser_click', tool_call_id: `c${index}`, content: JSON.stringify({ ok: true, url: `https://example.test/${index}`, snapshot: `current ref=e${index}`, refs: [{ id: `e${index}`, locator: { secretInternal: true } }], frames: [{ id: 'frame1', url: 'https://example.test/child', snapshot: 'duplicate', refs: ['duplicate'] }], preferredFrame: { id: 'frame1', snapshot: 'duplicate' } }) })
 
@@ -61,5 +62,38 @@ describe('browser request context', () => {
     expect(next).toHaveLength(messages.length)
     expect(next[69].tool_call_id).toBe('c69')
     expect(estimateRequestTextTokens('中文abcd')).toBe(3)
+  })
+
+  it('indexes older complete tool batches in a large previous turn while keeping user instructions and recent receipts', () => {
+    const user = { role: 'user', content: '先核对课程进度，未经确认不要提交。' }
+    const batches = Array.from({ length: 65 }, (_, index) => {
+      const id = `call-${index}`
+      return [
+        { role: 'assistant', content: '', tool_calls: [{ id, type: 'function',
+          function: { name: 'browser_eval', arguments: JSON.stringify({ script: 'large script '.repeat(360) }) } }] },
+        { role: 'tool', tool_call_id: id, name: 'browser_eval', content: JSON.stringify({
+          ok: index > 0, status: index === 0 ? 'needs_review' : 'observed',
+          operation_id: `operation-${index}`, resultUncertain: index === 0, result: '历史结果'.repeat(500),
+        }) },
+      ]
+    }).flat()
+    const messages = [user, ...batches]
+    const original = JSON.stringify(messages)
+    const budget = 24 * 1024
+    const current = compactAgentRequestMessages(messages, new Set(), budget)
+    const previous = compactAgentRequestMessages(messages, new Set(), budget, true)
+    const retained = previous.filter(item => item.role === 'tool')
+    const retainedCalls = previous.flatMap(item => item.tool_calls || []).map(call => call.id)
+    const archive = previous.find(item => item.__agentHistory)
+
+    expect(estimateContextTokens(previous)).toBeLessThanOrEqual(budget)
+    expect(previous[0]).toEqual(user)
+    expect(retainedCalls).toEqual(retained.map(item => item.tool_call_id))
+    expect(retained.slice(-2).map(item => item.tool_call_id)).toEqual(['call-63', 'call-64'])
+    expect(archive?.content).toContain('"history_ref":"call-0"')
+    expect(archive?.content).toContain('"operation_id":"operation-0"')
+    expect(archive?.content).toContain('"resultUncertain":true')
+    expect(current.filter(item => item.role === 'tool')).toHaveLength(65)
+    expect(JSON.stringify(messages)).toBe(original)
   })
 })

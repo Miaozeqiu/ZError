@@ -78,7 +78,7 @@ pub async fn secure_archive_legacy(
 }
 
 pub(super) fn archive_legacy_inner(values: BTreeMap<String, Value>) -> Result<(), String> {
-    with_vault(true, |v| {
+    write_vault(|v| {
         for (name, value) in values {
             if !name.starts_with("zerror-site-accounts-") {
                 return Err("不支持的旧存储名称".into());
@@ -142,7 +142,7 @@ pub(super) fn clean_tree(dir: &std::path::Path, mode: &str, depth: usize) -> Res
             )
         {
             let raw = std::fs::read_to_string(entry.path()).map_err(|_| "旧经验文件无法读取")?;
-            let safe = with_vault(false, |v| Ok(redact_text(v, &raw)))?;
+            let safe = read_vault(|v| Ok(redact_text(v, &raw)))?;
             if safe != raw {
                 // Encrypted recovery copy must exist before replacing an old experience file.
                 let encrypted = with_key(|key| seal(key, "legacy-archive", raw.as_bytes()))?;
@@ -204,7 +204,7 @@ pub(super) fn bind_pending_inner(pending: String, site: String) -> Result<Value,
     {
         return Err("待关联凭据或网站无效".into());
     }
-    with_vault(true, |v| {
+    write_vault(|v| {
         let mut row = v
             .documents
             .get("site_accounts")

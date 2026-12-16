@@ -23,7 +23,7 @@
               @graph="emit('graph')"
             />
             <div
-              v-for="message in activeChat?.messages || []"
+              v-for="{ message, timeline } in visibleTurns"
               :key="message.id"
               class="chat-turn"
               :class="`is-${message.role}`"
@@ -103,29 +103,45 @@
                     </div>
                   </div>
                 </div>
-                <template v-for="block in assistantTimeline(message)" :key="block.key">
+                <template v-for="block in timeline" :key="block.key">
+                  <button
+                    v-if="block.type === 'step' && block.groupHead"
+                    class="activity-line is-group-toggle"
+                    :class="{ 'is-failed': block.groupHead.failed }"
+                    type="button"
+                    :aria-expanded="expandedToolGroups.has(block.groupHead.key)"
+                    @click="toggleToolGroup(block.groupHead.key)"
+                  >
+                    <span class="activity-icon" aria-hidden="true">
+                      <Icon icon="lucide:wrench" width="14" height="14" />
+                    </span>
+                    <span class="activity-text" :class="{ 'is-live': block.groupHead.running }">
+                      {{ block.groupHead.running ? '正在执行工具' : '工具调用' }}
+                    </span>
+                    <span class="activity-group-count">
+                      {{ block.groupHead.count }} 次调用<template v-if="block.groupHead.failed"> · {{ block.groupHead.failed }} 次失败</template>
+                    </span>
+                    <Icon class="search-results-chevron" icon="lucide:chevron-right" width="14" height="14" aria-hidden="true" />
+                  </button>
                   <div
-                    v-if="block.type === 'step' && (!block.group || block.groupHead || expandedToolGroups.has(block.group.key))"
+                    v-if="block.type === 'step' && (!block.group || expandedToolGroups.has(block.group.key))"
                     class="activity-entry"
-                    :class="{ 'is-group-child': block.group && !block.groupHead }"
+                    :class="{ 'is-group-child': block.group }"
                   >
                     <component
-                      :is="block.groupHead || (block.step.name === 'web_search' && block.step.status === 'done') ? 'button' : 'div'"
+                      :is="block.step.name === 'web_search' && block.step.status === 'done' ? 'button' : 'div'"
                       class="activity-line"
-                      :class="[`is-${block.step.status}`, { 'is-group-toggle': block.groupHead }]"
-                      :type="block.groupHead || (block.step.name === 'web_search' && block.step.status === 'done') ? 'button' : undefined"
-                      :aria-expanded="block.groupHead ? expandedToolGroups.has(block.groupHead.key) : block.step.name === 'web_search' && block.step.status === 'done' ? expandedSearchSteps.has(block.step.id) : undefined"
-                      @click="block.groupHead ? toggleToolGroup(block.groupHead.key) : block.step.name === 'web_search' && block.step.status === 'done' && toggleSearchResults(block.step.id)"
+                      :class="`is-${block.step.status}`"
+                      :type="block.step.name === 'web_search' && block.step.status === 'done' ? 'button' : undefined"
+                      :aria-expanded="block.step.name === 'web_search' && block.step.status === 'done' ? expandedSearchSteps.has(block.step.id) : undefined"
+                      @click="block.step.name === 'web_search' && block.step.status === 'done' && toggleSearchResults(block.step.id)"
                     >
                       <span class="activity-icon" aria-hidden="true" title="工具调用">
                         <Icon :icon="activityIconName(block.step.name)" width="14" height="14" />
                       </span>
                       <span class="activity-text" :class="{ 'is-live': block.step.status === 'running', 'is-url': /https?:\/\//i.test(block.step.label) }" :title="/https?:\/\//i.test(block.step.label) ? block.step.label : undefined">{{ block.step.name === 'web_search' ? `正在搜索 ${searchQueryFor(block.step) || '网页资料'}` : block.step.label }}</span>
-                      <span v-if="block.groupHead" class="activity-group-count">
-                        {{ block.groupHead.count }} 次调用<template v-if="block.groupHead.running"> · 进行中</template><template v-if="block.groupHead.failed"> · {{ block.groupHead.failed }} 次失败</template>
-                      </span>
                       <Icon
-                        v-if="block.groupHead || (block.step.name === 'web_search' && block.step.status === 'done')"
+                        v-if="block.step.name === 'web_search' && block.step.status === 'done'"
                         class="search-results-chevron"
                         icon="lucide:chevron-right"
                         width="14"
@@ -135,10 +151,7 @@
                     </component>
                     <p v-if="block.step.status === 'failed' && block.step.detail" class="activity-detail">{{ block.step.detail }}</p>
 
-                    <div v-if="block.step.name === 'web_search' && block.step.status === 'done' && (!block.groupHead || expandedToolGroups.has(block.groupHead.key))" class="search-results-block">
-                      <button v-if="block.groupHead" type="button" class="activity-search-action" :aria-expanded="expandedSearchSteps.has(block.step.id)" @click="toggleSearchResults(block.step.id)">
-                        {{ expandedSearchSteps.has(block.step.id) ? '收起搜索结果' : '查看搜索结果' }}
-                      </button>
+                    <div v-if="block.step.name === 'web_search' && block.step.status === 'done'" class="search-results-block">
                       <div v-if="expandedSearchSteps.has(block.step.id)" class="search-results-content" @wheel="onSearchResultsWheel">
                         <TransitionGroup name="search-result-item" tag="div" class="search-results-list">
                           <button
@@ -314,13 +327,13 @@
                 <div v-else-if="message.status === 'streaming' && waitingForWebsiteVerification" class="assistant-thinking" role="status">
                   请在浏览器完成验证码并点击登录，登录成功后会自动继续。
                 </div>
-                <div v-else-if="isThinking(message)" class="assistant-thinking">
-                  正在思考
+                <div v-else-if="message.status === 'streaming' && !message.awaitingVideo && message.run?.status !== 'waiting_user' && activeModelRequests.has(message.id)" class="assistant-thinking" role="status">
+                  正在调用模型<template v-if="activeModelRequests.get(message.id)"> · {{ activeModelRequests.get(message.id) }}</template>
                 </div>
                 <div v-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-thinking" role="status">正在监控视频，等待完成后继续任务</div>
                 <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
                 <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
-                <template v-if="message.error">
+                <template v-if="message.error && !(message.kind === 'tool' && message.steps.some(step => step.detail === message.error))">
                   <div class="chat-error">{{ message.error }}</div>
                   <ModelResponseHint :message="message.error" />
                 </template>
@@ -357,7 +370,7 @@ import { Icon } from '@iconify/vue/offline'
 import AgentImportTemplateOffer from '../../components/agent/AgentImportTemplateOffer.vue'
 import AgentLoginForm from '../../components/agent/AgentLoginForm.vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../../services/agent/chatLogin'
-import { activeChat, activeChatId, parseMessageParts } from '../../services/agent/chat'
+import { activeChat, activeChatId, activeModelRequests, parseMessageParts } from '../../services/agent/chat'
 import { themeState } from '../../composables/useTheme'
 
 import { activityIconName } from '../../utils/ui/agentIcons'
@@ -370,19 +383,18 @@ import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
 import AgentQuizReview from './AgentQuizReview.vue'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
 import {
-  assistantTimeline,
   filesForMessage,
   imagesForMessage,
   searchQueryFor,
   searchResultsFor,
   isBrowseQuizStep,
   isQuizStep,
-  isThinking,
   quizCardsFor,
   quizReviewsFor,
   quizStatFor,
   quizTitleFor,
   reasoningLabel,
+  threadTurns,
   typeTagKind,
   visiblePreview,
 } from './threadDisplay'
@@ -449,6 +461,14 @@ const openSearchResult = async (url: string) => {
 
 const expandedSearchSteps = ref(new Set<string>())
 const expandedToolGroups = ref(new Set<string>())
+const turns = computed(() => threadTurns(activeChat.value?.messages || []))
+const visibleTurns = computed(() => turns.value.filter(({ message, timeline, receipt }) =>
+  !receipt
+  || timeline.some(block => block.type !== 'step' || block.groupHead || !block.group || expandedToolGroups.value.has(block.group.key))
+  || Boolean(message.error && !message.steps.some(step => step.detail === message.error))
+  || Boolean(message.importTemplateOffers?.length || homeworkByMessage.value.has(message.id))
+  || (message.status === 'streaming' && Boolean(loginRequest.value || waitingForWebsiteVerification.value))
+))
 const expandedReasoning = ref(new Set<string>())
 const reasoningPanelId = useId()
 const toggleReasoning = (messageId: string) => {
@@ -815,8 +835,7 @@ defineExpose({
   margin-inline-start: 16px;
 }
 
-button.activity-line,
-.activity-search-action {
+button.activity-line {
   width: fit-content;
   max-width: 100%;
   border: 0;
@@ -828,16 +847,11 @@ button.activity-line,
   cursor: pointer;
 }
 
-.activity-group-count,
-.activity-search-action {
+.activity-group-count {
   flex-shrink: 0;
   color: var(--assistant-meta-color);
   font-size: 12px;
   line-height: var(--activity-line-height, 1.6);
-}
-
-.activity-search-action:hover {
-  text-decoration: underline;
 }
 
 .search-results-chevron {

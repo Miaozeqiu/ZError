@@ -1,4 +1,5 @@
 import { PROTECT_CREDENTIALS_TOOL } from './credentialTools'
+import { SYNTHESIZE_SPEECH_TOOL } from './speechTools'
 /** 题库 / 学习对话工具表。按域拆在同目录其它文件。 */
 import {
   LIST_AGENT_SKILLS_TOOL,
@@ -15,6 +16,7 @@ import { WEB_SEARCH_TOOLS } from './webSearchTools'
 import { INSTALL_WEBSITE_REPOSITORY_TOOL, WEBSITE_ICON_TOOL } from './websiteTools'
 
 export const CHAT_TOOLS = [
+  ...(typeof navigator !== 'undefined' && /^Win/i.test(navigator.platform) ? [SYNTHESIZE_SPEECH_TOOL] : []),
   PROTECT_CREDENTIALS_TOOL,
   WEBSITE_ICON_TOOL,
   INSTALL_WEBSITE_REPOSITORY_TOOL,

@@ -38,7 +38,7 @@ pub(super) fn register_site_fields(site: String, fields: BTreeMap<String, String
     {
         return Err("网站标识无效".into());
     }
-    with_vault(true, |v| {
+    write_vault(|v| {
         if let Some(target) = login_origin {
             if !site_origins(&site).iter().any(|allowed| allowed == target) {
                 return Err("此登录域名未获准使用该网站的凭据".into());
@@ -98,7 +98,7 @@ pub(super) fn register_site_fields(site: String, fields: BTreeMap<String, String
 }
 
 pub fn resolve(reference: &str, kind: &str, target: &str) -> Result<Zeroizing<String>, String> {
-    with_vault(false, |v| resolve_in_vault(v, reference, kind, target))
+    read_vault(|v| resolve_in_vault(v, reference, kind, target))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -107,7 +107,7 @@ pub(crate) fn resolve_site_input(
     target: &str,
     password_input: bool,
 ) -> Result<Zeroizing<String>, String> {
-    with_vault(false, |vault| {
+    read_vault(|vault| {
         let canonical = vault.aliases.get(reference).map(String::as_str).unwrap_or(reference);
         let id = token_id(canonical).ok_or("无效的凭据变量")?;
         let field = if password_input { "/password" } else { "/account" };
@@ -145,7 +145,7 @@ pub async fn secure_remove_site_accounts(webview: tauri::Webview, ids: Vec<Strin
         !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')) {
         return Err("无效的网站标识".into());
     }
-    storage_task(move || with_vault(true, |vault| {
+    storage_task(move || write_vault(|vault| {
         if let Some(rows) = vault.documents.get_mut("site_accounts").and_then(Value::as_object_mut) {
             for id in &ids { rows.remove(id); }
         }
@@ -165,7 +165,7 @@ pub async fn secure_remove_site_accounts(webview: tauri::Webview, ids: Vec<Strin
 #[tauri::command]
 pub async fn secure_site_account_names(webview: tauri::Webview) -> Result<BTreeMap<String, String>, String> {
     trusted_webview(&webview)?;
-    storage_task(|| with_vault(false, |vault| Ok(site_account_names_in_vault(vault)))).await
+    storage_task(|| read_vault(|vault| Ok(site_account_names_in_vault(vault)))).await
 }
 
 pub(super) fn site_password_length(vault: &Vault, reference: &str) -> Result<usize, String> {
@@ -180,7 +180,7 @@ pub(super) fn site_password_length(vault: &Vault, reference: &str) -> Result<usi
 #[tauri::command]
 pub async fn secure_site_password_length(webview: tauri::Webview, reference: String) -> Result<usize, String> {
     trusted_webview(&webview)?;
-    storage_task(move || with_vault(false, |vault| site_password_length(vault, &reference))).await
+    storage_task(move || read_vault(|vault| site_password_length(vault, &reference))).await
 }
 
 #[tauri::command]
@@ -190,7 +190,7 @@ pub async fn secure_api_key_length(
 ) -> Result<usize, String> {
     trusted_webview(&webview)?;
     storage_task(move || {
-        with_vault(false, |vault| {
+        read_vault(|vault| {
             let id = token_id(&reference).ok_or("无效的凭据变量")?;
             let key = vault
                 .secrets
@@ -206,7 +206,7 @@ pub async fn secure_api_key_length(
 // User-only retrieval. Never expose this as an IPC command or call from Agent tools.
 // The native verification boundary in secret_access must authorize every use.
 pub(crate) fn value_for_verified_user(reference: &str) -> Result<Zeroizing<String>, String> {
-    with_vault(false, |v| {
+    read_vault(|v| {
         let reference = v
             .aliases
             .get(reference)
@@ -259,7 +259,7 @@ pub(super) fn register_api_inner(provider: String, value: String) -> Result<Valu
     if value.is_empty() || value.len() > 8192 {
         return Err("API Key 无效".into());
     }
-    with_vault(true, |v| {
+    write_vault(|v| {
         let search_provider = SEARCH_API_KEYS
             .iter()
             .find(|(id, _, _)| provider.strip_prefix("search/") == Some(*id))

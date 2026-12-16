@@ -51,7 +51,10 @@ if (isDev) {
     env: process.env,
     cwd: root,
   });
-  if (cefCodecs) {
+  // Windows 使用系统 WebView2，不会启动供转码桥连接的 CEF 调试端口。
+  if (process.platform === 'win32') {
+    console.log('[run-tauri] Windows 使用 WebView2 原生视频解码')
+  } else if (cefCodecs) {
     console.log("[run-tauri] 已检测到带 H.264 的 CEF，跳过 1430 转码");
   } else {
     spawn(process.execPath, [path.join(here, "cef-h264-shim.mjs")], {

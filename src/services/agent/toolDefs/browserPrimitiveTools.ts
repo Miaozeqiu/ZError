@@ -12,6 +12,21 @@ import {
 
 export const BROWSER_PRIMITIVE_TOOLS = [
   WEBSITE_WORKFLOWS_TOOL,
+  ...(typeof navigator !== 'undefined' && /^Win/i.test(navigator.platform) ? [{
+    type: 'function' as const,
+    function: {
+      name: 'browser_speech_input',
+      description: '用户明确要求合成输入且目标允许时，在当前主页面指定录音按钮上准备一次合成语音。arm 后 30 秒内另行点击该按钮。仅支持纯音频 getUserMedia。ended 仅表示音频流结束，需核对页面回放。不得把合成音频称为本人录音。',
+      parameters: { type: 'object', additionalProperties: false, required: ['action', 'origin'], properties: {
+        action: { type: 'string', enum: ['arm', 'status', 'cancel'] },
+        origin: { type: 'string', description: '当前页协议、主机和可选端口，无路径。' },
+        selector: { type: 'string', maxLength: 500, description: 'arm 必填，录音按钮的 CSS 选择器。' },
+        nth: { type: 'integer', minimum: 1, description: '匹配多个时必填，按 DOM 顺序从 1 开始，计入隐藏项。' },
+        text: { type: 'string', maxLength: 300, description: 'arm 必填，单段合成文本，最多 300 字符。' },
+        language: { type: 'string', enum: ['en-US', 'zh-CN'], description: 'arm 必填。' },
+      } },
+    },
+  }] : []),
   ...HISTORY_TOOLS,
   WEBSITE_ICON_TOOL,
   INSTALL_WEBSITE_REPOSITORY_TOOL,

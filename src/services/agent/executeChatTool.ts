@@ -1,4 +1,5 @@
 import { fileImportToolHandlers } from './toolHandlers/fileImport'
+import { synthesizeSpeech } from './toolHandlers/speech'
 import { SUBAGENTS_ENABLED, SUBAGENT_DISABLED_HINT } from './subagent/enabled'
 import { protectCredentials } from './credentialTools'
 import { redactObject } from '../security/secretRedaction'
@@ -61,6 +62,7 @@ const ensureApproved = async (
 }
 
 const CHAT_TOOL_HANDLERS: Record<string, ChatToolHandler> = {
+  synthesize_speech: synthesizeSpeech,
   ...folderToolHandlers,
   ...fileImportToolHandlers,
   ...campusToolHandlers,

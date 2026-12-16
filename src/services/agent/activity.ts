@@ -8,6 +8,15 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     target: extra?.host || args?.website || '当前网站',
     label: status === 'running' ? '正在保存网站图标' : status === 'failed' ? '保存网站图标失败' : '已保存网站图标',
   }
+  if (name === 'browser_speech_input') return {
+    target: args?.origin || '当前网页',
+    label: status === 'running' ? '正在处理合成语音输入' : status === 'failed' ? '合成语音输入失败'
+      : args?.action === 'cancel' ? '已取消合成语音输入' : args?.action === 'status' ? '已检查合成语音输入' : '已准备一次合成语音输入',
+  }
+  if (name === 'synthesize_speech') return {
+    target: extra?.voice || args?.language || '系统音色',
+    label: status === 'running' ? '正在本地合成语音' : status === 'failed' ? '语音合成失败' : '已在本地合成语音',
+  }
   const browserLabels: Record<string, [string, string, string]> = {
     search_conversation_history: ['正在查找对话记录', '查找对话记录失败', '已查找对话记录'],
     read_conversation_history: ['正在读取历史原文', '读取历史原文失败', '已读取历史原文'],

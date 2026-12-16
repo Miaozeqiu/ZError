@@ -1,7 +1,7 @@
 import { MAX_AGENT_IMAGES as MAX_COMPOSER_IMAGES } from './attachmentFiles'
 import { interruptRun } from './core/run'
 /** 会话列表、持久化、作曲栏。发送循环在 chatLoop.ts，不要把模型调用写回这里。 */
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, toRaw, watch } from 'vue'
 import { readSecureDocument, writeSecureDocument } from '../security/secureStore'
 import { redactObject } from '../security/secretRedaction'
 import { browserControlState } from '../browser/control'
@@ -29,6 +29,7 @@ export const activeId = ref<string | null>(null)
 export const newChatDraft = ref<AgentChatSession | null>(null)
 export const chatListCollapsed = ref(false)
 export const chatAborts = new Map<string, AbortController>()
+export const activeModelRequests = reactive(new Map<string, string>())
 export const composerAttachments = ref<AgentChatAttachment[]>([])
 
 try {
@@ -65,7 +66,7 @@ const stripImageData = (items?: AgentChatAttachment[]) =>
 
 const persist = (writeTranscript = true) => {
   const toPayload = (stripImages: boolean) =>
-    sessions.value.filter((session) => !session.parentId).sort((a, b) => Number(sessionIsStreaming(b)) - Number(sessionIsStreaming(a)) || b.updatedAt - a.updatedAt).slice(0, 30).map((session) => ({
+    toRaw(sessions.value).filter((session) => !session.parentId).sort((a, b) => Number(sessionIsStreaming(b)) - Number(sessionIsStreaming(a)) || b.updatedAt - a.updatedAt).slice(0, 30).map((session) => ({
       ...session,
       attachments: stripImages ? stripImageData(session.attachments) : session.attachments,
       messages: session.messages.map((message) => ({
@@ -81,7 +82,7 @@ const persist = (writeTranscript = true) => {
         transcript: message.transcript,
       })),
     }))
-  const saved = chatStoreReady.then(() => writeSecureDocument('agent_chats', redactObject(toPayload(false))))
+  const saved = chatStoreReady.then(() => writeSecureDocument('agent_chats', redactObject(toPayload(false)), { ackOnly: true }))
   // Routine autosave reports failures through secureStorageState; explicit checkpoints await and propagate them.
   void saved.catch(() => undefined)
   if (!writeTranscript) return saved
@@ -185,35 +186,48 @@ export const sessionFolders = (sessionId: string) => {
 }
 
 let persistTimer = 0
+let transcriptScheduled = false
+const cancelAutosave = () => {
+  if (!persistTimer) return
+  window.clearTimeout(persistTimer)
+  persistTimer = 0
+}
 export const persistSoon = (immediate = false) => {
-  const run = (writeTranscript: boolean) => {
-    persistTimer = 0
-    persist(writeTranscript)
-  }
   if (immediate) {
-    if (persistTimer) {
-      window.clearTimeout(persistTimer)
-      persistTimer = 0
+    cancelAutosave()
+    if (transcriptScheduled) return
+    transcriptScheduled = true
+    const run = () => {
+      transcriptScheduled = false
+      persist(true)
     }
     const idle = (window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
     }).requestIdleCallback
     if (idle) {
-      idle(() => run(true), { timeout: 800 })
+      idle.call(window, run, { timeout: 800 })
       return
     }
-    persistTimer = window.setTimeout(() => run(true), 0)
+    window.setTimeout(run, 0)
     return
   }
-  if (persistTimer) return
+  if (persistTimer || transcriptScheduled) return
   // 长时间运行的浏览器任务也需要检查点；否则意外退出会丢掉整轮输出与工具记录。
   // 流式期间降低写入频率，避免每个 token 都触发加密存储。
   const streaming = sessions.value.some((session) => sessionIsStreaming(session))
-  persistTimer = window.setTimeout(() => run(false), streaming ? 10_000 : 1500)
+  persistTimer = window.setTimeout(() => {
+    persistTimer = 0
+    persist(false)
+  }, streaming ? 10_000 : 1500)
 }
 
 /** Persist the exact pre-side-effect checkpoint before sending any browser action. */
-export const flushChatCheckpoint = () => persist(false)
+export const flushChatCheckpoint = () => {
+  // This snapshot already covers pending edits. Never cancel transcript exports or
+  // merge awaited writes across a browser action, even when the vault is busy.
+  cancelAutosave()
+  return persist(false)
+}
 
 export const liveSession = (sessionId: string) =>
   newChatDraft.value?.id === sessionId ? newChatDraft.value : sessions.value.find((session) => session.id === sessionId)

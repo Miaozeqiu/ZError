@@ -6,6 +6,13 @@ export const WEBSITE_TOOL_TIMEOUT_MS = 120_000
 export const WEBSITE_TOOL_PREFIX = 'browser_site_'
 export const isWebsiteHostCommand = (name: string) => name === 'browser_package_read' || name === 'browser_package_act'
 export const isWebsiteRuntimeToolName = (name: string) => /^browser_site_[a-z0-9_]+__[a-z][a-z0-9_]{0,23}$/.test(name) && name.length <= 63
+export const websiteUrlInScope = (raw: string, host: string) => {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !url.port && !url.username && !url.password
+      && (url.hostname === host || url.hostname.endsWith('.' + host))
+  } catch { return false }
+}
 export const WEBSITE_COMMANDS = ['context.publish', 'resource.read', 'browser.observe', 'browser.navigate', 'browser.click', 'browser.fill',
   'browser.press', 'browser.scroll', 'browser.wait', 'page.wait',
   'document.list', 'document.frames', 'document.query', 'document.glyphs', 'document.value', 'document.reveal', 'document.scroll', 'document.select', 'document.image', 'document.compare', 'document.navigate', 'document.click', 'document.fill', 'document.edit',

@@ -1,4 +1,4 @@
-import { startNativeWatch, stopNativeWatch, nativeWatchFor, type NativeVideoTick } from '../../browser/videoWatch'
+import { finishPackageWatch, startNativeWatch, stopNativeWatch, nativeWatchFor, type NativeVideoTick } from '../../browser/videoWatch'
 import { publishWebsiteObservation } from './observations'
 import { serviceMutation } from './serviceBroker'
 import type { ChatToolContext } from '../toolContext'
@@ -9,6 +9,11 @@ import { Channel, invoke as invokeNative } from '@tauri-apps/api/core'
 
 type References = { account: string; password: string }
 type Grant = { document: BrowserDocument; references: References; fields: Set<string> }
+const mediaTick = (value: Record<string, unknown>): NativeVideoTick | null =>
+  value.ok === false || !Number.isFinite(value.duration) ? null : {
+    hasVideo: true, current: Number(value.current) || 0, duration: Number(value.duration),
+    paused: value.paused === true, ended: value.ended === true, src: String(value.src || ''),
+  }
 const actions: Partial<Record<WebsiteCommandName, string>> = {
   'document.glyphs': 'glyphs',
   'document.frames': 'frames', 'document.reveal': 'reveal',
@@ -90,16 +95,14 @@ export function scopedWebsiteHost(input: {
       if (command === 'media.wait') {
         const key = JSON.stringify([args.document, args.selector, args.nth])
         if (watchKey !== key) {
-          const tick = (value: Record<string, any>): NativeVideoTick | null => value.ok === false || !Number.isFinite(value.duration) ? null
-            : { hasVideo: true, current: Number(value.current) || 0, duration: value.duration, paused: value.paused === true, ended: value.ended === true, src: String(value.src || '') }
-          const seed = mediaSamples.has(key) ? tick(mediaSamples.get(key)!) : null
+          const seed = mediaSamples.has(key) ? mediaTick(mediaSamples.get(key)!) : null
           if (seed) {
             input.signal.throwIfAborted()
             watchKey = key
             ownedWatchId = startNativeWatch(input.browserId, input.ctx.parentSessionId || input.ctx.sessionId, seed, {
               handledByTool: true, readTick: async () => {
                 if (closed || input.signal.aborted) return null
-                return tick(await invoke('media_read', args))
+                return mediaTick(await invoke('media_read', args))
               },
             })?.watchId
           }
@@ -109,7 +112,15 @@ export function scopedWebsiteHost(input: {
         const cleanup = () => { void invoke('media_cancel', { ...args, wait_id }).catch(() => undefined) }
         input.pause()
         input.signal.addEventListener('abort', cleanup, { once: true })
-        try { return await invoke('media_wait', { ...args, wait_id }) }
+        const watchId = watchKey === key ? ownedWatchId : undefined
+        try {
+          const receipt = await invoke('media_wait', { ...args, wait_id })
+          if (watchId !== undefined && !closed && !input.signal.aborted && receipt.event === 'ended') {
+            const tick = mediaTick(receipt)
+            if (tick) finishPackageWatch(input.browserId, watchId, tick)
+          }
+          return receipt
+        }
         finally { input.signal.removeEventListener('abort', cleanup); input.resume() }
       }
       if (command === 'credentials.request') {

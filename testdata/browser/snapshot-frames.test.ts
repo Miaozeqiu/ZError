@@ -29,6 +29,21 @@ const fill = (iframe: HTMLIFrameElement, html: string) => {
 }
 
 describe('多层 iframe 快照', () => {
+  it('用实际选择器定位从 title 推断为按钮的课时页签', () => {
+    const dom = new JSDOM('<div class="pc-task" title="Listening skills">Listening skills</div>', {
+      url: 'https://fixture.example/lesson', runScripts: 'outside-only',
+    })
+    install(dom.window)
+    try {
+      const { refs } = dom.window.eval(SNAPSHOT_SCRIPT) as { refs: PageRef[] }
+      const task = refs.find(ref => ref.name === 'Listening skills')!
+      expect(task.role).toBe('button')
+      expect(task.locator.by).toBe('css')
+      expect(task.locator.value).toContain('[title="Listening skills"]')
+      expect(dom.window.document.querySelector(task.locator.value)).toBe(dom.window.document.querySelector('.pc-task'))
+    } finally { dom.window.close() }
+  })
+
   it('安装后回归的可信输入回执能在页面快照中读取', () => {
     const source = readFileSync(new URL('../../scripts/test-cli-installed.mjs', import.meta.url), 'utf8')
     const html = source.match(/res\.end\(`(<!doctype html>[^`]+)`\)/)?.[1]

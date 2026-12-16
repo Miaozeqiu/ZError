@@ -24,7 +24,8 @@ export interface ModelToolCall {
 
 export type ModelRunEvent =
   | { type: 'round_start' }
-  | { type: 'request'; inputTokens: number }
+  | { type: 'request'; inputTokens: number; modelName: string }
+  | { type: 'response_end' }
   | { type: 'usage'; outputTokens: number }
   | { type: 'context_compacted'; beforeTokens: number; afterTokens: number }
   | { type: 'text'; text: string }
@@ -52,6 +53,7 @@ export const isModelStopped = (error: unknown) => {
 export interface RunTextModelOptions {
   /** Internal archive requests never recursively compact themselves. */
   contextSummaryOnly?: boolean
+  disableThinking?: boolean
   outputTokenLimit?: number
   /** A summary belongs to the same model as the ongoing run. */
   contextModel?: AIModel
@@ -265,9 +267,8 @@ export async function runTextModel(
     : options?.useAgentModel
       ? (modelConfigManager.getSelectedAgentModel() || modelConfigManager.getSelectedTextModel())
       : (modelConfigManager.getSelectedTextModel() || modelConfigManager.getSelectedModel()))
-  // Archive requests have a small output budget and perform no reasoning task.
-  // Clone rather than mutating the selected model or the main Agent's settings.
-  const model = selectedModel && options?.contextSummaryOnly
+  // Short structured responses and summaries can opt out of reasoning for this request only.
+  const model = selectedModel && (options?.contextSummaryOnly || options?.disableThinking)
     ? { ...selectedModel, enableThinking: false } : selectedModel
   if (!model) {
     throw new Error(
@@ -419,12 +420,16 @@ export async function runTextModel(
 
   const networkRetries = resolveNetworkRetries()
   let requestReturnedResponse = false
+  const reportRequest = () => options?.onEvent?.({
+    type: 'request', inputTokens: requestTokens, modelName: model.displayName || runtimeModelId,
+  })
+  const reportResponseEnd = () => options?.onEvent?.({ type: 'response_end' })
   const tauriFetch = async (request: RequestInfo | URL, init: RequestInit = {}) => {
     let lastError: unknown
     for (let attempt = 0; attempt <= networkRetries; attempt += 1) {
       throwIfStopped()
       try {
-        if (attempt > 0) options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
+        if (attempt > 0) reportRequest()
         const response = await secureFetch(request as any, {
           ...init,
           // 连接阶段单独加长；默认过短时 CDN 抖一下就会 “error sending request”
@@ -542,7 +547,9 @@ export async function runTextModel(
             summarize: prompt => runTextModel(prompt, undefined, { systemPrompt: SUMMARY_SYSTEM, tools: [], maxRounds: 1,
               contextSummaryOnly: true, contextModel: model, outputTokenLimit: Math.min(4096, contextBudget.outputReserve), timeoutMs,
               useAgentModel: options?.useAgentModel, useVisionModel: options?.useVisionModel, signal: abortController.signal,
-              onEvent: event => { if (event.type === 'request' || event.type === 'usage') options?.onEvent?.(event) },
+              onEvent: event => {
+                if (event.type === 'request' || event.type === 'response_end' || event.type === 'usage') options?.onEvent?.(event)
+              },
             }),
           }),
           })
@@ -599,14 +606,14 @@ export async function runTextModel(
       const requestInput = await maintainContext()
       logModelIo({ kind: 'model_request', round, messages: ioSafeMessages(requestInput.messages) })
       requestTokens = estimateContextTokens(requestInput)
-      options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
+      reportRequest()
       let result: any
       let responseRetries = 0
       let requestStartedAt = 0
       const retryResponse = async () => {
         await waitMs(networkBackoffMs(responseRetries++))
         throwIfStopped()
-        options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
+        reportRequest()
       }
       const requestModel = async () => {
         for (;;) {
@@ -628,11 +635,13 @@ export async function runTextModel(
         result = await requestModel()
       } catch (error) {
         if (!overflowRecovered && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext) && isContextOverflow(error)) {
+          reportResponseEnd()
           overflowRecovered = true
           await maintainContext(true)
           continue
         }
         if (isRepetitiveToolError(error) && gatewayRepeatHits < 2) {
+          reportResponseEnd()
           gatewayRepeatHits += 1
           input.tools = toolsSnapshot
           input.messages.push({ role: 'system', content: REPEAT_NUDGE })
@@ -720,6 +729,7 @@ export async function runTextModel(
           result = await requestModel()
         }
       }
+      reportResponseEnd()
       reportRoundUsage()
       await reportReasoning(reasoning, reasoningDurationMs)
       toolCalls = finalizeToolCalls(toolCalls)
@@ -864,6 +874,7 @@ export async function runTextModel(
 
     throw new Error('工具调用次数过多，已停止')
   } catch (error) {
+    reportResponseEnd()
     logModelIo({ kind: 'model_error', error: error instanceof Error ? error.message : String(error) })
     if (options?.signal?.aborted || isModelStopped(error)) {
       throw new ModelStoppedError()

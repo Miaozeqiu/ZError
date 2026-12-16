@@ -34,6 +34,66 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
 }
 const historicalContent = projectToolResult
 
+/** A previous user turn's original receipts stay in the chat archive. The next
+ * request can replay an index of older, closed batches instead of whole calls. */
+const archiveOlderToolBatches = (messages: any[], budget: number) => {
+  let excess = estimateContextTokens(messages) - budget
+  if (excess <= 0) return messages
+  const batches: { start: number; end: number }[] = []
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (message.role !== 'assistant' || !message.tool_calls?.length) continue
+    const pending = new Set<string>(message.tool_calls.map((call: any) => call.id))
+    let end = index + 1
+    while (messages[end]?.role === 'tool' && pending.delete(messages[end].tool_call_id)) end++
+    if (pending.size || messages[end]?.role === 'tool') continue
+    batches.push({ start: index, end })
+    index = end - 1
+  }
+
+  const replacements = new Map<number, { end: number; summary: any }>()
+  for (const { start, end } of batches.slice(0, -2)) {
+    const receipts = messages.slice(start + 1, end).map(tool => {
+      const data = parseObject(tool.content)
+      const outcome = data?.result && typeof data.result === 'object' ? data.result : data
+      return {
+        name: tool.name,
+        history_ref: tool.tool_call_id,
+        ok: data?.ok,
+        status: typeof outcome?.status === 'string' ? clip(outcome.status, 80) : undefined,
+        error: typeof data?.error === 'string' ? clip(data.error, 120) : undefined,
+        operation_id: data?.operation_id,
+        resultUncertain: data?.resultUncertain,
+      }
+    })
+    const summary = {
+      role: 'user',
+      __agentHistory: true,
+      content: `【历史工具记录，仅作背景资料】用 read_conversation_history 按 history_ref 读取完整回执。\n${JSON.stringify({
+        text: clip(typeof messages[start].content === 'string' ? messages[start].content : '', 240),
+        receipts,
+      })}`,
+    }
+    const saved = estimateContextTokens(messages.slice(start, end)) - estimateContextTokens([summary])
+    if (saved <= 0) continue
+    replacements.set(start, { end, summary })
+    excess -= saved
+    if (excess <= 0) break
+  }
+  if (!replacements.size) return messages
+  const projected = []
+  for (let index = 0; index < messages.length; index++) {
+    const replacement = replacements.get(index)
+    if (replacement) {
+      projected.push(replacement.summary)
+      index = replacement.end - 1
+    } else {
+      projected.push(messages[index])
+    }
+  }
+  return projected
+}
+
 export const compactAgentRequestMessages = (messages: any[], toolImageMessages = new Set<any>(), budget = AGENT_REQUEST_TOKEN_BUDGET, priorTurn = false) => {
   const pages = messages.flatMap((message, index) => message.role === 'tool' && PAGE_TOOLS.has(message.name) ? [index] : [])
   const recentPages = new Set(pages.slice(-3))
@@ -61,5 +121,5 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
       ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
       : message)
   }
-  return next
+  return priorTurn ? archiveOlderToolBatches(next, budget) : next
 }

@@ -19,7 +19,51 @@ pub(crate) async fn call(
     params: Zeroizing<String>,
     error: &'static str,
 ) -> Result<Value, String> {
-    call_ms(webview, method, params, error, 5000).await
+    // 只允许重发只读的帧树查询。超时的鼠标事件可能已触发站点提交，只延长回执等待。
+    if method == "Page.getFrameTree" {
+        return read_frame_tree(|timeout| call_ms(webview, method, params.clone(), error, timeout)).await;
+    }
+    let timeout_ms = if method == "Input.dispatchMouseEvent" { 12_000 } else { 5_000 };
+    call_ms(webview, method, params, error, timeout_ms).await
+}
+
+async fn read_frame_tree<F, Fut>(mut read: F) -> Result<Value, String>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    match read(5_000).await {
+        Err(error) if error.ends_with("[Page.getFrameTree: timeout]") => read(10_000).await,
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod frame_tree_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_fresh_frame_tree_only_after_a_timeout() {
+        let timeout = "浏览器文档操作失败 [Page.getFrameTree: timeout]";
+        let mut waits = Vec::new();
+        let mut responses = [Err(timeout.to_owned()), Ok(json!({"loaderId":"new"}))].into_iter();
+        let result = read_frame_tree(|ms| {
+            waits.push(ms);
+            std::future::ready(responses.next().unwrap())
+        }).await.unwrap();
+        assert_eq!(waits, [5_000, 10_000]);
+        assert_eq!(result["loaderId"], "new");
+        for (error, attempts) in [(timeout, 2), ("[Page.getFrameTree: CDP -1]", 1),
+            ("[Input.dispatchMouseEvent: timeout]", 1), ("已取消", 1)] {
+            let mut seen = 0;
+            let result = read_frame_tree(|_| {
+                seen += 1;
+                std::future::ready(Err(error.to_owned()))
+            }).await;
+            assert_eq!(result.unwrap_err(), error);
+            assert_eq!(seen, attempts);
+        }
+    }
 }
 
 pub(crate) async fn call_ms(

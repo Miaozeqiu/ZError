@@ -55,6 +55,10 @@ it('retries only the interrupted response, discarding partial calls and keeping 
   expect(requests[2]).toEqual(requests[1])
   expect(events.filter(event => event.type === 'request')).toHaveLength(3)
   expect(events.filter(event => event.type === 'usage').length).toBe(3)
+  expect(events.filter(event => ['request', 'response_end', 'tool_start', 'tool_end'].includes(event.type)).map(event => event.type)).toEqual([
+    'request', 'response_end', 'tool_start', 'tool_end', 'request', 'request', 'response_end',
+  ])
+  expect(events.find(event => event.type === 'request')).toMatchObject({ modelName: 'stream-test' })
 })
 
 it.each(['visible', 'incomplete', 'cancelled'])('does not retry a %s response', async kind => {

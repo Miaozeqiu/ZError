@@ -7,6 +7,7 @@ export const SKILL_AUTO_ALLOW_MS = 5000
 export type AgentApprovalRequest = {
   id: string
   sessionId: string
+  websiteSubmission?: boolean
   kind: AgentApprovalKind
   title: string
   detail: string
@@ -36,6 +37,7 @@ const drop = (id: string) => {
 
 export const requestAgentApproval = (input: {
   sessionId: string
+  websiteSubmission?: boolean
   kind: AgentApprovalKind
   title: string
   detail?: string
@@ -51,10 +53,11 @@ export const requestAgentApproval = (input: {
     drop(previous.id)
     waiter?.resolve(false)
   }
-  const id = `approval-${Date.now()}`
+  const id = `approval-${crypto.randomUUID()}`
   const pending: AgentApprovalRequest = {
     id,
     sessionId: input.sessionId,
+    ...(input.websiteSubmission ? { websiteSubmission: true } : {}),
     kind: input.kind,
     title: input.title,
     detail: String(input.detail || '').trim(),

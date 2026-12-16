@@ -41,11 +41,22 @@ export const CLI_METHODS = {
   'agent.list': command('对话列表与任务状态'),
   'agent.run': command('发送任务，返回对话 ID', { text, sessionId: text }, ['text']),
   'agent.status': command('对话状态；messageId 指定要查询的任务', { id: text, messageId: text }, ['id']),
+  'agent.confirm_submission': command('核对当前任务的单次网站提交卡后确认提交。仅适用于 agent.status 返回的待确认网站提交。', {
+    id: text, messageId: text, approvalId: text, confirm: { type: 'boolean', enum: [true] },
+  }, ['id', 'messageId', 'approvalId', 'confirm']),
+  'agent.workflow_upgrade': command('将空闲检查点切换到同源已安装版本，保留状态并清除旧版提交授权，不启动任务。', {
+    id: text, workflowId: text, revision: text, targetRevision: text,
+    enableOptions: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 64 } },
+  }, ['id', 'workflowId', 'revision', 'targetRevision']),
+  'agent.workflow_submissions': command('设置已保存流程允许自动提交的按钮文字，传空数组撤销。不会启动流程。', {
+    id: text, workflowId: text, revision: text, labels: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 32 } },
+  }, ['id', 'workflowId', 'revision', 'labels']),
   'agent.stop': command('停止运行任务；已结束的 messageId 不会停止下一轮任务', { id: text, messageId: text }, ['id']),
   'agent.remove': command('删除对话并释放其浏览器', { id: text, confirm: { type: 'boolean', enum: [true] } }, ['id', 'confirm']),
   'browser.list': command('浏览器标签页'),
-  'browser.open': command('新建浏览器对话并打开网址', { url: text, sessionId: text }, ['url']),
+  'browser.open': command('打开网址；传入 sessionId 和 checkpointId 可恢复已关闭的流程标签', { url: text, sessionId: text, checkpointId: text }, ['url']),
   'browser.state': command('标签页状态', { id: text }, ['id']),
+  'browser.show': command('在前台显示指定对话的当前标签，不新建或导航', { id: text, sessionId: text }, ['id', 'sessionId']),
   'websites.list': command('已安装的网站经验'),
   'websites.install': command('从 Open 安装网址对应的经验', { url: text }, ['url']),
   'websites.refresh': command('更新已安装的网站经验', { host: text }, ['host']),
@@ -61,6 +72,7 @@ type InferSchema<S> = S extends { anyOf: readonly (infer V)[] } ? InferSchema<V>
   : S extends { type: 'integer' | 'number' } ? number
   : S extends { type: 'boolean' } ? boolean
   : S extends { type: 'null' } ? null
+  : S extends { type: 'array'; items: infer I } ? InferSchema<I>[]
   : S extends { type: 'object'; properties: infer P; required: readonly (infer R)[] }
     ? keyof P extends never ? Record<string, never> : { [K in keyof P as K extends R ? K : never]: InferSchema<P[K]> } & { [K in keyof P as K extends R ? never : K]?: InferSchema<P[K]> }
   : S extends { type: 'object' } ? Record<string, unknown> : unknown

@@ -8,6 +8,7 @@ vi.mock('../../src/services/browser/documents', async original => ({
   ...await original<typeof import('../../src/services/browser/documents')>(), browserDocuments: async () => ({ documents: api.documents }),
 }))
 import { scopedWebsiteHost } from '../../src/services/agent/websiteRuntime/scopedHost'
+import { nativeWatchFor, startNativeWatch, stopNativeWatch } from '../../src/services/browser/videoWatch'
 const document = { frameId: 'form', loaderId: 'one', url: 'https://academy.example/login' }
 const references = { account: '{{secret:site/academy.example/account}}', password: '{{secret:site/academy.example/password}}' }
 const makeHost = () => {
@@ -19,6 +20,54 @@ const makeHost = () => {
 }
 beforeEach(() => { vi.clearAllMocks(); api.documents = [document]; api.login.mockResolvedValue({ ok: true, references }) })
 describe('隔离凭据及文档宿主', () => {
+  it('网站包等待 199 秒视频只需 49 次进度校准，完成事件立即释放监控', async () => {
+    vi.useFakeTimers()
+    const host = makeHost()
+    const start = Date.now()
+    let finish!: (receipt: any) => void
+    const sample = () => ({ ok: true, filled: true, current: (Date.now() - start) / 1000, duration: 199, paused: false, ended: false })
+    host.invoke.mockImplementation(async (_name, args) => args.action === 'media_wait'
+      ? new Promise(resolve => { finish = resolve }) : sample())
+    try {
+      const target = { document, selector: 'video' }
+      await host.execute('media.read', target)
+      const wait = () => host.execute('media.wait', { ...target, until: 'ended', timeoutMs: 30000 })
+      for (let i = 0; i < 6; i++) {
+        const chunk = wait()
+        if (!i) expect(host.invoke).toHaveBeenCalledTimes(2)
+        await vi.advanceTimersByTimeAsync(30000)
+        finish({ ...sample(), event: 'timeout' })
+        await chunk
+        expect(nativeWatchFor('tab')?.ended).toBe(false)
+      }
+      const pending = wait()
+      await vi.advanceTimersByTimeAsync(19000)
+      expect(host.invoke.mock.calls.filter(([, args]) => args.action === 'media_read')).toHaveLength(50)
+      expect(nativeWatchFor('tab')).toMatchObject({ current: 199, ended: false })
+      finish({ ...sample(), event: 'ended', ended: true })
+      await pending
+      expect(nativeWatchFor('tab')).toMatchObject({ current: 199, status: 'done', ended: true })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { host.dispose(); vi.useRealTimers() }
+  })
+
+  it('前一个网站包的迟到结束事件不能结束同一标签的新视频', async () => {
+    vi.useFakeTimers()
+    const host = makeHost()
+    let finish!: (receipt: any) => void
+    host.invoke.mockImplementation(async (_name, args) => args.action === 'media_wait'
+      ? new Promise(resolve => { finish = resolve }) : { ok: true, filled: true, current: 2, duration: 8 })
+    try {
+      await host.execute('media.read', { document, selector: 'video' })
+      const pending = host.execute('media.wait', { document, selector: 'video', until: 'ended', timeoutMs: 30000 })
+      startNativeWatch('tab', 'replacement', { current: 1, duration: 30 }, { handledByTool: true, readTick: async () => null })
+      finish({ ok: true, event: 'ended', current: 8, duration: 8, ended: true })
+      await pending
+      host.dispose()
+      expect(nativeWatchFor('tab')).toMatchObject({ sessionId: 'replacement', ended: false, duration: 30 })
+    } finally { stopNativeWatch('tab'); vi.useRealTimers() }
+  })
+
   it('跳转期间只读查询返回文档变更回执，动作与其他错误仍然失败', async () => {
     const host = makeHost()
     host.invoke.mockImplementation(async () => { api.documents = [{ ...document, loaderId: 'two' }]; throw new Error('页面文档已更换，请重新读取后操作') })

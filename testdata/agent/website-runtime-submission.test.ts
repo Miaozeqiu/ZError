@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { approval, protocol } = vi.hoisted(() => ({ approval: vi.fn(), protocol: vi.fn() }))
 vi.mock('../../src/services/agent/agentApproval', () => ({ requestAgentApproval: approval }))
 vi.mock('../../src/services/agent/agentPolicy', () => ({ getAgentPolicy: () => ({ permissionMode: 'explore', submit: 'ask' }) }))
-vi.mock('../../src/services/agent/siteAccounts', () => ({ siteAccountOf: () => undefined }))
+vi.mock('../../src/services/agent/siteAccounts', () => ({ siteAccountOf: () => undefined, siteAccountsState: { ready: true }, siteAccountsReady: Promise.resolve() }))
 vi.mock('../../src/services/browser/protocol', () => ({ callProtocol: protocol }))
 vi.mock('../../src/services/browser/abstractions', () => ({ isHomeworkDoUrl: () => false }))
 
@@ -47,6 +47,29 @@ describe('网站运行包的填写和提交', () => {
     expect(protocol.mock.calls.filter(([, , args]) => args.action === 'click').map(([, , args]) => args.selector)).toEqual(['.answer'])
   })
 
+  it('流程授权只匹配同一会话、账号、页面和指定的提交按钮', async () => {
+    const submissions = { sessionId: 'chat', host, labels: ['提交'], accountUpdatedAt: null as number | null }
+    const release = registerPackageWait('tab', { signal: new AbortController().signal, pause: vi.fn(), resume: vi.fn(), submissions })
+    try {
+      expect(await run(submit)).toMatchObject({ ok: true })
+      expect(approval).not.toHaveBeenCalled()
+      submissions.accountUpdatedAt = 3
+      expect(await run(submit)).toMatchObject({ denied: true })
+      submissions.accountUpdatedAt = null
+      current = { ...document, loaderId: 'reloaded' }
+      expect(await run(submit)).toMatchObject({ denied: true })
+      current = document
+      approval.mockResolvedValue(false)
+      expect(await run({ ...submit, effect: 'accept_terms' })).toMatchObject({ reason: 'agreement_declined' })
+      submissions.sessionId = 'different'
+      expect(await run(submit)).toMatchObject({ denied: true })
+      submissions.sessionId = 'chat'
+      submissions.labels = ['发布']
+      expect(await run(submit)).toMatchObject({ denied: true })
+      expect(approval).toHaveBeenCalledTimes(3)
+      expect(protocol.mock.calls.filter(([, , args]) => args.action === 'click')).toHaveLength(1)
+    } finally { release() }
+  })
   it('先暂停等待确认，只对身份仍匹配的页面提交', async () => {
     const pause = vi.fn(), resume = vi.fn()
     const release = registerPackageWait('tab', { signal: new AbortController().signal, pause, resume })

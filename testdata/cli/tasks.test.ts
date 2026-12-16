@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentChatMessage, AgentChatSession } from '../../src/services/agent/chatTypes'
 import { taskSnapshot } from '../../src/services/cli/tasks'
+import { agentApprovalState, requestAgentApproval, resolveAgentApproval } from '../../src/services/agent/agentApproval'
 const state = vi.hoisted(() => ({ current: undefined as AgentChatSession | undefined, stop: vi.fn() }))
 vi.mock('../../src/services/agent/chatStore', () => ({ chatStoreReady: Promise.resolve(), liveSession: () => state.current, stopChat: state.stop }))
 import { agentHandlers } from '../../src/services/cli/handlers/agent'
@@ -8,6 +9,23 @@ const context = { assertActive: async () => {} }
 const message = (id: string, status: AgentChatMessage['status']): AgentChatMessage => ({ id, status, role: 'assistant', content: id, steps: [] })
 const session = (...messages: AgentChatMessage[]): AgentChatSession => ({ id: 'session', title: 'task', messages, createdAt: 1, updatedAt: 1, todos: [] })
 describe('task identity across consecutive messages', () => {
+  it('confirms only one matching website submission on the running message', async () => {
+    state.current = session(message('a', 'done'), message('b', 'streaming'))
+    const request = { sessionId: 'session', kind: 'submit' as const, title: '提交练习' }
+    const wait = requestAgentApproval({ ...request, websiteSubmission: true })
+    const confirm = agentHandlers['agent.confirm_submission']
+    const input = { id: 'session', messageId: 'b', approvalId: agentApprovalState.pending!.id, confirm: true } as const
+    await expect(confirm({ ...input, messageId: 'a' }, context)).rejects.toThrow('没有匹配')
+    await expect(confirm({ ...input, approvalId: 'stale' }, context)).rejects.toThrow('没有匹配')
+    await expect(confirm(input, context)).resolves.toMatchObject({ confirmed: true })
+    await expect(wait).resolves.toBe(true)
+    await expect(confirm(input, context)).rejects.toThrow('没有匹配')
+    const terms = requestAgentApproval({ ...request, title: '同意协议' })
+    const approvalId = agentApprovalState.pending!.id
+    await expect(confirm({ ...input, approvalId }, context)).rejects.toThrow('没有匹配')
+    resolveAgentApproval(approvalId, false)
+    await expect(terms).resolves.toBe(false)
+  })
   it('returns completed A while B is running in the same conversation', () => {
     const current = session(message('a', 'done'), message('b', 'streaming'))
     expect(taskSnapshot(current, 'a', true)).toMatchObject({ messageId: 'a', busy: false, status: 'done', messages: [{ id: 'a' }] })

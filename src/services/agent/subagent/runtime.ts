@@ -23,6 +23,7 @@ import type { AgentChatMessage } from '../chatTypes'
 import type { AgentToolRole } from '../toolContext'
 import {
   flushChatCheckpoint,
+  activeModelRequests,
   addChildStep,
   addStep,
   liveSession,
@@ -326,7 +327,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           }),
         })))
         let result: string
-        if (isWebsiteRuntimeToolName(call.name)) {
+        const resumesWebsiteWorkflow = call.name === 'browser_workflows' && parseToolArgs(call.arguments).action === 'resume'
+        if (isWebsiteRuntimeToolName(call.name) || resumesWebsiteWorkflow) {
           // Package invocation enforces its own active deadline. Media/form waits
           // must also pause the parent model deadline for every website.
           runningChapterWorkflow = true
@@ -344,7 +346,15 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       },
       onEvent: (event) => {
         if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
-        if (event.type === 'request') { run.request(event.inputTokens); return }
+        if (event.type === 'request') {
+          activeModelRequests.set(assistantId, event.modelName)
+          run.request(event.inputTokens)
+          return
+        }
+        if (event.type === 'response_end') {
+          activeModelRequests.delete(assistantId)
+          return
+        }
         if (event.type === 'usage') { run.usage(event.outputTokens); return }
         if (event.type === 'context_compacted') { run.compacted(event.beforeTokens, event.afterTokens); return }
         if (event.type === 'round_start') {
@@ -370,6 +380,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           return
         }
         if (event.type === 'tool_start') {
+          activeModelRequests.delete(assistantId)
           awaitingTool = true
           waitForFirstToken(false)
           const args = parseToolArgs(event.arguments)
@@ -503,6 +514,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       taskOutcome: completion.active ? 'incomplete' : undefined,
     }
   } finally {
+    activeModelRequests.delete(assistantId)
     stopApprovalWatch()
     run.dispose()
     flushStreamHold()

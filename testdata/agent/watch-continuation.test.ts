@@ -148,6 +148,28 @@ describe('same task completion through the real chat loop and model runner', () 
     expect(schemas[1]).toContain('browser_find')
     expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual(['browser_find'])
   })
+  it('tracks the model while it is responding and clears it while a tool is executing', async () => {
+    await init()
+    const reply = deferred<{ content: string }>()
+    const toolResult = deferred<string>()
+    api.fetch.mockResolvedValueOnce(tool('load_agent_tools', 'discover', { names: ['browser_find'] }))
+      .mockResolvedValueOnce(tool('browser_find', 'find', { query: '课程' }))
+      .mockReturnValueOnce(reply.promise)
+    api.execute.mockReturnValueOnce(toolResult.promise)
+
+    const pending = send('查找课程文字')
+    await vi.advanceTimersByTimeAsync(0)
+    const message = store.activeChat.value!.messages.at(-1)!
+    expect(message.steps.at(-1)).toMatchObject({ id: 'find', status: 'running' })
+    expect(store.activeModelRequests.has(message.id)).toBe(false)
+
+    toolResult.resolve('{"ok":true,"text":"课程已找到"}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.activeModelRequests.get(message.id)).toBe('test-model')
+    reply.resolve({ content: '已核对。' })
+    await pending
+    expect(store.activeModelRequests.has(message.id)).toBe(false)
+  })
   it.each([
     { loggedIn: false, status: 'captcha', captcha_id: 'retry-image' },
     { loggedIn: false, status: 'rejected', message: '验证码错误' },
@@ -247,6 +269,29 @@ describe('same task completion through the real chat loop and model runner', () 
     const resumed = send('继续')
     await vi.advanceTimersByTimeAsync(0); await resumed
     expect(store.activeChat.value!.messages.at(-1)!).toMatchObject({ status: 'done', run: { status: 'completed', recoveredFrom: failed.run!.id, goalMessageId: failed.run!.goalMessageId } })
+  })
+  it('explicit checkpoints supersede stale autosaves without swallowing later changes', async () => {
+    await init()
+    const session = store.activeChat.value!
+    store.patchSession(session.id, row => ({ ...row, title: 'before' }))
+    await store.flushChatCheckpoint()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(api.write).toHaveBeenCalledTimes(1)
+    store.patchSession(session.id, row => ({ ...row, title: 'after' }))
+    await store.flushChatCheckpoint()
+    store.patchSession(session.id, row => ({ ...row, title: 'latest' }))
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(api.write.mock.calls.map(([, data]) => data[0].title)).toEqual(['before', 'after', 'latest'])
+  })
+  it('keeps the requested transcript export when a browser checkpoint supersedes autosave', async () => {
+    await init()
+    const { writeBrowserTranscript } = await import('../../src/services/agent/debugLog')
+    store.persistSoon(true)
+    store.persistSoon(true)
+    await store.flushChatCheckpoint()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(writeBrowserTranscript).toHaveBeenCalledTimes(1)
+    expect(api.write).toHaveBeenCalledTimes(2)
   })
   it('stores full redacted tool text in the encrypted document while keeping the UI result bounded and parseable', async () => {
     await init()
@@ -381,6 +426,7 @@ describe('same task video waiting with the actual model runner and watch event c
     expect(api.fetch).toHaveBeenCalledTimes(2)
     expect(api.fetch.mock.calls[0][1].signal.aborted).toBe(false)
     expect(store.activeChat.value!.messages.at(-1)!).toMatchObject({ status: 'streaming', awaitingVideo: true, waiting: false, run: { status: 'waiting_video', usage: { requests: 2 } } })
+    expect(store.activeModelRequests.has(run.assistantId)).toBe(false)
     await endVideo(); await run.pending
     expect(store.activeChat.value!.messages).toHaveLength(2)
     expect(store.activeChat.value!.messages.at(-1)!).toMatchObject({ id: run.assistantId, status: 'done', awaitingVideo: false, run: { status: 'completed' } })

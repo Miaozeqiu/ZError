@@ -194,6 +194,13 @@ export const executeBrowserTool = async (input: {
     }
   }
 
+  if (name === 'browser_speech_input') {
+    if ((role && role !== 'parent') || (args.action === 'arm' && policy.permissionMode === 'strict')) {
+      return JSON.stringify({ ok: false, denied: true, error: '当前角色或严格模式不允许设置合成输入' })
+    }
+    const { handleSpeechInput } = await import('./tools/speechInput')
+    return handleSpeechInput(browserId, args as Parameters<typeof handleSpeechInput>[1], input.signal)
+  }
   const toolCtx = {
     name, args, browserId, sessionId, signal: input.signal, wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
     currentUrl, graphUrlOf, liveHref, resetPageProbe,
