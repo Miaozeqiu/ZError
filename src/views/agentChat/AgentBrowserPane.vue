@@ -29,7 +29,7 @@
         <span class="browser-status-dot" :class="{ 'is-working': working }" />
         <span>{{ currentAgentBrowser?.title || (currentAgentBrowser ? hostnameOf(currentAgentBrowser.url) : '浏览器') }}</span>
       </span>
-      <span v-if="userInControl || working" class="browser-preview-hint">{{ userInControl ? '你正在操作 · 当前对话已停止' : 'Agent 正在操作网页' }}</span>
+      <span v-if="working && !userInControl" class="browser-preview-hint">Agent 正在操作网页</span>
     </button>
 
     <AgentTaskHistory v-if="!agentBrowserExpanded" />
@@ -214,8 +214,6 @@ const navigate = async () => {
     requireUserControl()
     const id = await ensureAgentBrowser(requireSession())
     await navigateBrowserView(id, url, true)
-    patchAppBrowser(id, { url, title: hostnameOf(url) })
-    refreshAgentBrowsers()
     blurAddress()
     error.value = ''
   } catch (value) { showError(value) }

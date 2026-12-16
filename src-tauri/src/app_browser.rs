@@ -301,14 +301,10 @@ pub(crate) fn new_browser_id() -> String {
   )
 }
 
-pub(crate) fn emit_state(app: &AppHandle, id: &str, url: String, title: String) {
+pub(crate) fn emit_state(app: &AppHandle, id: &str, url: String, title: Option<String>) {
   let _ = app.emit(
     "app-browser-state",
-    BrowserPageState {
-      id: id.to_string(),
-      url,
-      title,
-    },
+    serde_json::json!({ "id": id, "url": url, "title": title }),
   );
 }
 
@@ -428,11 +424,11 @@ fn handle_title_change(app: &AppHandle, id: &str, url: String, title: String) {
     if target.starts_with("http://") || target.starts_with("https://") {
       remember_url(id, target);
       emit_load(app, id, "started", target.to_string());
-      emit_state(app, id, target.to_string(), String::new());
+      emit_state(app, id, target.to_string(), Some(String::new()));
     }
     return;
   }
-  emit_state(app, id, url, title);
+  emit_state(app, id, url, Some(title));
 }
 
 #[tauri::command]
@@ -497,12 +493,12 @@ pub async fn browser_open(
         PageLoadEvent::Started => {
           emit_load(webview.app_handle(), &state_id, "started", next.clone());
           if !next.is_empty() && !next.starts_with("about:") {
-            emit_state(webview.app_handle(), &state_id, next, String::new());
+            emit_state(webview.app_handle(), &state_id, next, Some(String::new()));
           }
         }
         PageLoadEvent::Finished => {
           emit_load(webview.app_handle(), &state_id, "finished", next.clone());
-          emit_state(webview.app_handle(), &state_id, next, String::new());
+          emit_state(webview.app_handle(), &state_id, next, None);
         }
       }
     })

@@ -156,8 +156,12 @@ export const startAgentBrowserWorkspace = () => {
       return owner ? [{ browserId: tab.id, sessionId: owner.id, url: tab.url }] : []
     })))
     unlisteners.push(await listenBrowserState(state => {
-      if (!listAppBrowsers().some(tab => tab.id === state.id)) return
-      patchAppBrowser(state.id, { ...(state.url ? { url: state.url } : {}), ...(state.title ? { title: state.title } : {}) })
+      const tab = listAppBrowsers().find(item => item.id === state.id)
+      if (!tab) return
+      const url = state.url || tab.url
+      const title = state.title?.trim() ?? tab.title
+      if (url === tab.url && title === tab.title) return
+      patchAppBrowser(tab.id, { url, title })
       refreshAgentBrowsers()
     }))
     unlisteners.push(await listenBrowserControl())
