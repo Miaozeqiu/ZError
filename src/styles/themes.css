@@ -18,6 +18,8 @@
   --btn-primary-bg: #e1e1e1;
   --btn-primary-hover: #d1d1d1;
   --btn-primary-text: #6d6d6d;
+  --recharge-button-bg: #f5a623;
+  --recharge-button-hover-bg: #e99a1b;
   --general-settings-open-folder-btn-bg: var(--network-group-bg);
   --general-settings-open-folder-btn-text: var(--color-primary);
   --general-settings-open-folder-btn-border: color-mix(in srgb, var(--color-primary) 24%, var(--border-color));

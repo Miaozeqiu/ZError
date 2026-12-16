@@ -29,7 +29,7 @@ it('用户菜单以积分显示现有余额，打开时刷新并响应最新余�
   let finish!: () => void
   state.fetch.mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
   await toggle()
-  expect(root.querySelector('.user-menu-balance')?.textContent).toBe('积分12,345')
+  expect(root.querySelector('.user-menu-balance')?.textContent).toBe('积分12,345充值')
   expect(root.querySelector('.user-menu')?.textContent).not.toContain('次数')
   expect(state.fetch).toHaveBeenCalledOnce()
   await toggle(); await toggle()

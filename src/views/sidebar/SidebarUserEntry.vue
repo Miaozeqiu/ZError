@@ -28,19 +28,21 @@
       <span class="user-chip-text">{{ isLoggedIn ? userDisplayName() : '登录' }}</span>
     </button>
     <div v-if="userMenuOpen && isLoggedIn" class="user-menu">
-      <div class="user-menu-name">{{ userDisplayName() }}</div>
-      <div v-if="authUser" class="user-menu-meta user-menu-identity">
-        <span v-if="authUser.id > 0" class="user-menu-id">#{{ authUser.id }}</span>
-        <span class="user-menu-status" :class="certificationStatus.tone">{{ certificationStatus.label }}</span>
+      <div class="user-menu-header">
+        <div class="user-menu-name" :title="userDisplayName()">{{ userDisplayName() }}</div>
+        <div v-if="authUser" class="user-menu-identity">
+          <span v-if="authUser.id > 0" class="user-menu-id">#{{ authUser.id }}</span>
+          <span class="user-menu-status" :class="certificationStatus.tone">{{ certificationStatus.label }}</span>
+        </div>
       </div>
       <div v-if="authUser?.campus_name" class="user-menu-meta">{{ authUser.campus_name }}</div>
       <div class="user-menu-meta user-menu-balance" aria-live="polite">
         <span>积分</span>
         <span class="user-menu-balance-value">{{ userPoints }}</span>
+        <button class="user-menu-recharge" type="button" @click="showRecharge">充值</button>
       </div>
       <div class="user-menu-divider" aria-hidden="true"></div>
       <button class="user-menu-item" type="button" @click="goProfile">个人中心</button>
-      <button class="user-menu-item" type="button" @click="showRecharge">充值</button>
       <button class="user-menu-item" type="button" @click="goCampus">校园题库</button>
       <button class="user-menu-item is-danger" type="button" @click="handleLogout">退出登录</button>
     </div>
@@ -200,8 +202,19 @@ const handleLogout = async () => {
   -webkit-backdrop-filter: blur(20px) saturate(140%);
 }
 
+.user-menu-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
 .user-menu-name {
-  padding: 4px 8px 2px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary, #2d3748);
@@ -216,9 +229,12 @@ const handleLogout = async () => {
 
 .user-menu-identity {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
-  padding-block: 2px 4px;
+  font-size: 12px;
+  color: var(--text-secondary, #718096);
+  white-space: nowrap;
 }
 
 .user-menu-id {
@@ -228,14 +244,32 @@ const handleLogout = async () => {
 .user-menu-balance {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .user-menu-balance-value {
+  margin-left: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-primary, #242424);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.user-menu-recharge {
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 6px;
+  background: var(--recharge-button-bg);
+  color: #fff;
+  font: inherit;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.user-menu-recharge:hover {
+  background: var(--recharge-button-hover-bg);
 }
 
 .user-menu-status {
@@ -313,5 +347,5 @@ const handleLogout = async () => {
 }
 
 
-.user-chip:focus-visible, .user-menu-item:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline-offset: 2px; }
+.user-chip:focus-visible, .user-menu-item:focus-visible, .user-menu-recharge:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline-offset: 2px; }
 </style>
