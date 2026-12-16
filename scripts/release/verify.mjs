@@ -45,6 +45,7 @@ try {
     await step('cli-types', process.execPath, ['node_modules/vue-tsc/bin/vue-tsc.js', '--noEmit', '-p', 'testdata/cli/tsconfig.json'])
     await step('frontend-types', process.execPath, ['node_modules/vue-tsc/bin/vue-tsc.js', '--noEmit'])
     await step('frontend-build', process.execPath, ['node_modules/vite/bin/vite.js', 'build'])
+    if (process.platform === 'win32') await step('frontend-mount', process.execPath, ['scripts/test-windows-frontend.mjs'])
   }
   if (['source', 'native'].includes(options.phase)) {
     const nativeFlags = [...(options.release ? ['--release'] : []), ...(options.target ? ['--target', options.target] : [])]
