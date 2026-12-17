@@ -1,8 +1,5 @@
 import { ref } from 'vue'
-import { resolveExecutableModelJsCode, resolveRuntimeModelId } from '../model/protocol'
-import { resolveModelOutputLimit } from '../model/contextBudget'
-import { createBuiltinProvider } from '../model/providers'
-import { secureFetch } from '../security/secureFetch'
+import { modelHasVision } from '../model/configTypes'
 import {
   buildImageAnswerRule,
   buildUrlOptionMapForMode,
@@ -10,20 +7,11 @@ import {
   classifyUrlQuestionMode,
   resolveUrlAnswer,
 } from '../../utils/answer/urlQuestion'
-import { modelApi, settingsApi } from './deps'
-import { applyQuestionCustomPrompt } from './customPrompt'
+import { modelApi } from './deps'
 import { runSearchForRequest } from './search'
-import {
-  assertSuccessfulModelResponse,
-  trackModelHttpOutcome,
-  createCancelledRequestError,
-  formatModelCallError,
-  isAbortLikeError,
-} from './errors'
-import {
-  getReasoningContentValue,
-  withModelRetry,
-} from './invoke'
+import { formatModelCallError } from './errors'
+import { getRequestReasoningForBackend, initializeAnswerModels, runAnswerModels } from './answerCall'
+import { formatModelOutputs, getMostFrequentSuccessfulAnswer } from './invoke'
 import { sendModelProgressToBackend, sendModelResponseToBackend } from './backend'
 import {
   activeUrlAnalysisRequestIds,
@@ -31,26 +19,15 @@ import {
   clearRequestHeartbeat,
   isRequestCancelled,
   processedRequestIds,
-  registerAbortController,
+  finalModelResponseState,
   requestLogs,
-  unregisterAbortController,
   heartbeatIntervals,
 } from './runtime'
 import type { RequestLog } from './types'
-import {
-  executeVisionModelWithAutoUpscale,
-  prepareVisionRequestContent,
-} from './visionImage'
-import {
-  buildMultimodalContentFromPlaceholders,
-} from '../../utils/answer/imagePlaceholders'
+import { prepareVisionRequestContent } from './visionImage'
+import { buildMultimodalContentFromPlaceholders } from '../../utils/answer/imagePlaceholders'
 import { restorePreparedImageAnswer } from '../../utils/answer/imageQuestion'
 import { buildQuestionImagePreview, prepareQuestionImages, clearPreparedQuestionImages } from './imageQuestion'
-
-const {
-  platforms,
-  selectedVisionModel: globalSelectedVisionModel,
-} = modelApi
 
 export const currentUrlWindowId = ref('')
 export const handleUrlQuestionRequest = async (requestId: string, rawTitle: string, images: string[] = []) => {
@@ -416,8 +393,10 @@ export const analyzeUrlQuestion = async (requestId: string) => {
   if (log.urlQuestion.analyzing || log.urlQuestion.analysisResult || activeUrlAnalysisRequestIds.has(requestId)) return
   if (isRequestCancelled(requestId)) return
 
-  const visionModel = globalSelectedVisionModel.value
-  if (!visionModel) {
+  finalModelResponseState.delete(requestId)
+  log.multiModelResponses = undefined
+  const visionModels = modelApi.selectedTextModels.value.filter(modelHasVision)
+  if (!visionModels.length) {
     const errorMessage = '请先在「答题」中选择一个支持视觉的模型'
     log.urlQuestion.analysisError = errorMessage
     log.urlQuestion.analyzing = false
@@ -430,10 +409,8 @@ export const analyzeUrlQuestion = async (requestId: string) => {
     return
   }
 
-
   activeUrlAnalysisRequestIds.add(requestId)
-  const abortController = new AbortController()
-  registerAbortController(requestId, abortController)
+  log.isModelCalling = true
   log.urlQuestion.analyzing = true
   log.urlQuestion.analysisResult = null
   log.urlQuestion.analysisError = ''
@@ -441,21 +418,14 @@ export const analyzeUrlQuestion = async (requestId: string) => {
   log.urlQuestion.streamingReasoning = ''
   log.urlQuestion.reasoningContent = ''
 
-  const startHeartbeat = () => {
-    if (heartbeatIntervals.has(requestId)) return
-    const progress = () => {
-      const current = requestLogs.value.find(item => item.id === requestId)
-      void sendModelProgressToBackend(requestId, current?.urlQuestion?.streamingResponse || '正在准备图片或等待模型响应')
-    }
+  // 下载和搜索也计入等待时间，直到总结完成才停止心跳。
+  if (!heartbeatIntervals.has(requestId)) {
+    const progress = () => void sendModelProgressToBackend(requestId, '正在准备图片或等待模型响应')
     progress()
     heartbeatIntervals.set(requestId, window.setInterval(progress, 1000))
   }
-  startHeartbeat()
 
   try {
-    const platform = platforms.value.find(p => p.models.some(m => m.id === visionModel.id))
-    if (!platform) throw new Error('找不到视觉模型对应的平台')
-
     const preparedQuestion = await prepareQuestionImages(log.urlQuestion)
     if (isRequestCancelled(requestId)) return
     log.urlQuestion.renderedHtml = await buildQuestionImagePreview(log.urlQuestion)
@@ -470,160 +440,68 @@ export const analyzeUrlQuestion = async (requestId: string) => {
       questionType || ''
     )
 
-    // Both OCS images and locally downloaded images now use the same numbered protocol.
     const base64Images = preparedQuestion.images
     const imageRule = base64Images.length ? `\n${buildImageAnswerRule(mode)}` : ''
 
-    const instruction = `\n\n请仔细分析上述题目，给出详细的解题过程和答案。${typeHint}\n在回答末尾，严格按照以下格式单独一行给出答案：\nANSWER: <答案>\n\n其中规则：\n${answerRule}${imageRule}`
-
+    const questionText = title + optionsText
+    const rules = `${typeHint}\n在回答末尾，严格按照以下格式单独一行给出答案：\nANSWER: <答案>\n\n其中规则：\n${answerRule}${imageRule}`
     const searchResult = await runSearchForRequest(
-      requestId, [log.urlQuestion.title, log.urlQuestion.options].filter(Boolean).join('\n'), visionModel.displayName || '视觉模型',
+      requestId, [log.urlQuestion.title, log.urlQuestion.options].filter(Boolean).join('\n'),
+      visionModels.length > 1 ? '联网搜索（多模型共用）' : visionModels[0].displayName,
     )
     if (isRequestCancelled(requestId)) return
-    const multimodalContent = buildMultimodalContentFromPlaceholders(title + optionsText, base64Images, instruction)
-    const contentWithSearch = searchResult?.context
-      ? [{ type: 'text', text: searchResult.context }, ...multimodalContent]
-      : multimodalContent
-    const preparedMultimodalContent = await prepareVisionRequestContent(contentWithSearch)
+    const searchContext = searchResult?.context || ''
+    const parts = await prepareVisionRequestContent(buildMultimodalContentFromPlaceholders(questionText, base64Images))
+    if (isRequestCancelled(requestId)) return
 
-    const analysisInput = {
-      messages: applyQuestionCustomPrompt([{ role: 'user', content: preparedMultimodalContent }], settingsApi.settings.questionCustomPrompt),
-
-      model: resolveRuntimeModelId(visionModel),
-      stream: true
-    }
-    const runtimeModelId = resolveRuntimeModelId(visionModel)
-    const executableCode = resolveExecutableModelJsCode(visionModel, platform)
-    const config = { ...visionModel, apiKey: modelApi.getPlatformApiKey(platform), customHeaders: platform.customHeaders, maxTokens: resolveModelOutputLimit(visionModel),
-      baseUrl: platform.baseUrl, model: runtimeModelId, modelId: runtimeModelId }
-
-    const rawTauriFetch: typeof fetch = (input, init: RequestInit = {}) =>
-      secureFetch(input, {
-        ...init,
-        credentials: init.credentials ?? 'include',
-        signal: init.signal ?? abortController.signal
-      })
-
-    const transport = trackModelHttpOutcome(rawTauriFetch)
-    const tauriFetch = transport.fetch
-    if (!executableCode) throw new Error('视觉模型未配置可执行代码')
-
-    // 视觉模型：按设置自动重试
-    const { fullResponse, fullReasoning } = await withModelRetry(
-      requestId,
-      `视觉:${visionModel.displayName}`,
-      true,
-      async (attempt, maxAttempts) => {
-        startHeartbeat()
-        const cur = requestLogs.value.find(x => x.id === requestId)
-        if (cur?.urlQuestion) {
-          cur.urlQuestion.analyzing = true
-          cur.urlQuestion.analysisError = ''
-          if (attempt > 1) {
-            cur.urlQuestion.streamingResponse = `视觉重试中（${attempt}/${maxAttempts}）…`
-            cur.urlQuestion.streamingReasoning = ''
-          } else {
-            cur.urlQuestion.streamingResponse = ''
-            cur.urlQuestion.streamingReasoning = ''
-          }
-        }
-
-        let processModel: any = createBuiltinProvider(visionModel, platform)
-        if (!processModel && (executableCode.startsWith('async function') || executableCode.startsWith('function'))) {
-          processModel = new Function('input', 'config', 'fetch', 'abortSignal', `${executableCode}\nreturn processModel;`)(analysisInput, config, tauriFetch, abortController.signal)
-        } else if (!processModel) {
-          processModel = new Function('input', 'config', 'fetch', 'abortSignal', `return (async function processModel(input, config) { ${executableCode} });`)(analysisInput, config, tauriFetch, abortController.signal)
-        }
-
-        if (attempt === 1) void sendModelProgressToBackend(requestId, 'started')
-        const result = await executeVisionModelWithAutoUpscale(processModel, analysisInput, config, tauriFetch, abortController.signal)
-        transport.assertSuccess()
-        assertSuccessfulModelResponse(result)
-        if (!result) throw new Error('模型未返回有效结果')
-
-        let responseText = ''
-        let reasoningText = ''
-        if (result[Symbol.asyncIterator]) {
-          for await (const chunk of result) {
-            assertSuccessfulModelResponse(chunk)
-            if (isRequestCancelled(requestId)) throw createCancelledRequestError()
-            if (chunk.content) {
-              responseText += chunk.content
-              const l = requestLogs.value.find(x => x.id === requestId)
-              if (l?.urlQuestion) l.urlQuestion.streamingResponse = responseText
-            }
-            const reasoning = getReasoningContentValue(chunk)
-            if (reasoning) {
-              reasoningText += reasoning
-              const l = requestLogs.value.find(x => x.id === requestId)
-              if (l?.urlQuestion) l.urlQuestion.streamingReasoning = reasoningText
-            }
-          }
-        } else {
-          responseText = typeof result === 'string'
-            ? result
-            : typeof result?.content === 'string'
-              ? result.content
-              : JSON.stringify(result)
-          reasoningText = typeof result === 'string' ? '' : getReasoningContentValue(result)
-        }
-
-        clearRequestHeartbeat(requestId)
-        if (!responseText.trim()) throw new Error('视觉模型返回空内容')
-        transport.assertSuccess()
-        assertSuccessfulModelResponse(responseText)
-        return { fullResponse: responseText, fullReasoning: reasoningText }
+    initializeAnswerModels(requestId, visionModels)
+    const { results, answers, summaries } = await runAnswerModels(
+      requestId, visionModels,
+      { content: [...parts, { type: 'text', text: `\n\n请仔细分析上述题目，给出详细的解题过程和答案。${rules}` }] },
+      searchContext,
+      (model, combined) => {
+        const summary = `\n\n${searchContext ? `联网搜索结果：\n${searchContext}\n\n` : ''}模型回答内容：\n${combined}\n\n请综合各模型的分析，核对题目和选项，给出最准确的最终答案。${rules}`
+        // 纯文本总结保留图片编号，视觉总结同时看到题目原图。
+        return { content: modelHasVision(model)
+          ? [...parts, { type: 'text', text: summary }]
+          : questionText + summary }
       },
-      (attempt, maxAttempts) => {
-        clearRequestHeartbeat(requestId)
-        const l = requestLogs.value.find(x => x.id === requestId)
-        if (l?.urlQuestion) {
-          l.urlQuestion.streamingResponse = `视觉第 ${attempt} 次失败，准备重试（${attempt + 1}/${maxAttempts}）…`
-          l.urlQuestion.streamingReasoning = ''
-        }
-      }
     )
-
-    const answer = restorePreparedImageAnswer(resolveUrlAnswer(fullResponse, optionMap, mode, title), preparedQuestion)
-    const l = requestLogs.value.find(x => x.id === requestId)
-    if (l?.urlQuestion) {
-      l.urlQuestion.analysisResult = fullResponse
-      l.urlQuestion.reasoningContent = fullReasoning
-      l.urlQuestion.streamingReasoning = ''
-      l.urlQuestion.analyzing = false
-    }
-    if (l) l.isModelCalling = false
-
     if (isRequestCancelled(requestId)) return
+    if (!answers.length) throw new Error(formatModelOutputs(results) || '未获得任何模型响应')
 
-    if (answer) {
-      await sendModelResponseToBackend(requestId, JSON.stringify({ answer }), true, fullReasoning)
-    } else {
-      await sendModelResponseToBackend(requestId, restorePreparedImageAnswer(fullResponse, preparedQuestion), true, fullReasoning)
+    // 比较映射后的答案，避免不同解题过程或字母、数字编号分散票数。
+    const choose = (entries: typeof answers) => {
+      const candidates = entries.map(entry => {
+        const answer = resolveUrlAnswer(entry.response, optionMap, mode, title)
+        // 多选题的顺序不影响票数，填空题仍按空位顺序比较。
+        const key = mode === 'multiple' ? answer.split('###').sort().join('###') : answer
+        return { entry, answer, key }
+      })
+      const winner = getMostFrequentSuccessfulAnswer(candidates.map(candidate => candidate.key))
+      return winner ? candidates.find(candidate => candidate.key === winner) : undefined
     }
-
+    const result = choose(summaries) ?? choose(answers)
+    const selected = result?.entry ?? summaries[0] ?? answers[0]
+    const reasoning = getRequestReasoningForBackend(requestId, selected.modelId)
+    const answer = restorePreparedImageAnswer(result?.answer || selected.response, preparedQuestion)
+    log.urlQuestion.analysisResult = selected.response
+    log.urlQuestion.reasoningContent = reasoning
+    log.urlQuestion.analyzing = false
+    log.isModelCalling = false
+    await sendModelResponseToBackend(requestId, result ? JSON.stringify({ answer }) : answer, true, reasoning)
   } catch (err: unknown) {
-    if (log.urlQuestion) clearPreparedQuestionImages(log.urlQuestion)
-    if (isAbortLikeError(err) || isRequestCancelled(requestId)) {
-      return
-    }
-    // 停止心跳
-    clearRequestHeartbeat(requestId)
-    const detail = formatModelCallError(err, '分析失败')
+    clearPreparedQuestionImages(log.urlQuestion)
+    if (isRequestCancelled(requestId)) return
+    const detail = formatModelCallError(err, '分析失败').replace(/^错误[:：]\s*/, '')
     console.error('[视觉分析失败]', err)
-    const l = requestLogs.value.find(x => x.id === requestId)
-    if (l?.urlQuestion) {
-      l.urlQuestion.analysisError = detail
-      l.urlQuestion.streamingReasoning = ''
-      l.urlQuestion.analyzing = false
-    }
-
-    if (l) l.isModelCalling = false
+    log.urlQuestion.analysisError = detail
+    log.urlQuestion.analyzing = false
+    log.isModelCalling = false
     // 通知后端分析失败，让 wait_for_model_response 尽快返回错误
     await sendModelResponseToBackend(requestId, `错误: ${detail}`, false)
   } finally {
     clearRequestHeartbeat(requestId)
-    unregisterAbortController(requestId, abortController)
     cancelledRequestIds.delete(requestId)
     activeUrlAnalysisRequestIds.delete(requestId)
   }

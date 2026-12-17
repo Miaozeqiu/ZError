@@ -169,7 +169,7 @@
                     </div>
 
                     <!-- 分析结果区域 -->
-                    <div class="url-analysis-result">
+                    <div v-if="!answerModels.length || log.urlQuestion.analysisError" class="url-analysis-result">
                       <div v-if="log.urlQuestion.analyzing">
                         <div v-if="!log.urlQuestion.streamingResponse && !log.urlQuestion.streamingReasoning" class="loading-indicator">
                           <div class="loading-spinner"></div>
@@ -410,9 +410,10 @@ const processSteps = computed(() => {
     : searchTraces.some(trace => trace.status === 'success') ? 'no-result'
     : searchTraces.length ? 'failed' : unusedStep
   const ai: StepState = web === 'running' ? 'idle'
-    : urlQuestion?.analyzing ? 'running'
     : urlQuestion?.analysisError ? 'failed'
-    : urlQuestion?.analysisResult ? 'completed' : modelStepState(answerModels.value, unusedStep)
+    : answerModels.value.length ? modelStepState(answerModels.value, unusedStep)
+    : urlQuestion?.analyzing ? 'running'
+    : urlQuestion?.analysisResult ? 'completed' : unusedStep
   const summary = modelStepState(summaryModels.value, unusedStep)
   const returnState: StepState = status == null ? 'idle' : status >= 400 ? 'failed' : 'completed'
 

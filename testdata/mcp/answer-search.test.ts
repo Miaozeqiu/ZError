@@ -17,7 +17,7 @@ vi.mock('../../src/services/questionServer/search', () => ({
 }))
 vi.mock('../../src/services/questionServer/invoke', () => ({
   callModelWithStreaming: vi.fn().mockResolvedValue('ANSWER: A'),
-  formatModelOutputs: (_models, results) => results.join('\n'),
+  formatModelOutputs: entries => entries.map(entry => entry.response).join('\n'),
   getMostFrequentSuccessfulAnswer: () => 'ANSWER: A',
   stripMarkdownCodeBlock: text => text,
   withModelRetry: (_requestId, _name, _allow, run) => run(1, 1),

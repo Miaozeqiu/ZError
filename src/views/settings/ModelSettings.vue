@@ -248,7 +248,7 @@
           </div>
           
           <div class="model-list-hint">
-            <template v-if="selectedCategory === 'answer'">已选 {{ currentMultiModels.length }}/{{ MAX_ANSWER_MODELS }} · 图片题使用首个支持视觉的已选模型</template>
+            <template v-if="selectedCategory === 'answer'">已选 {{ currentMultiModels.length }}/{{ MAX_ANSWER_MODELS }}</template>
             <template v-else-if="selectedCategory === 'agent'">单选，显示全部模型，再点一次可取消选择</template>
             <template v-else>单选，再点一次可取消选择</template>
           </div>
