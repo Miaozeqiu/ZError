@@ -5,7 +5,59 @@ use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::process::Command;
 use std::{fs, path::Path};
-pub(super) fn launch() -> Result<(), String> {
+
+pub(super) struct Launch {
+    #[cfg(windows)]
+    process: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for Launch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.process);
+        }
+    }
+}
+
+impl Launch {
+    pub(super) fn check_startup(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use windows::Win32::{Foundation::STILL_ACTIVE, System::Threading::GetExitCodeProcess};
+            let mut code = 0;
+            // 正常退出可能是移交给已有实例或提权后的进程，继续等待它接管。
+            if unsafe { GetExitCodeProcess(self.process, &mut code) }.is_ok()
+                && code != 0
+                && code != STILL_ACTIVE.0 as u32
+            {
+                return Err(format!("ZError 启动时意外退出（0x{code:08X}）"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn startup_distinguishes_handoff_from_abnormal_exit() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+
+    for code in [0, 7] {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "exit", &code.to_string()])
+            .spawn()
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        let launch = Launch {
+            process: HANDLE(child.into_raw_handle() as isize),
+        };
+        assert_eq!(launch.check_startup().is_ok(), code == 0);
+    }
+}
+
+pub(super) fn launch() -> Result<Launch, String> {
     #[cfg(target_os = "linux")]
     if let Some(image) = std::env::var_os("APPIMAGE") {
         return spawn(Path::new(&image));
@@ -25,7 +77,7 @@ pub(super) fn launch() -> Result<(), String> {
     Err("未找到同一安装目录的 ZError，请先启动软件".into())
 }
 #[cfg(windows)]
-fn spawn(path: &Path) -> Result<(), String> {
+fn spawn(path: &Path) -> Result<Launch, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{
         core::{PCWSTR, PWSTR},
@@ -60,13 +112,14 @@ fn spawn(path: &Path) -> Result<(), String> {
         )
         .map_err(|_| "无法启动 ZError，请手动启动软件后重试")?;
         let _ = CloseHandle(process.hThread);
-        let _ = CloseHandle(process.hProcess);
     }
-    Ok(())
+    Ok(Launch {
+        process: process.hProcess,
+    })
 }
 
 #[cfg(not(windows))]
-fn spawn(path: &Path) -> Result<(), String> {
+fn spawn(path: &Path) -> Result<Launch, String> {
     let mut command = Command::new(path);
     command
         .stdin(std::process::Stdio::null())
@@ -92,7 +145,7 @@ fn spawn(path: &Path) -> Result<(), String> {
     }
     command
         .spawn()
-        .map(|_| ())
+        .map(|_| Launch {})
         .map_err(|_| "无法启动 ZError，请手动启动软件后重试".into())
 }
 
