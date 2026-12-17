@@ -15,7 +15,7 @@
             />
           </svg>
           <div class="study-data-readout">
-            <strong>{{ masteryPct }}%</strong>
+            <strong>{{ masteryScore == null ? '—' : masteryPct + '%' }}</strong>
           </div>
         </div>
         <div class="study-data-head-copy">
@@ -29,11 +29,11 @@
           </div>
         </div>
       </div>
-      <div class="study-data-legend" aria-hidden="true">
-        <span v-for="item in masteryLegend" :key="item.label" class="study-data-swatch">
-          <i :style="{ background: item.color }" />
-          {{ item.label }}
-        </span>
+      <div class="study-data-legend">
+        <span class="study-data-swatch"><i :style="{ backgroundColor: UNASSESSED_COLOR }" />未评估</span>
+        <div class="retention-scale" aria-label="记忆保持率由低到高">
+          <span>易遗忘</span><span>记忆中</span><span>牢固</span>
+        </div>
       </div>
 
       <div class="study-data-block">
@@ -85,7 +85,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import StudyForgettingCurve from './StudyForgettingCurve.vue'
 import { databaseService, type StudyActivity } from '../../services/app/database'
-import { MASTERY_COLORS, retentionColor } from '../../utils/study/studyGraphForce'
+import { UNASSESSED_COLOR, retentionColor } from '../../utils/study/studyGraphForce'
 import {
   classifyQuestionStats,
   emptyQuestionCounts,
@@ -136,7 +136,8 @@ const masteryScore = computed(() => {
 })
 
 const masteryPct = computed(() => Math.round((masteryScore.value ?? 0) * 100))
-const ringColor = computed(() => retentionColor(masteryScore.value).stroke)
+const ringColor = computed(() => retentionColor(masteryScore.value))
+const darkRingColor = computed(() => retentionColor(masteryScore.value, true))
 const arcDash = computed(() => {
   const value = Math.max(0, Math.min(1, masteryScore.value ?? 0)) * ARC
   return `${value} ${ARC}`
@@ -170,12 +171,10 @@ const questionCards = computed(() => {
   ]
 })
 
-const masteryLegend = [
-  { label: '未评估', color: MASTERY_COLORS[0].fill },
-  { label: '遗忘中', color: retentionColor(0.2).fill },
-  { label: '记忆中', color: retentionColor(0.6).fill },
-  { label: '牢固', color: retentionColor(1).fill },
-]
+const gradient = (dark: boolean) =>
+  `linear-gradient(to right, ${retentionColor(0, dark)}, ${retentionColor(1, dark)})`
+const retentionGradient = gradient(false)
+const darkRetentionGradient = gradient(true)
 
 const loadQuestionStats = async () => {
   const seq = ++loadSeq
@@ -333,26 +332,48 @@ onUnmounted(() => {
 
 .study-data-legend {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  margin-top: 10px;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--text-secondary, #718096);
+  white-space: nowrap;
 }
 
 .study-data-swatch {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: var(--text-secondary, #718096);
-  line-height: 1;
-  white-space: nowrap;
+  gap: 5px;
 }
 
 .study-data-swatch i {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  flex-shrink: 0;
+}
+
+.retention-scale {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  row-gap: 4px;
+}
+
+.retention-scale::before {
+  content: '';
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: v-bind(retentionGradient);
+}
+
+[data-theme="dark"] .study-data-arc {
+  stroke: v-bind(darkRingColor);
+}
+
+[data-theme="dark"] .retention-scale::before {
+  background: v-bind(darkRetentionGradient);
 }
 
 .study-data-block {

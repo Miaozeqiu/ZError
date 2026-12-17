@@ -162,7 +162,7 @@ defineProps<{ kind: 'study' | 'import' | 'organize' | 'explain' | 'quiz' | 'grap
 
 .folder-paper {
   position: absolute;
-  inset: 0.45em 0.6em 0;
+  inset: 0.45em 0.6em 0.6em;
   border-radius: 0.35em;
   box-shadow: 0 -0.32em 0 -0.06em #ffe5ad;
 }

@@ -5,6 +5,7 @@
     :class="{ 'is-empty': !viewGraph, 'is-streaming': streaming, 'is-panning': panning, 'is-dragging': dragging }"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
+    @pointerleave="clearHover"
     @pointerup="onPointerUp"
     @pointercancel="onPointerUp"
     @wheel.prevent="onWheel"
@@ -26,10 +27,13 @@ import {
   fontForDepth,
   hitSlop,
   labelLimitForDepth,
+  branchColor,
+  BranchHighlight,
   childrenByParent,
-  nodeColor,
+  subtreeIds,
+  forceRetention,
+  retentionColor,
   POP_MS,
-  SIZE_RATIO,
   stepForceGraph,
   syncForceGraph,
   type ForceGraph,
@@ -71,6 +75,9 @@ const bodies = new Map<string, ForceNode>()
 let sim: ForceGraph = { nodes: [], links: [] }
 let alpha = 1
 let hoverId = ''
+let highlight = new BranchHighlight()
+const hoverPointer = window.matchMedia('(any-hover: hover) and (any-pointer: fine)')
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 let dragId = ''
 let dragMoved = false
 let pointerId: number | null = null
@@ -89,39 +96,20 @@ let camT = 1
 let camEase: 'cubic' | 'back' = 'cubic'
 const CAM_DUR = 420
 const SETTLE_DUR = 560
+const OVERVIEW_FILL = 0.92
 
-const graphChrome = {
-  dark: false,
-  label: '#334155',
-  labelDim: 'rgba(51, 65, 85, 0.28)',
-  nodeDim: 'rgba(241, 245, 249, 0.35)',
-  strokeDim: 'rgba(148, 163, 184, 0.35)',
-  link: 'rgba(148, 163, 184, 0.55)',
-  linkExtra: 'rgba(148, 163, 184, 0.28)',
-  linkDim: 'rgba(148, 163, 184, 0.08)',
-}
-
-const syncGraphChrome = () => {
+const graphPalette = () => {
   const dark = document.documentElement.getAttribute('data-theme') === 'dark'
-  graphChrome.dark = dark
-  if (dark) {
-    graphChrome.label = '#e8eaed'
-    graphChrome.labelDim = 'rgba(232, 234, 237, 0.34)'
-    graphChrome.nodeDim = 'rgba(58, 58, 60, 0.62)'
-    graphChrome.strokeDim = 'rgba(174, 184, 198, 0.28)'
-    graphChrome.link = 'rgba(174, 184, 198, 0.42)'
-    graphChrome.linkExtra = 'rgba(174, 184, 198, 0.22)'
-    graphChrome.linkDim = 'rgba(174, 184, 198, 0.08)'
-    return
+  return {
+    dark,
+    label: dark ? '#f5f5f5' : '#191919',
+    labelDim: dark ? '#bcbcbc' : '#666',
+    link: dark ? '#888' : '#a3a3a3',
+    linkExtra: dark ? '#777' : '#b5b5b5',
+    linkDim: dark ? '#555' : '#d8d8d8',
   }
-  graphChrome.label = '#334155'
-  graphChrome.labelDim = 'rgba(51, 65, 85, 0.28)'
-  graphChrome.nodeDim = 'rgba(241, 245, 249, 0.35)'
-  graphChrome.strokeDim = 'rgba(148, 163, 184, 0.35)'
-  graphChrome.link = 'rgba(148, 163, 184, 0.55)'
-  graphChrome.linkExtra = 'rgba(148, 163, 184, 0.28)'
-  graphChrome.linkDim = 'rgba(148, 163, 184, 0.08)'
 }
+let graphChrome = graphPalette()
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
 
@@ -174,7 +162,7 @@ const boundsOf = (nodes: ForceNode[], useHome = false) => {
     const x = useHome ? node.tx : node.x
     const y = useHome ? node.ty : node.y
     const font = fontForDepth(node.depth)
-    const labelW = labelLimitForDepth(node.depth) * font * 0.56
+    const labelW = Math.min(node.name.length, labelLimitForDepth(node.depth)) * font
     const padX = Math.max(node.r + 10, labelW / 2 + 8)
     const padY = node.r + font + 14
     minX = Math.min(minX, x - padX)
@@ -191,15 +179,9 @@ const boundsOf = (nodes: ForceNode[], useHome = false) => {
 }
 
 const lookAt = (nodes: ForceNode[], fill = 0.76, useHome = false, instant = false) => {
-  const wrap = wrapRef.value
-  if (!wrap || !nodes.length) return
-  const box = boundsOf(nodes, useHome)
-  const width = wrap.clientWidth
-  const height = wrap.clientHeight
-  if (width < 40 || height < 40) return
-  const scale = Math.min(4.2, Math.max(0.55, Math.min(width / box.w, height / box.h) * fill))
-  const x = width / 2 - box.cx * scale
-  const y = height * 0.48 - box.cy * scale
+  const target = cameraFor(nodes, fill, useHome)
+  if (!target) return
+  const { x, y, scale } = target
   if (instant) {
     stopCamera()
     camera.x = x
@@ -218,49 +200,48 @@ const cameraFor = (nodes: ForceNode[], fill: number, useHome = false) => {
   const width = wrap.clientWidth
   const height = wrap.clientHeight
   if (width < 40 || height < 40) return null
-  const scale = Math.min(4.2, Math.max(0.45, Math.min(width / box.w, height / box.h) * fill))
+  const limit = nodes.some(node => node.depth === 0) ? 1.05 : 2.4
+  const scale = Math.min(limit, Math.max(0.45, Math.min(width / box.w, height / box.h) * fill))
   return {
     x: width / 2 - box.cx * scale,
-    y: height * 0.48 - box.cy * scale,
+    y: height / 2 - box.cy * scale,
     scale,
   }
 }
 
-const childrenOf = (id: string) => {
-  const kids: string[] = []
-  for (const link of sim.links) {
-    if (!link.extra && link.from === id) kids.push(link.to)
-  }
-  return kids
-}
-
 const subtreeOf = (id: string) => {
-  const ids = new Set<string>()
-  const walk = (current: string) => {
-    if (ids.has(current)) return
-    ids.add(current)
-    for (const child of childrenOf(current)) walk(child)
-  }
-  walk(id)
+  const ids = subtreeIds(id, childrenByParent(sim.nodes))
   return sim.nodes.filter((item) => ids.has(item.id))
 }
 
+let focusedId = ''
+
+const resolveFocus = (query: string) => {
+  if (!query) return undefined
+  // Keep the exact branch when the parent component echoes a non-unique label.
+  const current = bodies.get(focusedId)
+  if (current?.name === query) return current
+  return sim.nodes.find(node => node.name === query || node.id === query || node.id === `node:${query}`)
+    ?? sim.nodes.find(node => node.name.includes(query) || query.includes(node.name))
+}
+
 const focusNode = (node: ForceNode, instant = false) => {
+  focusedId = node.id
   const group = subtreeOf(node.id)
-  lookAt(group.length ? group : [node], node.depth === 0 ? 0.8 : 0.78, true, instant)
+  lookAt(group.length ? group : [node], node.depth === 0 ? OVERVIEW_FILL : 0.8, true, instant)
 }
 
 const focusByName = (name: string, instant = false) => {
   userPanned = false
   const query = String(name || '').trim()
   if (!query) {
-    if (sim.nodes.length) lookAt(sim.nodes, 0.82, true, instant)
+    focusedId = ''
+    if (sim.nodes.length) lookAt(sim.nodes, OVERVIEW_FILL, true, instant)
     return Boolean(sim.nodes.length)
   }
-  const exact = sim.nodes.find((node) => node.name === query || node.id === query || node.id === `node:${query}`)
-  const fuzzy = exact || sim.nodes.find((node) => node.name.includes(query) || query.includes(node.name))
-  if (!fuzzy) return false
-  focusNode(fuzzy, instant)
+  const hit = resolveFocus(query)
+  if (!hit) return false
+  focusNode(hit, instant)
   return true
 }
 
@@ -271,8 +252,7 @@ const frameView = (instant = false) => {
   const wrap = wrapRef.value
   if (!wrap || wrap.clientWidth < 40 || wrap.clientHeight < 40 || !sim.nodes.length) return false
   const name = String(props.selectedName || '').trim()
-  if (name) focusByName(name, instant)
-  else lookAt(sim.nodes, 0.82, true, instant)
+  focusByName(name, instant)
   framedGraphId = viewGraph.value?.id || ''
   return true
 }
@@ -282,18 +262,15 @@ const settleView = () => {
   if (!wrap || wrap.clientWidth < 40 || wrap.clientHeight < 40 || !sim.nodes.length) return false
   const id = viewGraph.value?.id || ''
   const name = String(props.selectedName || '').trim()
-  const hit = name
-    ? sim.nodes.find((node) => node.name === name || node.id === name)
-      || sim.nodes.find((node) => node.name.includes(name) || name.includes(node.name))
-    : null
+  const hit = resolveFocus(name)
+  focusedId = hit?.id ?? ''
   const group = hit ? subtreeOf(hit.id) : sim.nodes
-  const end = cameraFor(group, hit ? (hit.depth === 0 ? 0.8 : 0.78) : 0.82, true)
+  const end = cameraFor(group, hit && hit.depth > 0 ? 0.8 : OVERVIEW_FILL, true)
   if (!end) return false
-  const start = cameraFor(group, 0.46, true)
   stopCamera()
-  camera.x = start?.x ?? end.x
-  camera.y = start?.y ?? end.y
-  camera.scale = Math.max(0.28, (start?.scale ?? end.scale) * 0.62)
+  camera.x = wrap.clientWidth / 2 + (end.x - wrap.clientWidth / 2) * 0.8
+  camera.y = wrap.clientHeight / 2 + (end.y - wrap.clientHeight / 2) * 0.8
+  camera.scale = end.scale * 0.8
   framedGraphId = id
   draw()
   animateCamera(end.x, end.y, end.scale, 'back', SETTLE_DUR)
@@ -341,9 +318,10 @@ const syncCanvasSize = (canvas: HTMLCanvasElement, wrap: HTMLElement) => {
     canvas.width = bw
     canvas.height = bh
   }
-  canvas.style.width = `${w}px`
-  canvas.style.height = `${h}px`
-  return { w, h, sx: bw / w, sy: bh / h }
+  // Match the backing bitmap to physical pixels at fractional display scales.
+  canvas.style.width = `${bw / dpr}px`
+  canvas.style.height = `${bh / dpr}px`
+  return { w: bw / dpr, h: bh / dpr, sx: dpr, sy: dpr }
 }
 
 const draw = () => {
@@ -363,16 +341,17 @@ const draw = () => {
 
   const now = performance.now()
   const wallNow = Date.now()
-  const focus = hoverId || (props.selectedName
-    ? sim.nodes.find((node) => node.name === props.selectedName)?.id || ''
-    : '')
-  const near = focus ? neighborsOf(focus) : null
   const byId = new Map(sim.nodes.map((node) => [node.id, node]))
   const kids = childrenByParent(sim.nodes)
+  const branch = highlight.update(now, byId, kids)
+  const selected = props.selectedName && resolveFocus(props.selectedName)
+  const near = branch ?? (selected ? neighborsOf(selected.id) : null)
   const labels: Array<{
     x: number
     y: number
     size: number
+    depth: number
+    offset: number
     text: string
     dim: boolean
     alpha: number
@@ -385,18 +364,25 @@ const draw = () => {
     const fade = Math.min(appearOf(from, now), appearOf(to, now))
     if (fade <= 0.02) continue
     const active = !near || near.has(link.from) && near.has(link.to)
-    ctx.globalAlpha = fade
+    const glow = link.extra ? 0 : Math.min(highlight.strength.get(link.from) ?? 0, highlight.strength.get(link.to) ?? 0)
     ctx.beginPath()
     ctx.moveTo(from.x, from.y)
     ctx.lineTo(to.x, to.y)
-    ctx.strokeStyle = active
-      ? (link.extra ? graphChrome.linkExtra : graphChrome.link)
-      : graphChrome.linkDim
-    const depth = Math.min(from.depth, to.depth)
-    ctx.lineWidth = (active ? 1.15 : 0.75) * (SIZE_RATIO ** Math.min(depth, 6)) / camera.scale
+    ctx.lineWidth = (active ? 1 : 0.9) / camera.scale
     if (link.extra) ctx.setLineDash([4 / camera.scale, 3 / camera.scale])
     else ctx.setLineDash([])
-    ctx.stroke()
+    if (glow < 1) {
+      ctx.globalAlpha = fade * 0.26 * (1 - glow)
+      ctx.strokeStyle = active
+        ? (link.extra ? graphChrome.linkExtra : graphChrome.link)
+        : graphChrome.linkDim
+      ctx.stroke()
+    }
+    if (glow > 0) {
+      ctx.globalAlpha = fade * 0.42 * glow
+      ctx.strokeStyle = '#ffbd42'
+      ctx.stroke()
+    }
   }
   ctx.setLineDash([])
   ctx.globalAlpha = 1
@@ -407,32 +393,31 @@ const draw = () => {
     const pop = t >= 1 ? 1 : easeOutBack(t)
     const fade = t >= 1 ? 1 : easeOutCubic(Math.min(1, t / 0.55))
     const active = !near || near.has(node.id)
-    const selected = node.name === props.selectedName
-    const color = nodeColor(node, wallNow, kids)
+    const score = forceRetention(node, wallNow, kids)
+    const glow = highlight.strength.get(node.id) ?? 0
     const radius = node.r * pop
+    // Dim the surrounding links and text, keeping status colors opaque.
     ctx.globalAlpha = fade
-    if (selected && active) {
-      ctx.beginPath()
-      ctx.arc(node.x, node.y, radius + 3.6 / camera.scale, 0, Math.PI * 2)
-      ctx.fillStyle = color.fill
-      ctx.globalAlpha = fade * 0.28
-      ctx.fill()
-      ctx.globalAlpha = fade
-    }
     ctx.beginPath()
     ctx.arc(node.x, node.y, radius, 0, Math.PI * 2)
-    ctx.fillStyle = active ? color.fill : graphChrome.nodeDim
-    ctx.fill()
-    ctx.lineWidth = Math.max(0.75, 1.2 / camera.scale)
-    ctx.strokeStyle = active ? color.stroke : graphChrome.strokeDim
-    ctx.stroke()
+    if (glow < 1) {
+      ctx.fillStyle = retentionColor(score, graphChrome.dark)
+      ctx.fill()
+    }
+    if (glow > 0) {
+      ctx.globalAlpha = fade * glow
+      ctx.fillStyle = branchColor(score, graphChrome.dark)
+      ctx.fill()
+    }
     const font = fontForDepth(node.depth, camera.scale)
-    const size = font * camera.scale
+    const size = Math.round(font * camera.scale)
     if (size >= 4.2 && fade > 0.35) {
       const max = labelLimitForDepth(node.depth)
       labels.push({
-        x: node.x * camera.scale + camera.x,
-        y: (node.y + radius + Math.max(2, radius * 0.45)) * camera.scale + camera.y,
+        x: Math.round((node.x * camera.scale + camera.x) * sx) / sx,
+        y: Math.round((node.y * camera.scale + camera.y) * sy) / sy,
+        offset: radius * camera.scale + 7,
+        depth: node.depth,
         size,
         text: node.name.length > max ? `${node.name.slice(0, max)}…` : node.name,
         dim: !active,
@@ -445,11 +430,29 @@ const draw = () => {
 
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
+  const occupied: Array<{ x: number; y: number; w: number; h: number }> = []
+  // Prefer labels below the circles. In dense branches try the other side
+  // before hiding a lower-priority label until the user zooms in.
+  labels.sort((a, b) => Number(a.dim) - Number(b.dim) || a.depth - b.depth)
   for (const item of labels) {
     ctx.globalAlpha = item.alpha
-    ctx.font = `${item.size}px ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif`
+    ctx.font = `400 ${item.size}px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif`
+    const width = ctx.measureText(item.text).width
+    const x = item.x - width / 2
+    const y = [item.y + item.offset, item.y - item.offset - item.size].find(top =>
+      !occupied.some(box => x < box.x + box.w + 4 && x + width + 4 > box.x
+        && top < box.y + box.h + 3 && top + item.size + 3 > box.y))
+    if (y == null) continue
+    occupied.push({ x, y, w: width, h: item.size })
+    // Cut the connecting lines behind each glyph without painting a backdrop.
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 4
+    ctx.strokeStyle = '#000'
+    ctx.strokeText(item.text, item.x, y)
+    ctx.globalCompositeOperation = 'source-over'
     ctx.fillStyle = item.dim ? graphChrome.labelDim : graphChrome.label
-    ctx.fillText(item.text, item.x, item.y)
+    ctx.fillText(item.text, item.x, y)
   }
   ctx.globalAlpha = 1
 }
@@ -473,7 +476,7 @@ const tick = () => {
     running = false
   }
   draw()
-  if (running || dragging.value || panning.value || moving || popping) {
+  if (running || dragging.value || panning.value || moving || popping || highlight.animating) {
     raf = requestAnimationFrame(tick)
   }
 }
@@ -520,6 +523,21 @@ const rebuild = () => {
   return first
 }
 
+const setHover = (hit?: ForceNode | null) => {
+  const next = hit?.id || ''
+  if (next === hoverId) return
+  hoverId = next
+  if (wrapRef.value) {
+    const score = hit ? forceRetention(hit, Date.now(), childrenByParent(sim.nodes)) : null
+    const status = score == null ? '未评估' : `记忆保持率 ${Math.round(score * 100)}%`
+    wrapRef.value.title = hit ? `${hit.name} · ${status}` : ''
+  }
+  highlight.target(next, performance.now(), reducedMotion.matches)
+  if (!raf) raf = requestAnimationFrame(tick)
+}
+
+const clearHover = () => setHover(null)
+
 const onPointerDown = (event: PointerEvent) => {
   if (event.button !== 0) return
   pointerId = event.pointerId
@@ -537,13 +555,12 @@ const onPointerDown = (event: PointerEvent) => {
 
 const onPointerMove = (event: PointerEvent) => {
   if (pointerId !== event.pointerId) {
-    const point = worldPoint(event.clientX, event.clientY)
-    const hit = hitNode(point.x, point.y)
-    const next = hit?.id || ''
-    if (next !== hoverId) {
-      hoverId = next
-      draw()
+    if (event.pointerType === 'touch' || !hoverPointer.matches) {
+      clearHover()
+      return
     }
+    const point = worldPoint(event.clientX, event.clientY)
+    setHover(hitNode(point.x, point.y))
     return
   }
   const dx = event.clientX - lastX
@@ -576,15 +593,18 @@ const onPointerUp = (event: PointerEvent) => {
   if (pointerId !== event.pointerId) return
   const node = dragId ? bodies.get(dragId) : null
   if (node) node.pinned = false
-  if (!dragMoved) {
-    if (node) {
-      userPanned = false
-      emit('select', node.name, node.id)
-      focusNode(node)
+  if (!dragMoved && event.type !== 'pointercancel') {
+    userPanned = false
+    const current = bodies.get(focusedId)
+    const parent = current?.parentId ? bodies.get(current.parentId) : undefined
+    // The subject root represents the unfiltered overview.
+    const target = node ?? (parent?.depth ? parent : null)
+    if (target) {
+      emit('select', target.name, target.id)
+      focusNode(target)
     } else {
-      userPanned = false
       emit('select', '')
-      if (sim.nodes.length) lookAt(sim.nodes, 0.82, true)
+      focusByName('')
     }
   }
   pointerId = null
@@ -616,6 +636,8 @@ watch(viewGraph, rebuild, { deep: true })
 watch(() => viewGraph.value?.id, (id, prev) => {
   userPanned = false
   framedGraphId = ''
+  clearHover()
+  highlight = new BranchHighlight()
   if (!id || id === prev) return
   void nextTick(() => {
     if (viewGraph.value?.id !== id) return
@@ -630,17 +652,16 @@ watch(
     if (name === prev) return
     if (prev == null && !String(name || '').trim()) return
     await nextTick()
-    if (String(name || '').trim()) focusByName(name || '')
-    else if (sim.nodes.length) lookAt(sim.nodes, 0.82, true)
+    focusByName(name || '')
   },
 )
 
 let themeObserver: MutationObserver | null = null
 
 onMounted(() => {
-  syncGraphChrome()
+  graphChrome = graphPalette()
   themeObserver = new MutationObserver(() => {
-    syncGraphChrome()
+    graphChrome = graphPalette()
     draw()
   })
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
@@ -698,9 +719,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   cursor: grab;
   touch-action: none;
-  background:
-    radial-gradient(circle at 50% 46%, color-mix(in srgb, #2F6F78 14%, transparent), transparent 42%),
-    var(--bg-secondary, #fff);
 }
 
 .study-mermaid.is-panning,
@@ -730,17 +748,11 @@ onBeforeUnmount(() => {
   top: 12px;
   left: 16px;
   font-size: 11px;
-  color: var(--color-primary, #2563eb);
+  color: var(--text-primary, #222);
   animation: study-mermaid-pulse 1.2s ease-in-out infinite;
 }
 
 @keyframes study-mermaid-pulse {
   50% { opacity: 0.45; }
-}
-
-[data-theme="dark"] .study-mermaid {
-  background:
-    radial-gradient(circle at 50% 46%, color-mix(in srgb, #5e9aa3 16%, transparent), transparent 46%),
-    var(--bg-secondary, #2c2c2e);
 }
 </style>
