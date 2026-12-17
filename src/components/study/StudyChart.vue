@@ -1,6 +1,7 @@
 <template>
   <div class="study-chart">
     <div class="study-chart-tools">
+      <span class="study-chart-title">科目学习记录</span>
       <div class="study-chart-years">
         <button
           v-for="year in chartYears"
@@ -51,6 +52,10 @@
         </button>
       </div>
     </div>
+    <dl class="year-stats">
+      <div><dt>学习天数</dt><dd>{{ yearStats.days }} 天</dd></div>
+      <div><dt>累计时长</dt><dd>{{ formatDuration(yearStats.minutes) }}</dd></div>
+    </dl>
     <div v-if="chartMode === 'line'" class="study-leaf-chart">
       <div
         v-if="leafChart.line"
@@ -81,7 +86,7 @@
     </div>
     <div v-else class="study-heatmap">
     <div ref="heatmapScroll" class="study-heatmap-scroll">
-      <div class="study-heatmap-board" :style="heatmapBoardStyle">
+      <div class="study-heatmap-board" :style="{ '--weeks': heatmapRange.weeks }">
         <span
           v-for="marker in heatmapMonths"
           :key="marker.key"
@@ -102,14 +107,11 @@
           :class="{
             'is-placeholder': cell.placeholder,
             'is-empty': !cell.placeholder && cell.count === 0,
-            'is-active': activeCell?.key === cell.key,
             'is-selected': selectedDay === cell.key,
           }"
           :style="cell.style"
           :title="cell.title"
-          :tabindex="cell.placeholder ? -1 : 0"
-          @mouseenter="onCellEnter(cell)"
-          @mouseleave="activeCell = activeCell?.key === cell.key ? null : activeCell"
+          :disabled="!cell.count"
           @click="selectDay(cell)"
         />
       </div>
@@ -119,7 +121,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 export type StudyChartSession = {
   start: number
@@ -130,12 +132,10 @@ const props = defineProps<{
   sessions: StudyChartSession[]
   subjectId?: number | null
   selectedDay: string
-  itemCount?: number
 }>()
 
 const emit = defineEmits<{
   'select-day': [key: string]
-  'preview-day': [key: string]
 }>()
 
 const pad2 = (value: number) => String(value).padStart(2, '0')
@@ -150,7 +150,7 @@ const weekdayIndex = (date: Date) => {
 }
 
 const formatDuration = (minutes: number) => {
-  const total = Math.max(1, Math.round(minutes))
+  const total = minutes > 0 ? Math.max(1, Math.round(minutes)) : 0
   if (total < 60) return `${total} 分钟`
   const hours = Math.floor(total / 60)
   const rest = total % 60
@@ -169,7 +169,7 @@ const addSessionMinutesToDays = (
 ) => {
   let cursor = startMs
   while (cursor < endMs) {
-    const next = dayStart(cursor) + 86400000
+    const next = new Date(cursor).setHours(24, 0, 0, 0)
     const sliceEnd = Math.min(endMs, next)
     const minutes = (sliceEnd - cursor) / 60000
     const key = dateKey(new Date(cursor))
@@ -186,10 +186,6 @@ const dailyStudyMinutes = computed(() => {
   return byDay
 })
 
-const HEATMAP_LABEL_W = 12
-const HEATMAP_HEAD_H = 18
-const HEATMAP_GAP = 3
-const HEATMAP_CELL = 10
 const heatmapDayLabels = [
   { key: 'mon', label: '一', row: 2 },
   { key: 'wed', label: '三', row: 4 },
@@ -197,10 +193,10 @@ const heatmapDayLabels = [
 ]
 const heatmapColors = [
   'color-mix(in srgb, var(--text-primary, #2d3748) 8%, var(--bg-secondary, #fff))',
-  'color-mix(in srgb, #2F6F78 28%, transparent)',
-  'color-mix(in srgb, #2F6F78 48%, transparent)',
-  'color-mix(in srgb, #2F6F78 70%, transparent)',
-  '#2F6F78',
+  'color-mix(in srgb, var(--study-green) 28%, transparent)',
+  'color-mix(in srgb, var(--study-green) 48%, transparent)',
+  'color-mix(in srgb, var(--study-green) 70%, transparent)',
+  'var(--study-green)',
 ]
 
 const CHART_MODE_KEY = 'zerror-study-chart-mode'
@@ -213,7 +209,6 @@ const readChartMode = (): 'line' | 'heat' => {
 }
 
 const heatmapScroll = ref<HTMLElement | null>(null)
-const activeCell = ref<{ key: string; count: number; label: string } | null>(null)
 const lineHover = ref<{
   x: number
   y: number
@@ -236,12 +231,17 @@ const heatmapRange = computed(() => {
   const cursor = new Date(start)
   while (cursor <= end) {
     const key = dateKey(cursor)
-    data.push([key, Math.round(dailyStudyMinutes.value.get(key) || 0)])
+    data.push([key, dailyStudyMinutes.value.get(key) || 0])
     cursor.setDate(cursor.getDate() + 1)
   }
   const offset = weekdayIndex(start)
   const weeks = Math.max(1, Math.ceil((offset + data.length) / 7))
   return { start: dateKey(start), data, weeks, offset }
+})
+
+const yearStats = computed(() => {
+  const active = heatmapRange.value.data.filter(([, minutes]) => minutes > 0)
+  return { days: active.length, minutes: active.reduce((sum, [, minutes]) => sum + minutes, 0) }
 })
 
 const heatmapMax = computed(() => Math.max(1, ...heatmapRange.value.data.map(([, count]) => count)))
@@ -251,13 +251,6 @@ const heatmapLevel = (count: number) => {
   if (heatmapMax.value <= 1) return heatmapColors.length - 1
   return Math.min(heatmapColors.length - 1, Math.max(1, Math.ceil((count / heatmapMax.value) * (heatmapColors.length - 1))))
 }
-
-const heatmapBoardStyle = computed(() => ({
-  gridTemplateColumns: `${HEATMAP_LABEL_W}px repeat(${heatmapRange.value.weeks}, ${HEATMAP_CELL}px)`,
-  gridTemplateRows: `${HEATMAP_HEAD_H}px repeat(7, ${HEATMAP_CELL}px)`,
-  columnGap: `${HEATMAP_GAP}px`,
-  rowGap: `${HEATMAP_GAP}px`,
-}))
 
 const heatmapOffset = computed(() => heatmapRange.value.offset)
 
@@ -330,20 +323,16 @@ const heatmapMonths = computed(() => {
   return markers
 })
 
-const scrollHeatmapEnd = async () => {
-  await nextTick()
-  const el = heatmapScroll.value
+watch([heatmapScroll, chartYear], ([el, year], _, onCleanup) => {
   if (!el) return
-  el.scrollLeft = chartYear.value === new Date().getFullYear() ? el.scrollWidth : 0
-}
-
-onMounted(() => {
-  void scrollHeatmapEnd()
-})
-
-watch(() => props.itemCount, () => {
-  void scrollHeatmapEnd()
-})
+  const scrollToRecent = () => {
+    el.scrollLeft = year === new Date().getFullYear() ? el.scrollWidth : 0
+  }
+  scrollToRecent()
+  const observer = new ResizeObserver(scrollToRecent)
+  observer.observe(el)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 const monthLabel = (stamp: number) => {
   if (dayStart(stamp) === dayStart(Date.now())) return '今天'
@@ -387,55 +376,22 @@ const leafChart = computed(() => {
     startLabel: '',
     endLabel: '',
   }
-  const year = chartYear.value
-  const yearStart = new Date(year, 0, 1).getTime()
-  const yearLimit = Math.min(new Date(year, 11, 31).getTime(), dayStart(Date.now()))
-  const sessions = props.sessions.filter((item) => (
-    new Date(item.start).getFullYear() === year || new Date(item.end).getFullYear() === year
-  ))
-  if (!sessions.length || yearLimit < yearStart) return empty
-
-  const days: number[] = []
-  const cursorDate = new Date(yearStart)
-  const lastDay = new Date(yearLimit)
-  while (cursorDate <= lastDay) {
-    days.push(cursorDate.getTime())
-    cursorDate.setDate(cursorDate.getDate() + 1)
-  }
-  if (!days.length) return empty
-
-  const daily = dailyStudyMinutes.value
+  if (!yearStats.value.days) return empty
   let cumulative = 0
-  const series = days.map((day) => {
-    const key = dateKey(new Date(day))
-    cumulative += daily.get(key) || 0
-    return { day, value: cumulative }
+  const series = heatmapRange.value.data.map(([dayKey, minutes]) => {
+    cumulative += minutes
+    return { day: parseKey(dayKey).getTime(), dayKey, value: cumulative, recorded: minutes > 0 }
   })
-  const recorded = new Set<string>()
-  for (const session of sessions) {
-    let cursor = Math.max(session.start, yearStart)
-    const end = Math.min(session.end, yearLimit + 86400000)
-    while (cursor < end) {
-      recorded.add(dateKey(new Date(cursor)))
-      cursor = dayStart(cursor) + 86400000
-    }
-  }
   const max = Math.max(...series.map((item) => item.value), 1)
   const innerW = width - pad.l - pad.r
   const innerH = height - pad.t - pad.b
   const xAt = (index: number) => pad.l + (series.length === 1 ? innerW / 2 : (index / (series.length - 1)) * innerW)
   const yAt = (value: number) => pad.t + (1 - value / max) * innerH
-  const points = series.map((point, index) => {
-    const dayKey = dateKey(new Date(point.day))
-    return {
-      x: xAt(index),
-      y: yAt(point.value),
-      day: point.day,
-      dayKey,
-      value: point.value,
-      recorded: recorded.has(dayKey),
-    }
-  })
+  const points = series.map((point, index) => ({
+    ...point,
+    x: xAt(index),
+    y: yAt(point.value),
+  }))
   const step = Math.max(1, Math.ceil(points.length / 64))
   const sampled = points.filter((_, index) => index === 0 || index === points.length - 1 || index % step === 0)
   const line = smoothPath(sampled)
@@ -452,8 +408,8 @@ const leafChart = computed(() => {
     padL: pad.l,
     padR: pad.r,
     points,
-    startLabel: monthLabel(days[0]),
-    endLabel: monthLabel(days[days.length - 1]),
+    startLabel: monthLabel(points[0].day),
+    endLabel: monthLabel(points[points.length - 1].day),
   }
 })
 
@@ -505,7 +461,6 @@ const pointFromClientX = (clientX: number, el: HTMLElement) => {
 const onLineMove = (event: MouseEvent) => {
   const next = pointFromClientX(event.clientX, event.currentTarget as HTMLElement)
   lineHover.value = next
-  if (next?.nearKey) emit('preview-day', next.nearKey)
 }
 
 const onLineClick = async (event: MouseEvent) => {
@@ -522,24 +477,6 @@ const setChartMode = (mode: 'line' | 'heat') => {
   } catch {
     // ignore
   }
-  if (mode === 'heat') void scrollHeatmapEnd()
-}
-
-const shiftDay = (key: string, days: number) => {
-  const date = parseKey(key)
-  date.setDate(date.getDate() + days)
-  return dateKey(date)
-}
-
-const onCellEnter = (cell: { key: string; placeholder: boolean; count: number; label: string }) => {
-  if (cell.placeholder) {
-    activeCell.value = null
-    return
-  }
-  activeCell.value = cell
-  emit('preview-day', cell.key)
-  emit('preview-day', shiftDay(cell.key, -1))
-  emit('preview-day', shiftDay(cell.key, 1))
 }
 
 const selectDay = (cell: { key: string; placeholder: boolean }) => {
@@ -557,25 +494,49 @@ watch(
 watch(chartYears, (years) => {
   if (!years.includes(chartYear.value)) chartYear.value = years[years.length - 1]
 })
-
-watch(chartYear, () => {
-  if (chartMode.value === 'heat') void scrollHeatmapEnd()
-})
 </script>
 
 <style scoped>
 .study-chart {
   position: relative;
-  flex-shrink: 0;
-  padding: 8px 10px 10px;
+  display: grid;
+  grid-template-columns: minmax(295px, 35%) minmax(0, 1fr);
+  gap: 18px 32px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.study-chart-title {
+  font-size: 16px;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.year-stats {
+  display: flex;
+  align-items: center;
+  gap: 36px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.year-stats dd {
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 550;
+  margin: 7px 0 0;
+}
+
+@container review (max-width: 810px) {
+  .study-chart { grid-template-columns: minmax(0, 1fr); }
 }
 
 .study-chart-tools {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 22px;
-  margin-bottom: 6px;
 }
 
 .study-heatmap-legend {
@@ -608,8 +569,8 @@ watch(chartYear, () => {
 }
 
 .study-chart-year.is-on {
-  color: #2F6F78;
-  background: color-mix(in srgb, #2F6F78 10%, transparent);
+  color: var(--study-green);
+  background: color-mix(in srgb, var(--study-green) 10%, transparent);
 }
 
 .study-chart-switch {
@@ -652,15 +613,14 @@ watch(chartYear, () => {
 }
 
 .study-chart-switch-btn.is-on {
-  color: #2F6F78;
+  color: var(--study-green);
   background: color-mix(in srgb, var(--bg-secondary, #fff) 88%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, #2F6F78 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--study-green) 14%, transparent);
 }
 
 [data-theme="dark"] .study-chart-switch-btn.is-on {
-  color: #7ab8c0;
   background: color-mix(in srgb, var(--bg-tertiary, #3a3a3c) 88%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, #5e9aa3 28%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--study-green) 28%, transparent);
 }
 
 .study-leaf-chart {
@@ -688,7 +648,7 @@ watch(chartYear, () => {
   bottom: 0;
   left: 0;
   width: 1px;
-  background: color-mix(in srgb, #2F6F78 32%, transparent);
+  background: color-mix(in srgb, var(--study-green) 32%, transparent);
 }
 
 .study-leaf-cursor {
@@ -696,7 +656,7 @@ watch(chartYear, () => {
   left: 0;
   width: 7px;
   height: 7px;
-  border: 1.5px solid #2F6F78;
+  border: 1.5px solid var(--study-green);
   border-radius: 50%;
   background: var(--bg-secondary, #fff);
   transform: translate(-50%, -50%);
@@ -709,7 +669,7 @@ watch(chartYear, () => {
   padding: 1px 5px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--bg-secondary, #fff) 88%, transparent);
-  color: #2F6F78;
+  color: var(--study-green);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
@@ -725,12 +685,13 @@ watch(chartYear, () => {
 }
 
 .study-leaf-area {
-  fill: color-mix(in srgb, #2F6F78 12%, transparent);
+  fill: color-mix(in srgb, var(--study-green) 12%, transparent);
 }
 
 .study-leaf-line {
+  vector-effect: non-scaling-stroke;
   fill: none;
-  stroke: #2F6F78;
+  stroke: var(--study-green);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -751,25 +712,35 @@ watch(chartYear, () => {
 }
 
 .study-heatmap {
-  position: relative;
+  min-width: 0;
+  container-type: inline-size;
 }
 
 .study-heatmap-swatch {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 2px;
 }
 
 .study-heatmap-scroll {
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
 .study-heatmap-board {
+  --gap: 3px;
+  --cell: clamp(6px, calc((100cqi - 13px) / var(--weeks) - var(--gap)), 9px);
   display: grid;
+  grid-template-columns: 12px repeat(var(--weeks), var(--cell));
+  grid-template-rows: 18px repeat(7, var(--cell));
+  gap: var(--gap);
   width: max-content;
-  padding: 2px 22px 0 0;
+  padding: 2px 0 0;
+}
+
+@container (max-width: 620px) {
+  .study-heatmap-board { --gap: 2px; }
 }
 
 .study-heatmap-month,
@@ -810,7 +781,10 @@ watch(chartYear, () => {
   pointer-events: none;
 }
 
-.study-heatmap-cell.is-active,
+.study-heatmap-cell:disabled { cursor: default; }
+.study-heatmap-cell:focus-visible { outline: 2px solid var(--border-focus); }
+
+.study-heatmap-cell:enabled:hover,
 .study-heatmap-cell.is-selected {
   transform: translateY(-1px);
   filter: saturate(1.08);
@@ -818,7 +792,7 @@ watch(chartYear, () => {
 
 .study-heatmap-cell.is-selected {
   box-shadow:
-    inset 0 0 0 1.5px #2F6F78,
-    0 0 0 1px color-mix(in srgb, #2F6F78 35%, transparent);
+    inset 0 0 0 1.5px var(--study-green),
+    0 0 0 1px color-mix(in srgb, var(--study-green) 35%, transparent);
 }
 </style>

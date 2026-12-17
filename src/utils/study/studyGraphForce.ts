@@ -139,57 +139,6 @@ export const POP_MS = 560
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
 
-// Wait out a passing pointer, then light up each generation together.
-const HOVER_DELAY_MS = 80
-const LEVEL_DELAY_MS = [0, 50, 90]
-const LIGHT_UP_MS = 120
-const FADE_OUT_MS = 100
-
-export class BranchHighlight {
-  readonly strength = new Map<string, number>()
-  private from = new Map<string, number>()
-  private start = 0
-  private id = ''
-  private reduced = false
-  animating = false
-
-  target(id: string, now: number, reduced: boolean) {
-    // Retarget from the last painted colors, including a partially faded branch.
-    this.from = new Map(this.strength)
-    this.id = id
-    this.reduced = reduced
-    this.start = now + (id && !this.from.size ? HOVER_DELAY_MS : 0)
-    this.animating = !!id || this.from.size > 0
-  }
-
-  update(now: number, nodes: Map<string, ForceNode>, kids: Map<string, ForceNode[]>) {
-    const root = nodes.get(this.id)
-    const elapsed = now - this.start
-    if (root && elapsed < 0) return null
-    const branch = root ? subtreeIds(root.id, kids) : null
-    this.animating = false
-    this.strength.clear()
-    for (const [id, initial] of this.from) {
-      if (branch?.has(id) || !nodes.has(id) || elapsed >= FADE_OUT_MS) continue
-      this.strength.set(id, initial * (1 - easeOutCubic(elapsed / FADE_OUT_MS)))
-      this.animating = true
-    }
-    if (root && branch) {
-      for (const id of branch) {
-        const initial = this.from.get(id) ?? 0
-        const level = nodes.get(id)!.depth - root.depth
-        const delay = this.reduced || initial > 0 ? 0 : LEVEL_DELAY_MS[Math.min(level, LEVEL_DELAY_MS.length - 1)]
-        const t = Math.max(0, Math.min(1, (elapsed - delay) / LIGHT_UP_MS))
-        const value = initial + (1 - initial) * easeOutCubic(t)
-        if (value > 0) this.strength.set(id, value)
-        if (value < 1) this.animating = true
-      }
-    }
-    if (!this.animating) this.from.clear()
-    return branch
-  }
-}
-
 const advanceAppear = (node: ForceNode, byId: Map<string, ForceNode>, now: number) => {
   if (!node.bornAt || now >= node.bornAt + POP_MS) return false
   const parent = node.parentId ? byId.get(node.parentId) : null

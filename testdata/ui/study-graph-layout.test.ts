@@ -1,62 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { statsFromMastery, type StudyGraphNode } from '../../src/utils/study/studyGraph'
 import {
-  branchColor, BranchHighlight, childrenByParent, fontForDepth, retentionColor, subtreeIds, syncForceGraph, UNASSESSED_COLOR,
+  branchColor, childrenByParent, fontForDepth, retentionColor, subtreeIds, syncForceGraph, UNASSESSED_COLOR,
 } from '../../src/utils/study/studyGraphForce'
 
 const node = (id: string, children: StudyGraphNode[] = []): StudyGraphNode => ({
   id, name: id, children, stats: statsFromMastery(),
-})
-
-describe('study graph hover', () => {
-  const tree = node('root', [node('topic', [node('child', [node('leaf')])]), node('other')])
-  const { nodes } = syncForceGraph(tree, new Map(), 800, 600)
-  const byId = new Map(nodes.map(n => [n.id, n]))
-  const kids = childrenByParent(nodes)
-
-  it('ignores a passing pointer and cancels pending descendants on exit', () => {
-    const glow = new BranchHighlight()
-    glow.target('topic', 0, false)
-    expect(glow.update(60, byId, kids)).toBeNull()
-    glow.target('', 60, false)
-    glow.update(200, byId, kids)
-    expect(glow.strength.size).toBe(0)
-    expect(glow.animating).toBe(false)
-    glow.target('topic', 200, false)
-    glow.update(310, byId, kids)
-    expect([...glow.strength.keys()]).toEqual(['topic'])
-    glow.target('', 310, false)
-    glow.update(390, byId, kids)
-    expect([...glow.strength.keys()]).toEqual(['topic'])
-    glow.update(420, byId, kids)
-    expect(glow.strength.size).toBe(0)
-    expect(glow.animating).toBe(false)
-  })
-
-  it('overlaps generations and retargets from the last visible color', () => {
-    const glow = new BranchHighlight()
-    glow.target('topic', 0, false)
-    glow.update(150, byId, kids)
-    const child = glow.strength.get('child')!
-    expect(child).toBeGreaterThan(0)
-    expect(child).toBeLessThan(glow.strength.get('topic')!)
-    expect(glow.strength.has('leaf')).toBe(false)
-    glow.target('child', 150, false)
-    glow.update(150, byId, kids)
-    expect(glow.strength.get('child')).toBeCloseTo(child)
-    glow.update(330, byId, kids)
-    expect([...glow.strength]).toEqual([['child', 1], ['leaf', 1]])
-    expect(glow.animating).toBe(false)
-  })
-
-  it('fades the whole subtree together with reduced motion', () => {
-    const glow = new BranchHighlight()
-    glow.target('topic', 0, true)
-    glow.update(120, byId, kids)
-    expect(glow.strength.size).toBe(3)
-    expect(new Set(glow.strength.values()).size).toBe(1)
-    expect(glow.strength.get('topic')).toBeLessThan(1)
-  })
 })
 
 describe('study graph overview', () => {

@@ -28,7 +28,6 @@ import {
   hitSlop,
   labelLimitForDepth,
   branchColor,
-  BranchHighlight,
   childrenByParent,
   subtreeIds,
   forceRetention,
@@ -75,9 +74,7 @@ const bodies = new Map<string, ForceNode>()
 let sim: ForceGraph = { nodes: [], links: [] }
 let alpha = 1
 let hoverId = ''
-let highlight = new BranchHighlight()
 const hoverPointer = window.matchMedia('(any-hover: hover) and (any-pointer: fine)')
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 let dragId = ''
 let dragMoved = false
 let pointerId: number | null = null
@@ -343,7 +340,7 @@ const draw = () => {
   const wallNow = Date.now()
   const byId = new Map(sim.nodes.map((node) => [node.id, node]))
   const kids = childrenByParent(sim.nodes)
-  const branch = highlight.update(now, byId, kids)
+  const branch = byId.has(hoverId) ? subtreeIds(hoverId, kids) : null
   const selected = props.selectedName && resolveFocus(props.selectedName)
   const near = branch ?? (selected ? neighborsOf(selected.id) : null)
   const labels: Array<{
@@ -364,25 +361,18 @@ const draw = () => {
     const fade = Math.min(appearOf(from, now), appearOf(to, now))
     if (fade <= 0.02) continue
     const active = !near || near.has(link.from) && near.has(link.to)
-    const glow = link.extra ? 0 : Math.min(highlight.strength.get(link.from) ?? 0, highlight.strength.get(link.to) ?? 0)
+    const highlighted = branch && active && !link.extra
     ctx.beginPath()
     ctx.moveTo(from.x, from.y)
     ctx.lineTo(to.x, to.y)
     ctx.lineWidth = (active ? 1 : 0.9) / camera.scale
     if (link.extra) ctx.setLineDash([4 / camera.scale, 3 / camera.scale])
     else ctx.setLineDash([])
-    if (glow < 1) {
-      ctx.globalAlpha = fade * 0.26 * (1 - glow)
-      ctx.strokeStyle = active
-        ? (link.extra ? graphChrome.linkExtra : graphChrome.link)
-        : graphChrome.linkDim
-      ctx.stroke()
-    }
-    if (glow > 0) {
-      ctx.globalAlpha = fade * 0.42 * glow
-      ctx.strokeStyle = '#ffbd42'
-      ctx.stroke()
-    }
+    ctx.globalAlpha = fade * (highlighted ? 0.42 : 0.26)
+    ctx.strokeStyle = highlighted ? '#ffbd42'
+      : !active ? graphChrome.linkDim
+      : link.extra ? graphChrome.linkExtra : graphChrome.link
+    ctx.stroke()
   }
   ctx.setLineDash([])
   ctx.globalAlpha = 1
@@ -394,21 +384,15 @@ const draw = () => {
     const fade = t >= 1 ? 1 : easeOutCubic(Math.min(1, t / 0.55))
     const active = !near || near.has(node.id)
     const score = forceRetention(node, wallNow, kids)
-    const glow = highlight.strength.get(node.id) ?? 0
     const radius = node.r * pop
     // Dim the surrounding links and text, keeping status colors opaque.
     ctx.globalAlpha = fade
     ctx.beginPath()
     ctx.arc(node.x, node.y, radius, 0, Math.PI * 2)
-    if (glow < 1) {
-      ctx.fillStyle = retentionColor(score, graphChrome.dark)
-      ctx.fill()
-    }
-    if (glow > 0) {
-      ctx.globalAlpha = fade * glow
-      ctx.fillStyle = branchColor(score, graphChrome.dark)
-      ctx.fill()
-    }
+    ctx.fillStyle = branch?.has(node.id)
+      ? branchColor(score, graphChrome.dark)
+      : retentionColor(score, graphChrome.dark)
+    ctx.fill()
     const font = fontForDepth(node.depth, camera.scale)
     const size = Math.round(font * camera.scale)
     if (size >= 4.2 && fade > 0.35) {
@@ -476,7 +460,7 @@ const tick = () => {
     running = false
   }
   draw()
-  if (running || dragging.value || panning.value || moving || popping || highlight.animating) {
+  if (running || dragging.value || panning.value || moving || popping) {
     raf = requestAnimationFrame(tick)
   }
 }
@@ -532,7 +516,6 @@ const setHover = (hit?: ForceNode | null) => {
     const status = score == null ? '未评估' : `记忆保持率 ${Math.round(score * 100)}%`
     wrapRef.value.title = hit ? `${hit.name} · ${status}` : ''
   }
-  highlight.target(next, performance.now(), reducedMotion.matches)
   if (!raf) raf = requestAnimationFrame(tick)
 }
 
@@ -637,7 +620,6 @@ watch(() => viewGraph.value?.id, (id, prev) => {
   userPanned = false
   framedGraphId = ''
   clearHover()
-  highlight = new BranchHighlight()
   if (!id || id === prev) return
   void nextTick(() => {
     if (viewGraph.value?.id !== id) return

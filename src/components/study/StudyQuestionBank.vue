@@ -1,51 +1,55 @@
 <template>
-  <section class="study-qbank">
-    <div class="study-qbank-head">
-      <Transition name="qbank-fade">
-        <button v-if="selected" type="button" class="study-qbank-back" @click="closeDetail">返回</button>
-      </Transition>
-      <span>{{ selected ? '题目详情' : scopeLabel }}</span>
-      <span v-if="!selected && linked.length" class="study-qbank-count">{{ linked.length }}</span>
-    </div>
-
-    <div class="study-qbank-stage">
-      <Transition :name="slideName">
-        <StudyQuestionList
-          v-if="!selected"
-          key="list"
-          v-model:query="query"
-          :node-id="nodeId"
-          :empty-text="emptyText"
-          :rows="rows"
-          :direct-ids="directIds"
-          :practice-marks="practiceMarks"
-          @open-detail="openDetail"
-          @link="link"
-          @unlink="unlink"
-        />
-        <StudyQuestionDetail
-          v-else
-          key="detail"
-          :selected="selected"
-          :content-parts="contentParts"
-          :option-rows="optionRows"
-          :options-parts="optionsParts"
-          :answer-has-media="answerHasMedia"
-          :answer-parts="answerParts"
-          :answer-text="answerText"
-          :knowledge-links="knowledgeLinks"
-          :practice-groups="practiceGroups"
-          :image-src-map="imageSrcMap"
-          :black-only-map="blackOnlyMap"
-          @open-knowledge="openKnowledge"
-        />
-      </Transition>
-    </div>
+  <section class="study-qbank" :class="{ 'show-detail': detailOpen && selected }">
+    <StudyQuestionList
+      v-model:query="query"
+      :key="subjectId"
+      :node-id="nodeId"
+      :selected-id="selected?.id"
+      :empty-text="emptyText"
+      :rows="rows"
+      :total="total"
+      :offset="offset"
+      :loading="loading"
+      :direct-ids="directIds"
+      :practice-marks="practiceMarks"
+      @open-detail="openDetail"
+      @go-to="goTo($event, false)"
+      @link="link"
+      @unlink="unlink"
+    />
+    <StudyQuestionDetail
+      v-if="selected"
+      :key="selected.id"
+      :selected="selected"
+      :content-parts="contentParts"
+      :option-rows="optionRows"
+      :options-parts="optionsParts"
+      :answer-has-media="answerHasMedia"
+      :answer-parts="answerParts"
+      :answer-text="answerText"
+      :knowledge-links="knowledgeLinks"
+      :practice-groups="practiceGroups"
+      :image-src-map="imageSrcMap"
+      :black-only-map="blackOnlyMap"
+      @open-knowledge="emit('select-knowledge', $event)"
+    >
+      <div class="pager">
+        <button type="button" class="back" @click="detailOpen = false">返回列表</button>
+        <button type="button" aria-label="上一题" :disabled="loading || position <= 0" @click="goTo(position - 1)">
+          <Icon icon="lucide:chevron-left" width="16" />
+        </button>
+        <span>{{ position + 1 }} / {{ total }}</span>
+        <button type="button" aria-label="下一题" :disabled="loading || position >= total - 1" @click="goTo(position + 1)">
+          <Icon icon="lucide:chevron-right" width="16" />
+        </button>
+      </div>
+    </StudyQuestionDetail>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Icon } from '@iconify/vue/offline'
 import { databaseService, type AIResponse, type PracticeRecord, type QuestionKnowledgeLink } from '../../services/app/database'
 import { notifyQuestionKnowledgeUpdated } from '../../services/study/questionKnowledge'
 import {
@@ -67,20 +71,29 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'select-knowledge': [link: QuestionKnowledgeLink]
+  'scope-ids': [ids: number[] | null]
+  opened: []
 }>()
 
 const query = ref('')
 const linked = ref<AIResponse[]>([])
 const hits = ref<AIResponse[]>([])
-const selected = ref<AIResponse | null>(null)
-const slideName = ref('qbank-forward')
+const selectedId = ref<number>()
+const detailOpen = ref(false)
+const loading = ref(false)
+const topics = ref(new Map<number, string>())
 const knowledgeLinks = ref<QuestionKnowledgeLink[]>([])
 const imageSrcMap = ref<Record<string, string>>({})
 const blackOnlyMap = ref<Record<string, boolean>>({})
 const directIds = ref<Set<number>>(new Set())
 const practiceMarks = ref<Record<number, PracticeMark[]>>({})
 const practiceHistory = ref<PracticeRecord[]>([])
-const linkedIds = computed(() => new Set(linked.value.map((item) => item.id)))
+const pageSize = 80
+const questionIds = ref<number[]>([])
+const linkedIds = computed(() => new Set(questionIds.value))
+const pageStart = ref(0)
+const offset = computed(() => query.value.trim() ? 0 : pageStart.value)
+const total = computed(() => query.value.trim() ? hits.value.length : questionIds.value.length)
 
 const emptyMarks = (): PracticeMark[] => ['empty', 'empty', 'empty', 'empty', 'empty']
 
@@ -167,13 +180,16 @@ const loadPractice = async (id?: number) => {
     return
   }
   try {
-    practiceHistory.value = await databaseService.getPracticeHistory(id, 50)
+    const records = await databaseService.getPracticeHistory(id, 50)
+    if (selected.value?.id === id) practiceHistory.value = records
   } catch {
-    practiceHistory.value = []
+    if (selected.value?.id === id) practiceHistory.value = []
   }
 }
 
+let marksRequest = 0
 const loadMarks = async (ids: number[]) => {
+  const request = ++marksRequest
   const unique = [...new Set(ids.filter((id) => id > 0))]
   if (!unique.length) {
     practiceMarks.value = {}
@@ -184,19 +200,15 @@ const loadMarks = async (ids: number[]) => {
     const next: Record<number, PracticeMark[]> = {}
     for (const id of unique) next[id] = emptyMarks()
     for (const item of items) next[item.question_id] = padMarks(item.results || [])
-    practiceMarks.value = next
+    if (request === marksRequest) practiceMarks.value = next
   } catch {
-    practiceMarks.value = Object.fromEntries(unique.map((id) => [id, emptyMarks()]))
+    if (request === marksRequest) practiceMarks.value = Object.fromEntries(unique.map((id) => [id, emptyMarks()]))
   }
 }
 const nodeId = computed(() => props.node?.nodeId || 0)
 
-const scopeLabel = computed(() => {
-  if (props.node?.name) return props.node.name
-  return '本科目关联题'
-})
-
 const emptyText = computed(() => {
+  if (loading.value) return '加载中…'
   if (query.value.trim()) return '没有找到题目'
   if (props.node?.nodeId) return props.node.children?.length
     ? '这个知识点及其子节点还没有关联题目'
@@ -207,8 +219,17 @@ const emptyText = computed(() => {
 const rows = computed(() => {
   const needle = query.value.trim()
   const source = needle ? hits.value : linked.value
-  return source.map((item) => ({ ...item, linked: linkedIds.value.has(item.id) }))
+  return source.map((item) => ({ ...item, topic: topics.value.get(item.id), linked: linkedIds.value.has(item.id) }))
 })
+
+const index = computed(() => Math.max(0, rows.value.findIndex(item => item.id === selectedId.value)))
+const selected = computed(() => rows.value[index.value])
+const position = computed(() => offset.value + index.value)
+
+const openDetail = (question: AIResponse) => {
+  selectedId.value = question.id
+  detailOpen.value = true
+}
 
 const contentParts = computed(() => splitQuestionImageParts(selected.value?.question || ''))
 const optionsParts = computed(() => splitQuestionImageParts(selected.value?.options || ''))
@@ -248,13 +269,16 @@ const answerText = computed(() => {
 })
 
 const loadImages = async (parts: QuestionImagePart[]) => {
+  const id = selected.value?.id
   const urls = parts.filter((part) => part.type === 'image').map((part) => part.url as string)
   for (const url of urls) {
     if (imageSrcMap.value[url]) continue
     try {
       const src = await fetchQuestionImageBase64(url)
+      if (id !== selected.value?.id) return
       imageSrcMap.value = { ...imageSrcMap.value, [url]: src }
       const invert = await shouldInvertTransparentDarkImage(src)
+      if (id !== selected.value?.id) return
       if (invert) blackOnlyMap.value = { ...blackOnlyMap.value, [url]: true }
     } catch {
       /* ignore */
@@ -262,61 +286,86 @@ const loadImages = async (parts: QuestionImagePart[]) => {
   }
 }
 
-const loadLinked = async () => {
+let linkedRequest = 0
+const goTo = (target: number, showDetail = true) => {
+  const item = rows.value[target - offset.value]
+  if (item) return openDetail(item)
+  const id = questionIds.value[target]
+  if (id) void loadLinked(id, showDetail)
+}
+
+const listQuestionIds = async (node: number, subject: number) => {
+  if (node) return databaseService.listNodeQuestions(node)
+  return subject ? databaseService.listSubjectQuestions(subject) : []
+}
+
+const loadLinked = async (target?: number, showDetail = false) => {
+  const request = ++linkedRequest
   const subjectId = Number(props.subjectId)
   const id = nodeId.value
+  loading.value = true
   try {
-    const ids = id
-      ? await databaseService.listNodeQuestions(id)
-      : subjectId
-        ? await databaseService.listSubjectQuestions(subjectId)
-        : []
-    const page = ids.slice(0, 80)
-    linked.value = page.length ? await databaseService.getQuestionsByIds(page) : []
-    if (id && page.length) {
-      const links = await databaseService.listQuestionKnowledge(page)
-      directIds.value = new Set(links.filter((item) => item.node_id === id).map((item) => item.question_id))
-    } else {
-      directIds.value = new Set()
+    const ids = target ? questionIds.value : await listQuestionIds(id, subjectId)
+    if (request !== linkedRequest) return
+    if (!target) emit('scope-ids', ids)
+    const requested = props.openQuestionId || target
+    const focus = requested || selectedId.value
+    const start = Math.floor(Math.max(0, focus ? ids.indexOf(focus) : 0) / pageSize) * pageSize
+    const page = ids.slice(start, start + pageSize)
+    const [items, links] = page.length
+      ? await Promise.all([databaseService.getQuestionsByIds(page), databaseService.listQuestionKnowledge(page).catch(() => [])])
+      : [[], []]
+    if (request !== linkedRequest) return
+    const byId = new Map(items.map(item => [item.id, item]))
+    questionIds.value = ids
+    pageStart.value = start
+    linked.value = page.map(key => byId.get(key)).filter((item): item is AIResponse => !!item)
+    topics.value = new Map(links.filter(link => link.subject_id === subjectId).map(link => [link.question_id, link.node_name]))
+    directIds.value = new Set(links.filter(link => link.node_id === id).map(link => link.question_id))
+    if (requested) {
+      selectedId.value = requested
+      detailOpen.value = showDetail || !!props.openQuestionId
     }
-    await loadMarks(page)
   } catch {
+    if (request !== linkedRequest) return
+    questionIds.value = []
+    pageStart.value = 0
     linked.value = []
-    directIds.value = new Set()
-    practiceMarks.value = {}
+    directIds.value.clear()
+    topics.value.clear()
+  } finally {
+    if (request === linkedRequest) {
+      loading.value = false
+      if (props.openQuestionId) emit('opened')
+    }
   }
 }
 
-const search = async () => {
-  const term = query.value.trim()
-  if (!term) {
-    hits.value = []
-    return
-  }
-  try {
-    hits.value = (await databaseService.searchQuestionsByTitle(term)).slice(0, 30)
-    await loadMarks([...linked.value, ...hits.value].map((item) => item.id))
-  } catch {
-    hits.value = []
-  }
-}
+watch(() => query.value.trim(), (term, _, onCleanup) => {
+  hits.value = []
+  detailOpen.value = false
+  if (!term) return
+  let cancelled = false
+  const timer = window.setTimeout(async () => {
+    const results = await databaseService.searchQuestionsByTitle(term).catch(() => [])
+    if (!cancelled) hits.value = results.slice(0, 30)
+  }, 220)
+  onCleanup(() => {
+    cancelled = true
+    window.clearTimeout(timer)
+  })
+})
 
 const link = async (questionId: number) => {
   if (!nodeId.value) return
   await databaseService.linkQuestionsToNode([questionId], nodeId.value)
   notifyQuestionKnowledgeUpdated({ subjectId: Number(props.subjectId) || undefined, nodeId: nodeId.value, questionId })
-  await loadLinked()
 }
 
 const unlink = async (questionId: number) => {
   if (!nodeId.value) return
   await databaseService.unlinkQuestionKnowledge(questionId, nodeId.value)
   notifyQuestionKnowledgeUpdated({ subjectId: Number(props.subjectId) || undefined, nodeId: nodeId.value, questionId })
-  await loadLinked()
-}
-
-const openKnowledge = (link: QuestionKnowledgeLink) => {
-  emit('select-knowledge', link)
 }
 
 const loadKnowledge = async (id?: number) => {
@@ -325,60 +374,30 @@ const loadKnowledge = async (id?: number) => {
     return
   }
   try {
-    knowledgeLinks.value = await databaseService.listQuestionKnowledge([id])
+    const links = await databaseService.listQuestionKnowledge([id])
+    if (selected.value?.id === id) knowledgeLinks.value = links
   } catch {
-    knowledgeLinks.value = []
+    if (selected.value?.id === id) knowledgeLinks.value = []
   }
 }
 
-const openDetail = (question: AIResponse) => {
-  slideName.value = 'qbank-forward'
-  selected.value = question
-}
+watch([() => props.subjectId, nodeId, () => props.openQuestionId], ([subject, node, requested], [previousSubject, previousNode]) => {
+  if (!requested && subject === previousSubject && node === previousNode) return
+  emit('scope-ids', null)
+  query.value = ''
+  selectedId.value = undefined
+  detailOpen.value = false
+  questionIds.value = []
+  pageStart.value = 0
+  linked.value = []
+  void loadLinked()
+}, { immediate: true })
 
-const openDetailById = async (id: number) => {
-  const found = rows.value.find((item) => item.id === id)
-    || linked.value.find((item) => item.id === id)
-  if (found) {
-    openDetail(found)
-    return
-  }
-  try {
-    const items = await databaseService.getQuestionsByIds([id])
-    if (items[0]) openDetail(items[0])
-  } catch {
-    /* ignore */
-  }
-}
-
-const closeDetail = () => {
-  slideName.value = 'qbank-back'
-  selected.value = null
-  knowledgeLinks.value = []
-  practiceHistory.value = []
-}
-
-let searchTimer = 0
-watch(query, () => {
-  window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(() => {
-    void search()
-  }, 220)
-})
-
-watch(
-  () => [props.subjectId, props.node?.nodeId] as const,
-  () => {
-    void loadLinked()
-  },
-  { immediate: true },
-)
-
-watch(() => props.openQuestionId, (id) => {
-  if (id) void openDetailById(id)
-})
+watch(rows, items => { void loadMarks(items.map(item => item.id)) })
 
 watch(() => selected.value?.id, (id) => {
+  knowledgeLinks.value = []
+  practiceHistory.value = []
   imageSrcMap.value = {}
   blackOnlyMap.value = {}
   void loadKnowledge(id)
@@ -391,14 +410,19 @@ const onActivityUpdated = () => {
   if (selected.value?.id) void loadPractice(selected.value.id)
 }
 
+const refreshLinks = () => {
+  void loadLinked()
+  void loadKnowledge(selected.value?.id)
+}
+
 onMounted(() => {
-  window.addEventListener('question-knowledge-updated', loadLinked)
+  window.addEventListener('question-knowledge-updated', refreshLinks)
   window.addEventListener('study-activity-updated', onActivityUpdated)
-  if (props.openQuestionId) void openDetailById(props.openQuestionId)
 })
 
 onUnmounted(() => {
-  window.removeEventListener('question-knowledge-updated', loadLinked)
+  ++linkedRequest
+  window.removeEventListener('question-knowledge-updated', refreshLinks)
   window.removeEventListener('study-activity-updated', onActivityUpdated)
 })
 </script>
@@ -406,99 +430,38 @@ onUnmounted(() => {
 <style scoped>
 .study-qbank {
   flex: 1;
-  width: 260px;
-  min-width: 260px;
+  min-width: 0;
   min-height: 0;
   display: flex;
-  flex-direction: column;
-  border-left: 1px solid color-mix(in srgb, var(--border-primary, #e2e8f0) 42%, transparent);
 }
 
-.study-qbank-head {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 12px;
+.pager {
+  margin-left: auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary, #718096);
-}
-
-.study-qbank-stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.study-qbank-back {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: #2F6F78;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.study-qbank-count {
-  font-weight: 500;
+  color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
-  color: #2F6F78;
 }
 
-.qbank-forward-enter-active,
-.qbank-forward-leave-active,
-.qbank-back-enter-active,
-.qbank-back-leave-active,
-.qbank-fade-enter-active,
-.qbank-fade-leave-active {
-  transition:
-    transform 320ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 200ms ease;
+.pager button {
+  display: flex;
+  padding: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  border: 0;
 }
 
-.qbank-forward-enter-active,
-.qbank-back-enter-active {
-  z-index: 1;
-}
+.pager button:disabled { opacity: .35; cursor: default; }
+.pager button:hover:not(:disabled) { background: var(--hover-bg); }
+.pager button:focus-visible { outline: 2px solid var(--border-focus); }
+.pager .back { display: none; }
 
-.qbank-forward-enter-from {
-  transform: translateX(24px);
-  opacity: 0;
-}
-
-.qbank-forward-leave-to {
-  transform: translateX(-16px);
-  opacity: 0;
-}
-
-.qbank-back-enter-from {
-  transform: translateX(-16px);
-  opacity: 0;
-}
-
-.qbank-back-leave-to {
-  transform: translateX(24px);
-  opacity: 0;
-}
-
-.qbank-fade-enter-from,
-.qbank-fade-leave-to {
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .qbank-forward-enter-active,
-  .qbank-forward-leave-active,
-  .qbank-back-enter-active,
-  .qbank-back-leave-active,
-  .qbank-fade-enter-active,
-  .qbank-fade-leave-active {
-    transition: none;
-  }
+@container review (max-width: 605px) {
+  .pager .back { display: flex; }
+  .study-qbank.show-detail > :first-child,
+  .study-qbank:not(.show-detail) > :nth-child(2) { display: none; }
 }
 </style>

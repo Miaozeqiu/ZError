@@ -262,6 +262,7 @@
 
   /* 状态颜色 - macOS 系统状态色 */
   --color-success: #34c759;
+  --study-green: #399c0c;
   --color-warning: #ff9500;
   --color-error: #ff3b30;
   --color-info: #007aff;
@@ -741,6 +742,7 @@
 
   /* 状态颜色 - macOS Dark Mode 系统状态色 */
   --color-success: #30d158;
+  --study-green: #83d955;
   --color-warning: #ff9f0a;
   --color-error: #ff453a;
   --color-info: #0a84ff;
