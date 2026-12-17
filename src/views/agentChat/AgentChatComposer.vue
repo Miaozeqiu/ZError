@@ -154,7 +154,7 @@
             'is-compacting': contextCompacting,
           }"
           tabindex="0"
-          :aria-label="contextCompacting ? '正在压缩上下文' : `上下文已用 ${contextUsageLabel}`"
+          :aria-label="contextCompacting ? '正在压缩上下文' : `下次上下文预估 ${contextUsageLabel}`"
           @pointerenter="openContextTip"
           @pointerleave="onContextLeave"
           @focus="openContextTip"
@@ -259,7 +259,7 @@
       >
         <div class="context-meter-tip-card">
           <div class="context-meter-tip-head">
-            <span>上下文</span>
+            <span>下次预估</span>
             <span>{{ contextUsageLabel }}</span>
           </div>
           <div class="context-meter-tip-row" v-for="row in contextUsageRows" :key="row.label">
@@ -280,6 +280,10 @@
             class="context-meter-tip-note"
             :class="{ 'is-live': contextCompacting }"
           >
+            <div v-if="lastInputLabel" class="context-meter-tip-row">
+              <span>上次实际输入</span>
+              <span>{{ lastInputLabel }}</span>
+            </div>
             {{ contextTipNote }}
           </div>
         </div>
@@ -319,6 +323,7 @@ const props = defineProps<{
   contextUsagePercent: number
   contextCompacting: boolean
   contextUsageLabel: string
+  lastInputLabel?: string
   contextRingDash: string
   contextUsageRows: { label: string; value: string }[]
   contextTipNote: string

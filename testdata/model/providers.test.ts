@@ -32,6 +32,33 @@ describe('compiled provider contracts', () => {
     const oldBody = JSON.parse(fetch.mock.calls[0][1].body as string)
     // Model tuning fields are supplied via config, as in production.
     expect(actualBody).toEqual(oldBody)
+    expect(actualBody[protocol === 'openai-response' ? 'max_output_tokens' : 'max_tokens']).toBe(config.maxTokens)
+  })
+  it('requests streaming usage only when enabled and retries explicit unsupported-field errors once', async () => {
+    const bodies: any[] = []
+    const fetch = vi.fn(async (_, init) => {
+      const body = JSON.parse(init.body)
+      bodies.push(body)
+      return body.stream_options ? new Response('unsupported field stream_options', { status: 400 })
+        : sse('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n')
+    })
+    const adapter = createBuiltinProvider(model('openai-chat'), {})!
+    const chunks = await collect(await adapter({ ...input, stream: true }, { ...config, includeUsage: true }, fetch, new AbortController().signal))
+    expect(chunks[0].content).toBe('OK')
+    expect(bodies.map(body => body.stream_options)).toEqual([{ include_usage: true }, undefined])
+    const fail = vi.fn(async () => new Response('invalid model', { status: 400 }))
+    await expect(adapter({ ...input, stream: true }, { ...config, includeUsage: true }, fail, new AbortController().signal)).rejects.toThrow('invalid model')
+    expect(fail).toHaveBeenCalledOnce()
+  })
+  it.each(['openai-response', 'anthropic'] as const)('reads input usage from %s streaming metadata', async protocol => {
+    const usage = { input_tokens: 521 }
+    const events = protocol === 'anthropic'
+      ? [{ type: 'message_start', message: { usage } }, { type: 'message_stop' }]
+      : [{ type: 'response.completed', response: { usage } }]
+    const data = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')
+    const adapter = createBuiltinProvider(model(protocol), {})!
+    const chunks = await collect(await adapter({ ...input, stream: true }, config, async () => sse(data), new AbortController().signal))
+    expect(chunks).toContainEqual({ usage })
   })
   it('reads split UTF-8, CRLF frames, usage and function deltas', async () => {
     const data = [

@@ -7,7 +7,7 @@ import type { AIModel, AIPlatform } from './configTypes'
 import { isZEPlatform, ZE_AI_BASE_URL } from './builtinPlatforms'
 export type ProviderMessage = { role: string; content?: unknown; tool_calls?: unknown[]; tool_call_id?: string; name?: string; [key: string]: unknown }
 export type ProviderRequest = { messages: ProviderMessage[]; tools?: unknown[]; stream?: boolean; model?: string }
-export type ProviderConfig = { baseUrl: string; apiKey: string; modelId?: string; model?: string; customHeaders?: Record<string, string>; temperature?: number; topP?: number; maxTokens?: number }
+export type ProviderConfig = { baseUrl: string; apiKey: string; modelId?: string; model?: string; customHeaders?: Record<string, string>; temperature?: number; topP?: number; maxTokens?: number; includeUsage?: boolean }
 export type ProviderChunk = { content?: string; reasoning_content?: string; tool_calls?: unknown[]; thinking_blocks?: unknown[]; usage?: Record<string, unknown> }
 export type ProviderFetch = (url: string, init: RequestInit) => Promise<Response>
 export type ProviderAdapter = (input: ProviderRequest, config: ProviderConfig, fetch: ProviderFetch, abortSignal: AbortSignal) => Promise<ProviderChunk | AsyncIterable<ProviderChunk>>
@@ -575,16 +575,27 @@ const {
   if (typeof config.temperature === 'number') payload.temperature = config.temperature;
   if (typeof config.topP === 'number') payload.top_p = config.topP;
   if (typeof config.maxTokens === 'number') payload.max_tokens = config.maxTokens;
+  if (payload.stream && config.includeUsage) payload.stream_options = { include_usage: true };
   applyOpenAIThinkingPayload(payload, 'chat');
 
-  const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
+  const send = () => fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
     method: 'POST',
     headers: buildHeaders(),
     body: JSON.stringify(payload),
     signal: abortSignal
   });
 
-  await ensureOk(response);
+  let response = await send();
+  try {
+    await ensureOk(response);
+  } catch (error) {
+    // Only retry an explicit rejection of this optional field, before streaming.
+    if (!payload.stream_options || ![400, 422].includes(response.status) ||
+        !/stream_options|include_usage/i.test(String(error)) || abortSignal?.aborted) throw error;
+    delete payload.stream_options;
+    response = await send();
+    await ensureOk(response);
+  }
 
   if (payload.stream && response.body && !response.headers?.get('content-type')?.includes('application/json')) {
     return (async function* () {
@@ -622,6 +633,7 @@ const {
   if (input.tools && input.tools.length) {
     payload.tools = input.tools.map(mapResponseTool).filter(Boolean);
   }
+  if (typeof config.maxTokens === 'number') payload.max_output_tokens = config.maxTokens;
   applyOpenAIThinkingPayload(payload, 'responses');
 
   const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/responses', {
@@ -813,7 +825,7 @@ const {
           }
         }
 
-        if (event.type === 'response.completed' && event.response?.usage) yield { usage: event.response.usage };
+        if (event.type === 'message_start' && event.message?.usage) yield { usage: event.message.usage };
         if (event.usage) {
           yield event;
         }

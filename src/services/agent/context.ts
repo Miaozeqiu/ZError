@@ -1,23 +1,29 @@
-import { browserWorkflowForTurn, buildAgentSystemPrompt } from './prompts'
+import { browserWorkflowForTurn } from './prompts'
+import { promptTopics } from './promptScope'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { getActiveAgentProfile } from './agentProfiles'
 import { modelAgentTools } from './toolDiscovery'
 import { useSettings } from '../app/settings'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
-import { buildModelHistory } from './modelHistory'
-import { compactAgentRequestMessages, historyImageSlots, projectHistoryImages } from '../model/agentRequestContext'
-import type { AgentChatSession, AgentContextSummary, AgentContextUsage, AgentTranscriptItem } from './chatTypes'
+import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
+import { recoveryMode } from './taskGoals'
+import { isImageAttachment } from './folderTokens'
+import { estimateImageTokens } from '../model/imageBudget'
+import { replayAsBackground } from '../model/replayState'
+import { buildModelHistory, modelUserContent } from './modelHistory'
+import { compactAgentRequestMessages, historyImageBudget, projectHistoryImages } from '../model/agentRequestContext'
+import type { AgentChatAttachment, AgentChatSession, AgentContextSummary, AgentContextUsage, AgentTranscriptItem } from './chatTypes'
 import { modelConfigManager } from '../model/config'
 import { modelHasVision } from '../model/configTypes'
-import { resolveContextBudget, estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, DEFAULT_CONTEXT_WINDOW } from '../model/contextBudget'
+import { agentOutputLimit, calibratedTokens, latestContextSample, resolveContextBudget, estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, DEFAULT_CONTEXT_WINDOW } from '../model/contextBudget'
 export { estimateTextTokens } from '../model/contextBudget'
 
 export const AGENT_CONTEXT_LIMIT = DEFAULT_CONTEXT_WINDOW
 // 达到这个用量就在后台把早期对话压成摘要
-export const AGENT_CONTEXT_COMPACT_AT = resolveContextBudget().compactAt
+export const AGENT_CONTEXT_COMPACT_AT = resolveContextBudget(undefined, agentOutputLimit('')).compactAt
 // 压缩后保留的近期原文预算，留足空间让摘要 + 近况都能进请求
-export const CONTEXT_KEEP_TOKENS = Math.floor(resolveContextBudget().target * 0.5)
+export const CONTEXT_KEEP_TOKENS = Math.floor(resolveContextBudget(undefined, agentOutputLimit('')).target * 0.5)
 export const CONTEXT_KEEP_MIN_MESSAGES = 4
 export const CONTEXT_COMPACT_MIN_MESSAGES = 4
 const STUDY_PREFIX_SAMPLE = '【学习状态】当前对话挂着科目（subject_id=000）。掌握进度 00%，约 00 个知识点。讲解、出题、改图谱时默认用这个科目，不要另建同名科目。订正或复习错题时调用 list_recent_wrong_questions。\n\n'
@@ -49,40 +55,71 @@ const countHistoryImages = (messages: AgentTranscriptItem[]) => messages.reduce(
 export const estimateAgentContext = (
   session?: AgentChatSession | null,
   draftText = '',
-  pendingImages = 0,
+  pending: number | AgentChatAttachment[] = [],
 ): AgentContextUsage => {
   const model = modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.()
-  const budget = resolveContextBudget(model)
-  const available = availableAgentTools(assembleAgentTools(peekAppBrowserUrl(session?.browserId || '')), useSettings().settings.search)
-  const tools = modelAgentTools(available, session)
+  const budget = resolveContextBudget(model, agentOutputLimit(draftText, model?.enableThinking))
+  const platforms = modelConfigManager.getSettings?.().platforms || []
+  const previous = latestContextSample(session?.messages)
+  const sample = model && previous?.modelId === model.id ? previous : undefined
+  const sameBrowser = sample && sample.browserId === session?.browserId
+  const { summary, kept, compactedCount } = splitCompactedHistory(session)
+  const browserUrl = peekAppBrowserUrl(session?.browserId || '')
+  const available = availableAgentTools(assembleAgentTools(browserUrl), useSettings().settings.search)
+  const attachments = Array.isArray(pending) ? pending : []
+  const tools = modelAgentTools(available, session, { content: draftText, attachments })
   const latest = session?.messages.at(-1)
-  const workflow = session?.browserId
+  const workflow = session?.browserId && !sameBrowser
     ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])
     : ''
-  const systemTokens = estimateTextTokens(buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) + workflow + (getActiveAgentProfile()?.systemOverlay || ''))
+  const messages = session?.messages || []
+  const recovery = turnRecovery(messages, recoveryMode(draftText))
+  const summaryText = contextSummaryPrompt(summary)
+  const summaryTokens = estimateTextTokens(summaryText)
+  const system = turnSystemContext({
+    topics: promptTopics(draftText, session, attachments, recovery.recovery?.goalMessageId),
+    catalog: getEnabledSkillCatalog(), overlay: (getActiveAgentProfile()?.systemOverlay || '').trim(),
+    platforms, summary: summaryText, recovery: recoveryPrompt(recovery, messages, kept), environment: '',
+  })
+  const systemTokens = estimateContextTokens({ role: 'system', content: system }) - summaryTokens
+  const live = sameBrowser ? sample.live + (sample.browserPrefix || 0) : estimateTextTokens(workflow + (session?.browserId ? browserUrl : ''))
   const toolSignature = JSON.stringify(tools)
   if (toolSignature !== cachedToolSignature) {
     cachedToolSignature = toolSignature
     cachedToolTokens = estimateTextTokens(toolSignature)
   }
   const toolTokens = cachedToolTokens
-  const { summary, kept, compactedCount } = splitCompactedHistory(session)
-  const summaryTokens = summary ? estimateTextTokens(contextSummaryPrompt(summary)) : 0
   const study = session?.studySubjectId ? estimateTextTokens(STUDY_PREFIX_SAMPLE) : 0
-  const draft = estimateTextTokens(draftText)
+  const body = modelUserContent(draftText, turnAttachments(session, attachments))
+  const draft = body || attachments.length ? estimateContextTokens({ role: 'user', content: `【消息ID：user-${'0'.repeat(36)}】\n${body}` }) : 0
   const vision = modelHasVision(model)
-  const newImages = vision ? Math.max(0, pendingImages) * IMAGE_CONTEXT_TOKENS : 0
-  const fixed = systemTokens + toolTokens + summaryTokens + study + draft + newImages
+  const newImages = !vision ? 0 : typeof pending === 'number' ? Math.max(0, pending) * IMAGE_CONTEXT_TOKENS
+    : pending.reduce((sum, item) => sum + (isImageAttachment(item) && item.imageUrl ? estimateImageTokens(item.imageUrl) : 0), 0)
+  const fixed = systemTokens + toolTokens + summaryTokens + study + draft + newImages + live
   const replay = buildModelHistory(kept)
-  const slots = historyImageSlots(budget, vision && !session?.skipHistoryImages, fixed)
-  const projected = compactAgentRequestMessages(projectHistoryImages(replay, slots), new Set(), budget.target, true)
+  // 实时状态在历史图片投影之后加入，与发送顺序一致。
+  const imageBudget = historyImageBudget(budget, vision && !session?.skipHistoryImages, fixed - (sameBrowser ? sample.live : live))
+  const historyWithImages = projectHistoryImages(replay, imageBudget)
+  const projected = compactAgentRequestMessages(historyWithImages, new Set(), budget.target, true)
+  const background = model?.enableThinking || model?.apiProtocol === 'anthropic'
+    || platforms.find(item => item.id === model?.platformId)?.apiProtocol === 'anthropic'
+  const sent = background ? replayAsBackground(projected) : projected
   // 总量只计一次，按投影后的内容拆分。工具定义、调用参数和工具回执各归其类。
-  const historyTotal = estimateContextTokens(projected)
-  const historyImages = countHistoryImages(projected) * IMAGE_CONTEXT_TOKENS
-  const toolResults = estimateContextTokens(projected.filter(item => item.role === 'tool')) - estimateContextTokens([])
+  const historyTotal = sent.length ? estimateContextTokens(sent) : 0
+  let historyImages = 0
+  for (const message of projected) {
+    if (message.role !== 'user' || !Array.isArray(message.content)) continue
+    for (const part of message.content) if (part.type === 'image_url') historyImages += estimateImageTokens(part.image_url)
+  }
+  const toolResults = estimateContextTokens(sent.filter((_, i) => projected[i].role === 'tool')) - estimateContextTokens([])
   const history = historyTotal - historyImages - toolResults
-  const used = fixed + historyTotal
+  const total = fixed + historyTotal
+  const used = model ? calibratedTokens(total, model.id, sample) : total
   return {
+    compactAt: budget.compactAt,
+    adjustment: used - total,
+    lastInput: sample?.actual,
+    live,
     limit: budget.inputLimit,
     used,
     remain: Math.max(0, budget.inputLimit - used),

@@ -607,16 +607,27 @@ ${injectTemplateHelpers(modelId, thinking)}
   if (typeof config.temperature === 'number') payload.temperature = config.temperature;
   if (typeof config.topP === 'number') payload.top_p = config.topP;
   if (typeof config.maxTokens === 'number') payload.max_tokens = config.maxTokens;
+  if (payload.stream && config.includeUsage) payload.stream_options = { include_usage: true };
   applyOpenAIThinkingPayload(payload, 'chat');
 
-  const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
+  const send = () => fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
     method: 'POST',
     headers: buildHeaders(),
     body: JSON.stringify(payload),
     signal: abortSignal
   });
 
-  await ensureOk(response);
+  let response = await send();
+  try {
+    await ensureOk(response);
+  } catch (error) {
+    // Only retry an explicit rejection of this optional field, before streaming.
+    if (!payload.stream_options || ![400, 422].includes(response.status) ||
+        !/stream_options|include_usage/i.test(String(error)) || abortSignal?.aborted) throw error;
+    delete payload.stream_options;
+    response = await send();
+    await ensureOk(response);
+  }
 
   if (payload.stream && response.body) {
     return (async function* () {
@@ -645,6 +656,7 @@ ${injectTemplateHelpers(modelId, thinking)}
   if (input.tools && input.tools.length) {
     payload.tools = input.tools.map(mapResponseTool).filter(Boolean);
   }
+  if (typeof config.maxTokens === 'number') payload.max_output_tokens = config.maxTokens;
   applyOpenAIThinkingPayload(payload, 'responses');
 
   const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/responses', {
@@ -714,6 +726,7 @@ ${injectTemplateHelpers(modelId, thinking)}
           continue;
         }
 
+        if (eventType === 'response.completed' && event.response?.usage) yield { usage: event.response.usage };
         if (event.usage) {
           yield event;
         }
@@ -825,6 +838,7 @@ ${injectTemplateHelpers(modelId, thinking)}
           }
         }
 
+        if (event.type === 'message_start' && event.message?.usage) yield { usage: event.message.usage };
         if (event.usage) {
           yield event;
         }

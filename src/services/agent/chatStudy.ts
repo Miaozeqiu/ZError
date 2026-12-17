@@ -9,7 +9,8 @@ import {
 } from '../browser/appBrowser'
 import { siteGraphAgentSnap } from '../browser/siteGraph'
 import { hasUsableVisionModel, modelConfigManager, modelHasVision } from '../model/config'
-import { IMAGE_CONTEXT_TOKENS, resolveContextBudget } from '../model/contextBudget'
+import { estimateImageTokens } from '../model/imageBudget'
+import { agentOutputLimit, resolveContextBudget } from '../model/contextBudget'
 import { SUMMARY_SYSTEM, summarizeRecord } from '../model/contextSummary'
 import { redactObject } from '../security/secretRedaction'
 import { runTextModel } from '../model/runner'
@@ -204,7 +205,7 @@ const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP
   let start = kept.length
   for (let i = kept.length - 1; i >= 0; i -= 1) {
     const images = includeImages ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
-    const size = estimateTextTokens(messageHistoryText(kept[i])) + images.length * IMAGE_CONTEXT_TOKENS
+    const size = estimateTextTokens(messageHistoryText(kept[i])) + images.reduce((sum, item) => sum + estimateImageTokens(item.imageUrl), 0)
     const overMin = kept.length - i > CONTEXT_KEEP_MIN_MESSAGES
     if (overMin && tokens + size > keepTokens) break
     tokens += size
@@ -235,7 +236,7 @@ const runContextCompaction = async (sessionId: string) => {
   if (!session) return
   const { summary, kept } = splitCompactedHistory(session)
   const summaryModel = modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.()
-  const budget = resolveContextBudget(summaryModel)
+  const budget = resolveContextBudget(summaryModel, agentOutputLimit(''))
   const start = pickCompactBoundary(kept, Math.floor(budget.target * 0.5), !session.skipHistoryImages && modelHasVision(summaryModel))
   if (start < CONTEXT_COMPACT_MIN_MESSAGES) return
   const archived = kept.slice(0, start)
@@ -286,8 +287,8 @@ export const maybeCompactContext = (sessionId: string) => {
   const session = sessions.value.find((item) => item.id === sessionId)
   if (!session || compactInFlightIds.value.includes(sessionId)) return
   if (sessionIsStreaming(session)) return
-  const budget = resolveContextBudget(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
-  if (estimateAgentContext(session).used < budget.compactAt) return
+  const usage = estimateAgentContext(session)
+  if (usage.used < usage.compactAt) return
   compactInFlightIds.value = [...compactInFlightIds.value, sessionId]
   void runContextCompaction(sessionId)
     .catch((error) => {

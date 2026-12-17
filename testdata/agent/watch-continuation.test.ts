@@ -150,6 +150,22 @@ describe('same task completion through the real chat loop and model runner', () 
     const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
     expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
   })
+  it('按组发现新任务后只追加对应规则，首条系统消息与已加载工具保持稳定', async () => {
+    await init()
+    api.fetch.mockResolvedValueOnce(tool('load_agent_tools', 'group', { names: ['文件'] }))
+      .mockResolvedValueOnce({ content: '可查看材料。' })
+    const pending = send('看看这些内容')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const [first, second] = api.fetch.mock.calls.map(([, options]) => JSON.parse(options.body))
+    expect(first.messages[0]).toEqual(second.messages[0])
+    expect(first.tools.some((item: any) => item.function.name === 'get_file_info')).toBe(false)
+    expect(second.tools.some((item: any) => item.function.name === 'get_file_info')).toBe(true)
+    const system = second.messages.filter((item: any) => item.role === 'system').map((item: any) => item.content).join('\n')
+    expect(system.split('get_file_info')).toHaveLength(2)
+    expect(system).not.toContain('批阅页明确公布')
+    expect(api.execute.mock.calls.some(([call]) => call.name === 'get_file_info')).toBe(false)
+  })
+
   it('sends deferred schemas only after discovery and executes with the original handler', async () => {
     await init()
     const schemas: string[][] = []

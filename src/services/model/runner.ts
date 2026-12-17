@@ -12,8 +12,8 @@ import { logAgentDebug } from '../agent/debugLog'
 import { takeToolImages, visionAttachParts } from './toolImages'
 import { mergeToolCalls } from './toolCallMerge'
 import { changesQuestionBank, createToolStepIds, toolBatchLocks } from './toolScheduling'
-import { estimateRequestTextTokens, compactAgentRequestMessages, historyImageSlots, projectHistoryImages } from './agentRequestContext'
-import { resolveContextBudget, resolveModelOutputLimit, estimateContextTokens, ContextCapacityError } from './contextBudget'
+import { estimateRequestTextTokens, compactAgentRequestMessages, historyImageBudget, projectHistoryImages } from './agentRequestContext'
+import { resolveContextBudget, agentOutputLimit, calibratedTokens, reportedInputTokens, type ContextSample, estimateContextTokens, ContextCapacityError } from './contextBudget'
 import { compactExecutionContext, isContextOverflow, isPinnedContextMessage } from './contextCompaction'
 import { SUMMARY_SYSTEM, summarizeRecord } from './contextSummary'
 import { redactReplayMessages, replayAsBackground, thinkingBlocksOf, type ThinkingBlock } from './replayState'
@@ -59,6 +59,9 @@ export interface RunTextModelOptions {
   contextSummaryOnly?: boolean
   disableThinking?: boolean
   outputTokenLimit?: number
+  agentTask?: string
+  previousContext?: ContextSample
+  onContextSample?: (sample: ContextSample) => void
   /** A summary belongs to the same model as the ongoing run. */
   contextModel?: AIModel
   validateTools?: boolean
@@ -279,12 +282,14 @@ export async function runTextModel(
   }
   // Project old tool payloads while they still have tool roles. Background
   // replay must not turn them into unbounded, apparently user-authored text.
-  const replayBudget = resolveContextBudget(model)
+  const agentLimit = options?.agentTask == null ? Infinity : agentOutputLimit(options.agentTask, model.enableThinking)
+  const contextBudget = resolveContextBudget(model, Math.min(agentLimit, options?.outputTokenLimit ?? Infinity))
+  let sample = options?.previousContext
   const fixedTokens = estimateContextTokens({ messages: [...messages, { role: 'user', content: options?.userContent ?? prompt }], tools: options?.tools })
-  const imageSlots = historyImageSlots(replayBudget, modelHasVision(model), fixedTokens)
-  const history = projectHistoryImages(options?.history || [], imageSlots)
+  const imageBudget = historyImageBudget(contextBudget, modelHasVision(model), fixedTokens)
+  const history = projectHistoryImages(options?.history || [], imageBudget)
   const projectedHistory = options?.compactBrowserContext
-    ? compactAgentRequestMessages(history, new Set(), replayBudget.target, true)
+    ? compactAgentRequestMessages(history, new Set(), contextBudget.target, true)
     : history
   const priorHistory = model.enableThinking || model.apiProtocol === 'anthropic' || platform.apiProtocol === 'anthropic'
     ? replayAsBackground(projectedHistory) : projectedHistory
@@ -357,12 +362,9 @@ export async function runTextModel(
     baseUrl: platform.baseUrl,
     model: runtimeModelId,
     modelId: runtimeModelId,
-    maxTokens: resolveModelOutputLimit(model),
+    maxTokens: contextBudget.outputReserve,
+    includeUsage: !!options?.onContextSample,
   }
-  if (options?.outputTokenLimit) config.maxTokens = Math.min(Number(config.maxTokens) || options.outputTokenLimit, options.outputTokenLimit)
-  const contextBudget = resolveContextBudget(config)
-  config.maxTokens = contextBudget.outputReserve
-
   const configuredMs = Number(settingsManager.get('modelResponseTimeout') ?? 40) * 1000
   // 调用方显式给了超时就照用（视觉转写等短任务不能被 180s 下限拖死）
   const timeoutMs = options?.timeoutMs
@@ -513,15 +515,27 @@ export async function runTextModel(
           ? compactAgentRequestMessages(messages, toolImageMessages, contextBudget.target) : messages
         return { ...input, messages: projected.map(({ __agentToolImage, __agentHistory, ...message }: any) => toolStepIds.forProvider(message)) }
       }
-      let request = project()
-      const beforeTokens = estimateContextTokens(request)
+      const measure = (request: ReturnType<typeof project>) => {
+        const raw = estimateContextTokens(request)
+        return { request, raw, tokens: calibratedTokens(raw, model.id, sample) }
+      }
+      const original = measure(project())
+      const beforeTokens = original.tokens
       // Tools and pinned instructions cannot be summarised away. Leave useful
       // history headroom above that floor instead of repeatedly summarising a
       // few observations when the browser tool catalog itself is already large.
       const instructionTokens = estimateContextTokens({ ...input, messages: input.messages.filter(isPinnedContextMessage) })
       const compactAt = Math.min(contextBudget.inputLimit, Math.max(contextBudget.compactAt, instructionTokens + Math.floor(contextBudget.target / 2)))
-      if ((force || (!softCompactionUnavailable && beforeTokens > Math.max(compactAt, nextSoftCompactionAt))) && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext)) {
+      const required = force || beforeTokens > contextBudget.inputLimit
+      if ((required || (!softCompactionUnavailable && beforeTokens > Math.max(compactAt, nextSoftCompactionAt))) && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext)) {
+        if (!required && compactions >= 12) return original
         if (++compactions > 12) throw new Error('上下文反复压缩仍无法继续，已保留执行记录并停止。请缩小任务范围。')
+        const defer = () => {
+          softCompactionUnavailable = true
+          compactions--
+          logModelIo({ kind: 'context_compaction_deferred', beforeTokens })
+          return original
+        }
         emitTurnTranscript('')
         let compacted: any[]
         try {
@@ -539,38 +553,34 @@ export async function runTextModel(
           })
         } catch (error) {
           throwIfStopped()
-          // A token-saving summary must not terminate a task whose complete
-          // request still fits. Keep the original records and defer further
-          // soft attempts; hard overflow still requires successful compaction.
-          if (!force && beforeTokens <= contextBudget.inputLimit && error instanceof Error && error.name === 'ModelOutputLimitError') {
-            softCompactionUnavailable = true
-            compactions--
-            logModelIo({ kind: 'context_compaction_deferred', beforeTokens })
-            return request
-          }
-          throw error
+          // Optional summarisation may fail independently of the main task.
+          // Never bypass cancellation, refusal, execution limits or a real overflow.
+          if (required || abortController.signal.aborted || isModelStopped(error) || error instanceof RunBudgetError ||
+              (error instanceof Error && ['AbortError', 'ModelRefusalError', 'ModelContentFilterError'].includes(error.name))) throw error
+          return defer()
         }
         throwIfStopped()
         if (compacted === input.messages) {
           compactions--
-          if (force || beforeTokens > contextBudget.inputLimit) throw new ContextCapacityError()
-          return request
+          if (required) throw new ContextCapacityError()
+          return original
         }
         const clean = await redactMessages(compacted)
-        const next = project(clean)
-        const afterTokens = estimateContextTokens(next)
+        const next = measure(project(clean))
+        const afterTokens = next.tokens
+        if (!required && afterTokens >= beforeTokens) return defer()
         if (afterTokens >= beforeTokens || afterTokens > contextBudget.inputLimit) throw new ContextCapacityError()
         input.messages = clean
         transcriptFrom = input.messages.length
-        request = next
         // The retained latest batch may itself be large. Require meaningful
         // growth above the actual post-compaction size, not just above the
         // original soft threshold; the hard check below remains unconditional.
         nextSoftCompactionAt = Math.min(contextBudget.inputLimit, afterTokens + Math.max(512, Math.floor(contextBudget.target / 2)))
         options?.onEvent?.({ type: 'context_compacted', beforeTokens, afterTokens })
+        return next
       }
-      if (estimateContextTokens(request) > contextBudget.inputLimit) throw new ContextCapacityError()
-      return request
+      if (beforeTokens > contextBudget.inputLimit) throw new ContextCapacityError()
+      return original
     }
     for (let round = 0; round < maxRounds; round += 1) {
       throwIfStopped()
@@ -588,10 +598,10 @@ export async function runTextModel(
       }
       input.messages = await redactMessages(input.messages)
       options?.onEvent?.({ type: 'round_start' })
-      const requestInput = await maintainContext()
+      const { request: requestInput, raw: rawEstimate, tokens } = await maintainContext()
       const requestTools = options?.validateTools ? toolRegistry(requestInput.tools || []) : undefined
       logModelIo({ kind: 'model_request', round, messages: ioSafeMessages(requestInput.messages) })
-      requestTokens = estimateContextTokens(requestInput)
+      requestTokens = tokens
       reportRequest()
       let result: any
       retriesUsed = 0
@@ -714,6 +724,12 @@ export async function runTextModel(
         }
       }
       reportResponseEnd()
+      if (options?.onContextSample) {
+        const live = requestInput.messages.find((item: any) => item.role === 'system' && String(item.content).startsWith(LIVE_CONTEXT_MARK))
+        sample = { modelId: model.id, estimated: rawEstimate, actual: reportedInputTokens(roundUsage),
+          live: live ? estimateContextTokens(live) : 0 }
+        options.onContextSample(sample)
+      }
       reportRoundUsage()
       await reportReasoning(reasoning, reasoningDurationMs)
       const replayState = { ...(reasoning ? { reasoning_content: reasoning } : {}), ...(thinkingBlocks.length ? { thinking_blocks: thinkingBlocks } : {}) }

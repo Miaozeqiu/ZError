@@ -43,6 +43,7 @@
           :context-usage-percent="contextUsage.percent"
           :context-compacting="contextCompacting"
           :context-usage-label="contextUsageLabel"
+          :last-input-label="contextUsage.lastInput ? formatContextTokens(contextUsage.lastInput) : undefined"
           :context-ring-dash="contextRingDash"
           :context-usage-rows="contextUsageRows"
           :context-tip-note="contextTipNote"
@@ -398,10 +399,20 @@ const formatContextTokens = (value: number) => {
   return String(amount)
 }
 
+const composerTurn = computed(() => {
+  const text = draft.value.trim()
+  const files = composerFiles.value
+  const images = composerImages.value
+  const message = text || (files.length
+    ? `我附上了「${files.map(item => item.fileName).join('、')}」。`
+    : images.length ? '请看我附上的图片。' : '')
+  return { message, attachments: [...files, ...images, ...extractFolderAttachments(text)] }
+})
+
 const contextUsage = computed(() => estimateAgentContext(
   activeChat.value,
-  [draft.value, formatQuizOptionQuotes(quizOptionQuotes.value)].filter(Boolean).join('\n\n'),
-  composerImages.value.length,
+  [composerTurn.value.message, formatQuizOptionQuotes(quizOptionQuotes.value)].filter(Boolean).join('\n\n'),
+  composerTurn.value.attachments,
 ))
 
 const setSkipHistoryImages = (skip: boolean) => {
@@ -428,8 +439,10 @@ const contextUsageRows = computed(() => {
     { label: '工具结果', value: usage.toolResults },
     { label: '历史图片', value: usage.historyImages },
     { label: '学习状态', value: usage.study },
+    { label: '实时状态', value: usage.live },
     { label: '当前输入', value: usage.draft },
     { label: '本次图片', value: usage.pendingImages },
+    { label: '估算校准', value: usage.adjustment },
     { label: '剩余', value: usage.remain },
     { label: '输出预留', value: usage.outputReserve || 0 },
   ]
@@ -441,7 +454,7 @@ const contextUsageRows = computed(() => {
 const contextTipNote = computed(() => {
   if (contextCompacting.value) return '正在后台压缩前文…'
   const { compactedCount: count, historyImageCount, estimatedWindow } = contextUsage.value
-  return [estimatedWindow ? '下次发送按 64k 窗口估算' : '按下次发送估算',
+  return [estimatedWindow ? '按 64k 窗口估算' : '',
     '可用量已扣除输出预留与安全余量',
     historyImageCount && !agentHasVision.value ? '当前模型不支持看图，已跳过历史图片' : '',
     count ? `早期 ${count} 条已归档，原文仍可检索` : ''].filter(Boolean).join('；')
@@ -541,27 +554,19 @@ const onQuizExplain = async (messageId: string, attempt: AgentQuizAttempt) => {
 
 const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
   composerCompRef.value?.syncDraftFromComposer()
-  const text = draft.value.trim()
   const quotes = quizOptionQuotes.value
   if (!canSubmit.value) return
   if (composerImages.value.length && !agentHasVision.value) {
     openModelSelector(true)
     return
   }
-  const pending = consumeComposerAttachments()
-  const files = pending.filter(isFileAttachment)
-  const images = pending.filter(isImageAttachment)
-  const folders = extractFolderAttachments(text)
+  const { message, attachments } = composerTurn.value
+  consumeComposerAttachments()
   imageError.value = ''
   composerCompRef.value?.clearComposer()
   quizOptionQuotes.value = []
   threadPinned.value = true
-  const message = text || (
-    files.length
-      ? `我附上了「${files.map((item) => item.fileName).join('、')}」。`
-      : images.length ? '请看我附上的图片。' : ''
-  )
-  const turn = sendChatMessage(message, [...files, ...images, ...folders], { quizOptionQuotes: quotes, whileBusy })
+  const turn = sendChatMessage(message, attachments, { quizOptionQuotes: quotes, whileBusy })
   await nextTick()
   jumpThreadToBottom()
   await turn

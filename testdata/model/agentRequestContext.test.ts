@@ -5,6 +5,26 @@ import { estimateContextTokens } from '../../src/services/model/contextBudget'
 const page = (index: number) => ({ role: 'tool', name: 'browser_click', tool_call_id: `c${index}`, content: JSON.stringify({ ok: true, url: `https://example.test/${index}`, snapshot: `current ref=e${index}`, refs: [{ id: `e${index}`, locator: { secretInternal: true } }], frames: [{ id: 'frame1', url: 'https://example.test/child', snapshot: 'duplicate', refs: ['duplicate'] }], preferredFrame: { id: 'frame1', snapshot: 'duplicate' } }) })
 
 describe('browser request context', () => {
+  it('先消除重复快照，避免误截断仍能放下的早期工具结果', () => {
+    const detail = '关键数据'.repeat(300)
+    const snapshot = '页面内容'.repeat(2000)
+    const messages = [
+      { role: 'user', content: '请核对' },
+      { role: 'assistant', tool_calls: [{ id: 'read' }] },
+      { role: 'tool', name: 'read', tool_call_id: 'read', content: JSON.stringify({ detail }) },
+      ...[0, 1, 2].flatMap(i => [
+        { role: 'assistant', tool_calls: [{ id: 'c' + i }] },
+        { ...page(i), content: JSON.stringify({ url: 'https://example.test/', snapshot }) },
+      ]),
+    ]
+    expect(estimateContextTokens(messages)).toBeGreaterThan(24576)
+    const result = compactAgentRequestMessages(messages)
+    expect(estimateContextTokens(result)).toBeLessThan(10000)
+    expect(JSON.parse(result[2].content).detail).toBe(detail)
+    expect(JSON.parse(result[4].content).snapshot_same_as).toBe('c2')
+    expect(JSON.parse(result[8].content).snapshot).toBe(snapshot)
+  })
+
   it('相同网页快照只发最新正文，每次操作的证据和独立历史引用均保留', () => {
     const snapshot = '页面内容'.repeat(300)
     const messages = [0, 1, 2].map(i => ({ ...page(i), content: JSON.stringify({

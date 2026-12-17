@@ -1,4 +1,4 @@
-import type { AgentChatMessage, AgentChatSession } from './chatTypes'
+import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
 import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 
@@ -6,18 +6,47 @@ export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
 const core = ['protect_credentials', 'read_agent_skill', 'browser_navigate', 'browser_home_shortcuts', 'web_search']
 const browserCore = [
-  'browser_get_page', 'browser_find', 'browser_click', 'browser_hover', 'browser_type',
-  'browser_press', 'browser_wait', 'browser_scroll', 'browser_request_credentials',
+  'browser_get_page', 'browser_find', 'browser_click', 'browser_type',
+  'browser_scroll', 'browser_request_credentials',
   'install_website_repository', 'read_agent_skill_file',
 ]
 type NamedTool = { function: { name: string } }
 const templateTools = ['run_file_script', 'list_import_templates', 'read_import_template', 'save_import_template']
+// 组名与具体名称共用 names 参数。新工具未分组时仍按原名可发现。
+// 这里只描述用途，实际可用性始终以当前注册表为准。
+const groups: Record<string, string[]> = {
+  文件: ['get_file_info', 'read_range'],
+  导入模板: templateTools,
+  目录: ['list_folders', 'get_folder_info', 'create_folder', 'rename_folder', 'move_folder', 'delete_folder'],
+  本地查题: ['list_questions', 'search_questions'],
+  本地存题: ['move_questions', 'save_questions', 'update_question_metrics'],
+  练习错题: ['list_recent_wrong_questions', 'get_practice_history', 'add_practice_note', 'present_quiz'],
+  校园课程: ['get_campus_status', 'list_campus_courses', 'create_campus_course', 'rename_campus_course'],
+  校园试卷: ['list_campus_papers', 'create_campus_paper', 'update_campus_paper', 'set_campus_paper_archived', 'reorder_campus_paper_questions'],
+  校园题目: ['list_campus_uncategorized_questions', 'list_campus_questions', 'search_campus_questions', 'check_campus_question_duplicate', 'list_campus_tags', 'save_campus_questions', 'update_campus_question'],
+  科目: ['list_subjects', 'get_subject', 'create_subject', 'rename_subject', 'delete_subject', 'attach_study_subject', 'detach_study_subject', 'merge_subjects', 'split_subject'],
+  查看图谱: ['get_knowledge_graph', 'focus_knowledge_graph', 'open_knowledge_graph', 'list_knowledge_questions', 'evaluate_study_progress'],
+  编辑图谱: ['set_knowledge_graph', 'patch_knowledge_graph', 'link_questions_to_knowledge'],
+  对话历史: ['search_conversation_history', 'read_conversation_history'],
+  技能: ['list_agent_skills', 'read_agent_skill_file', 'write_agent_skill_file', 'reset_agent_skill_file'],
+  网站经验: ['set_website_icon', 'install_website_repository', 'browser_site_graph', 'browser_workflows'],
+  标签页: ['browser_select_tab', 'browser_open_tab', 'browser_close_tab', 'browser_reload', 'browser_go_back', 'browser_go_forward'],
+  上传下载: ['browser_upload', 'browser_downloads', 'browser_dialog'],
+  页面观察: ['browser_get_state', 'browser_get_page', 'browser_find', 'browser_screenshot', 'browser_eval', 'browser_wait'],
+  页面操作: ['browser_click', 'browser_click_text', 'browser_hover', 'browser_select_option', 'browser_drag', 'browser_type', 'browser_press', 'browser_scroll', 'browser_speech_input'],
+  登录核验: ['browser_request_credentials', 'browser_set_checked', 'browser_verify_operation'],
+  视频监控: ['browser_watch', 'browser_course_plan'],
+  任务进度: ['browser_run_status', 'browser_todo', 'browser_finish'],
+}
+const groupByName = new Map(Object.entries(groups).flatMap(([group, names]) => names.map(name => [name, group] as const)))
+
 function includeTemplateTools(selected: Set<string>) {
   if (templateTools.some(name => selected.has(name))) for (const name of templateTools) selected.add(name)
 }
 
 // 宿主注册表决定工具能否执行；此处只筛选本次提供给模型的参数定义。
-export function modelAgentTools<T extends NamedTool>(available: T[], session?: AgentChatSession | null) {
+export function modelAgentTools<T extends NamedTool>(available: T[], session?: AgentChatSession | null,
+  draft?: { content: string; attachments?: AgentChatAttachment[] }) {
   const selected = new Set(core)
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
@@ -73,20 +102,34 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       selected.add('browser_finish')
     }
   }
-  const user = active ? messages.at(-2) : latest
-  if (user?.role === 'user' && user.attachments?.some(item => item.kind === 'file')) {
+  const last = active ? messages.at(-2) : latest
+  const user = draft || (last?.role === 'user' ? last : undefined)
+  if (session?.browserId) {
+    const text = user?.content || ''
+    if (/悬停|鼠标移|hover/i.test(text)) selected.add('browser_hover')
+    if (/按键|按下|回车|快捷键|press|enter/i.test(text)) selected.add('browser_press')
+    if (/等待|等一|wait/i.test(text)) selected.add('browser_wait')
+  }
+  if (user?.attachments?.some(item => item.kind === 'file')) {
     selected.add('get_file_info')
     selected.add('read_range')
   }
   includeTemplateTools(selected)
-  const deferred = available.map(tool => tool.function.name).filter(name => !selected.has(name))
-  const visible = available.filter(tool => selected.has(tool.function.name))
-  if (!deferred.length) return visible
+  const directory = new Set<string>()
+  const registry = new Map(available.map(tool => [tool.function.name, tool]))
+  for (const name of registry.keys()) if (!selected.has(name)) directory.add(groupByName.get(name) || name)
+  // 常用定义在前，本轮新加载的参数追加在后。
+  const visible: T[] = []
+  for (const name of selected) {
+    const tool = registry.get(name)
+    if (tool) visible.push(tool)
+  }
+  if (!directory.size) return visible
   return [...visible, {
     type: 'function' as const,
     function: {
       name: LOAD_AGENT_TOOLS,
-      description: `按需查参数，已知可直接调用：${deferred.join(',')}。`,
+      description: `names 填工具名或组名，已知参数可直接调用。可选 ${[...directory].join('、')}`,
       parameters: { type: 'object', required: ['names'], additionalProperties: false, properties: {
         names: { type: 'array', minItems: 1, items: { type: 'string' } },
       } },
@@ -97,8 +140,15 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
 export function loadAgentTools(available: NamedTool[], names: unknown) {
   const requested = new Set(Array.isArray(names) ? names : [])
   const current = available.map(tool => tool.function.name)
-  const selected = new Set(current.filter(name => requested.has(name)))
-  const unavailable = [...requested].filter(name => !selected.has(name))
+  const selected = new Set<string>()
+  const matched = new Set<string>()
+  for (const name of current) {
+    const group = groupByName.get(name)
+    if (requested.has(name)) matched.add(name)
+    if (group && requested.has(group)) matched.add(group)
+    if (requested.has(name) || (group && requested.has(group))) selected.add(name)
+  }
+  const unavailable = [...requested].filter(name => !matched.has(name))
   includeTemplateTools(selected)
   return JSON.stringify({
     loaded: current.filter(name => selected.has(name)),

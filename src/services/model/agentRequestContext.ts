@@ -1,4 +1,5 @@
 import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
+import { estimateImageTokens } from './imageBudget'
 import { projectToolResult } from './toolResultProjection'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
@@ -10,14 +11,14 @@ export const estimateRequestTextTokens = estimateTextTokens
 export const isToolImageMessage = (message: any) => message?.__agentToolImage === true
 
 // 历史图可降级为原消息引用。本轮用户附件、工具截图和后续操作仍有独立空间。
-export function historyImageSlots(budget: ReturnType<typeof resolveContextBudget>, hasVision: boolean, reserved: number) {
+export function historyImageBudget(budget: ReturnType<typeof resolveContextBudget>, hasVision: boolean, reserved: number) {
   if (!hasVision) return 0
-  const spare = Math.min(budget.target * 0.5, budget.inputLimit - reserved)
-  return Math.max(0, Math.floor(spare / IMAGE_CONTEXT_TOKENS))
+  const spare = Math.min(budget.target * 0.5, budget.inputLimit - reserved, 3 * IMAGE_CONTEXT_TOKENS)
+  return Math.max(0, Math.floor(spare))
 }
 
 /** 按消息整组保留最近图片，不让模型误以为一组多图里的某张就是全部。保留原文和消息 ID。 */
-export function projectHistoryImages<T extends { role: string; content?: unknown }>(history: T[], slots: number): T[] {
+export function projectHistoryImages<T extends { role: string; content?: unknown }>(history: T[], tokens: number): T[] {
   const result = history.slice()
   for (let i = result.length - 1; i >= 0; i--) {
     const item = result[i]
@@ -25,8 +26,9 @@ export function projectHistoryImages<T extends { role: string; content?: unknown
     const text = item.content.filter(part => part?.type !== 'image_url')
     const count = item.content.length - text.length
     if (!count) continue
-    if (count <= slots) { slots -= count; continue }
-    slots = 0
+    const cost = item.content.reduce((sum, part) => sum + (part?.type === 'image_url' ? estimateImageTokens(part.image_url) : 0), 0)
+    if (cost <= tokens) { tokens -= cost; continue }
+    tokens = 0
     const note = `【历史图片 × ${count}】仅参考已有识别结果，不猜测图片内容。`
     const content = text.every(part => part?.type === 'text')
       ? [...text.map(part => part.text), note].join('\n')
@@ -167,11 +169,12 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     if (message.role === 'tool') return { ...message, content: historicalContent(String(message.content || ''), 16000, message.tool_call_id) }
     return message
   })
-  if (estimateContextTokens(next) > budget) {
-    // 保持 assistant/tool 成对及 tool_call_id，进一步精简旧结果，不删除用户目标。
-    next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
-      ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
-      : message)
-  }
+  // Remove duplicate snapshots before deciding whether older receipts need trimming.
+  const unique = deduplicatePageSnapshots(next.slice())
+  if (estimateContextTokens(unique) <= budget) return unique
+  // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
+  next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
+    ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
+    : message)
   return deduplicatePageSnapshots(priorTurn ? archiveOlderToolBatches(next, budget) : next)
 }

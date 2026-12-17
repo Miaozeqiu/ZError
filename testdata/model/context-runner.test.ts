@@ -8,14 +8,14 @@ vi.mock('../../src/services/model/config', () => ({ modelHasVision: () => true, 
   getSettings: () => ({ platforms: [{ apiKey: 'test-key', baseUrl: 'https://model.test', models: [api.model] }] }),
 } }))
 vi.mock('../../src/services/model/protocol', () => ({ resolveRuntimeModelId: () => 'test-model',
-  resolveExecutableModelJsCode: model => { api.resolvedModels.push(model); return "async function processModel(input,config,fetch,signal){return fetch('https://model.test',{method:'POST',signal,body:JSON.stringify(input)})}" } }))
+  resolveExecutableModelJsCode: model => { api.resolvedModels.push(model); return "async function processModel(input,config,fetch,signal){return fetch('https://model.test',{method:'POST',signal,headers:{limit:String(config.maxTokens)},body:JSON.stringify(input)})}" } }))
 vi.mock('../../src/services/security/secureFetch', () => ({ secureFetch: api.fetch }))
 vi.mock('../../src/services/agent/debugLog', () => ({ logAgentDebug: vi.fn() }))
 vi.mock('../../src/services/app/settings', () => ({ settingsManager: { get: () => 0 } }))
 import { runTextModel } from '../../src/services/model/runner'
 import { SUMMARY_SYSTEM } from '../../src/services/model/contextSummary'
 import { estimateContextTokens, resolveContextBudget } from '../../src/services/model/contextBudget'
-beforeEach(() => { api.fetch.mockReset(); api.resolvedModels.length = 0; api.model.contextWindow = 8192; api.model.enableThinking = false })
+beforeEach(() => { api.fetch.mockReset(); api.resolvedModels.length = 0; api.model.contextWindow = 8192; api.model.maxTokens = 1024; api.model.enableThinking = false })
 const tool = (id: string) => ({ status: 200, tool_calls: [{ id, function: { name: 'chapter_step', arguments: JSON.stringify({ id }) } }] })
 const assertPairs = (messages: any[]) => {
   const pending = new Set<string>()
@@ -26,6 +26,51 @@ const assertPairs = (messages: any[]) => {
   expect(pending.size).toBe(0)
 }
 describe('context maintenance in the actual model loop', () => {
+  it('applies the task cap to actual requests and records the provider input separately from estimates', async () => {
+    api.model.contextWindow = 65536
+    api.model.maxTokens = 32768
+    const onContextSample = vi.fn()
+    api.fetch.mockImplementation(async () => ({ status: 200, content: '完成', usage: { prompt_tokens: 3100 } }))
+    await runTextModel('系统附加内容：万字', undefined, { agentTask: '打开题库', liveContext: () => '页面状态', onContextSample })
+    const init = api.fetch.mock.calls[0][1]
+    expect(init.headers.limit).toBe('4096')
+    expect(onContextSample).toHaveBeenCalledWith({ actual: 3100, modelId: 'test-model', estimated: estimateContextTokens(JSON.parse(init.body)), live: expect.any(Number) })
+    expect(onContextSample.mock.calls[0][0].live).toBeGreaterThan(0)
+    await runTextModel('打开题库', undefined, {})
+    expect(api.fetch.mock.calls[1][1].headers.limit).toBe('32768')
+  })
+  it('keeps the original after an empty soft summary, then requires compression after a tool pushes it over the limit', async () => {
+    let summaries = 0, main = 0
+    const execute = vi.fn(async () => '结果'.repeat(700))
+    const onContextSample = vi.fn()
+    api.fetch.mockImplementation(async (_url, init) => {
+      const request = JSON.parse(init.body)
+      if (request.messages[0]?.content === SUMMARY_SYSTEM) {
+        summaries++
+        return { status: 200, content: summaries === 1 ? '   ' : '已归档', usage: { prompt_tokens: 10 } }
+      }
+      expect(estimateContextTokens(request)).toBeLessThanOrEqual(resolveContextBudget(api.model).inputLimit)
+      if (++main === 1) {
+        expect(request.messages[0].content).toHaveLength(6200)
+        return tool('once')
+      }
+      expect(JSON.stringify(request)).toContain('已归档')
+      assertPairs(request.messages)
+      return { status: 200, content: '完成' }
+    })
+    const history = [{ role: 'assistant', content: '旧'.repeat(6200) }, { role: 'user', content: '核对' }, { role: 'assistant', content: '当前' }]
+    expect(await runTextModel('继续', undefined, { history, maxRounds: 3, executeTool: execute, onContextSample })).toBe('完成')
+    expect(summaries).toBeGreaterThan(1)
+    expect(execute).toHaveBeenCalledOnce()
+    expect(onContextSample).toHaveBeenCalledTimes(2)
+    expect(onContextSample.mock.calls[1][0].actual).toBeUndefined()
+  })
+  it('does not ignore a refusal during optional compression', async () => {
+    api.fetch.mockRejectedValue(Object.assign(new Error('拒绝'), { name: 'ModelRefusalError' }))
+    const history = [{ role: 'assistant', content: '旧'.repeat(6200) }, { role: 'user', content: '核对' }, { role: 'assistant', content: '当前' }]
+    await expect(runTextModel('继续', undefined, { history, executeTool: vi.fn() })).rejects.toMatchObject({ name: 'ModelRefusalError' })
+    expect(api.fetch).toHaveBeenCalledOnce()
+  })
   it('compacts background replay for thinking models while preserving actual user instructions', async () => {
     api.model.enableThinking = true
     let summaries = 0

@@ -1,8 +1,9 @@
 import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
 import { grantAttachments } from './attachmentGrants'
-import { composePrompt } from './core/prompt'
+import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
+import { estimateTextTokens } from '../model/contextBudget'
 import { recoveryMode } from './taskGoals'
-import { newRun, runRecoveryContext, classifyFailure, transitionRun, unverifiedOperations } from './core/run'
+import { newRun, classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
@@ -25,8 +26,6 @@ import {
   newChatSelected,
   persistSoon,
   patchMessage,
-  sessionFolders,
-  sessionAttachment,
   sessionIsStreaming,
   stopChat,
   sessions,
@@ -48,9 +47,10 @@ import type { AgentChatAttachment, AgentChatMessage, AgentQuizAttemptRef, AgentQ
 import { formatQuizOptionQuotes } from './quizAttemptText'
 import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
-import { isFileAttachment, isFolderAttachment, isImageAttachment } from './folderTokens'
+import { isFileAttachment, isImageAttachment } from './folderTokens'
 import { buildModelHistory } from './modelHistory'
-import { browserWorkflowForTurn, buildAgentSystemPrompt, siteToolWorkflowInstructions } from './prompts'
+import { additionalTopics, promptTopics } from './promptScope'
+import { browserWorkflowForTurn, topicInstructions, siteToolWorkflowInstructions } from './prompts'
 import { redactObject, redactText } from '../security/secretRedaction'
 import { redactNative } from '../security/secureStore'
 import { runAgentTurnLoop } from './subagent/runtime'
@@ -137,14 +137,9 @@ export const sendChatMessage = async (
     steps: [],
     status: 'done',
   }
-  const latestRunMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && message.run)
   const mode = options?.kind === 'watch' ? 'new' : recoveryMode(content, options?.steer)
-  const unfinished = latestRunMessage?.run?.status !== 'completed' ? latestRunMessage : undefined
-  const recoveryMessage = mode === 'resume' ? unfinished : undefined
-  const recovery = recoveryMessage?.run
-  // 换目标只解除原任务的业务要求。已经派发且结果未知的网页操作仍必须核对。
-  const changedGoal = mode === 'replace' && !!unfinished
-  const checkpoint = changedGoal && unverifiedOperations(unfinished.run).length ? unfinished.run : recovery
+  const priorTask = turnRecovery(session.messages, mode)
+  const { recoveryMessage, recovery, changedGoal, checkpoint } = priorTask
   const assistantId = options?.assistantId || `assistant-${crypto.randomUUID()}`
   const assistantMessage: AgentChatMessage = {
     id: assistantId,
@@ -228,45 +223,22 @@ export const sendChatMessage = async (
     const isBrowserChat = Boolean(browserId)
     const profile = getActiveAgentProfile()
     const skillCatalog = getEnabledSkillCatalog()
-    const baseSystemPrompt = buildAgentSystemPrompt({ catalog: skillCatalog })
+    const promptBody = modelText()
+    const topics = promptTopics(promptBody, current, attachments, recovery?.goalMessageId)
     const overlay = String(profile.systemOverlay || '').trim()
     const [studyPrefix, browserPrefix] = await prepareTurn(abort.signal, () => Promise.all([
       studyStatePrefix(sessionId), isBrowserChat ? browserStatePrefix(sessionId) : Promise.resolve(''),
       websiteRepositoryHosts().catch(() => undefined),
     ]))
     const envBlock = [studyPrefix, browserPrefix].filter(Boolean).join('\n').trim()
-    const promptFolders = (() => {
-      const seen = new Set<number>()
-      const folders: AgentChatAttachment[] = []
-      for (const item of [...(attachments || []), ...sessionFolders(sessionId)]) {
-        if (!isFolderAttachment(item) || item.folderId == null || seen.has(item.folderId)) continue
-        seen.add(item.folderId)
-        folders.push(item)
-      }
-      return folders
-    })()
     const { modelConfigManager } = await import('../model/config')
     await prepareTurn(abort.signal, () => modelConfigManager.ready)
-    const providerIndex = modelConfigManager.getSettings().platforms.map(platform => ({ id: platform.id, name: platform.name }))
-    // 恢复时只补回没有随历史回放的目标，防止摘要丢失原始限制。
-    const missingGoal = recovery?.goalMessageId && !compacted.kept.some(item => item.id === recovery.goalMessageId)
-      ? current.messages.find(item => item.role === 'user' && item.id === recovery.goalMessageId) : undefined
-    const turnSystemPrompt = composePrompt([
-      { id: 'core', priority: 0, trust: 'system', text: baseSystemPrompt },
-      { id: 'profile', priority: 10, trust: 'system', text: overlay ? `【附加规则】\n${overlay}` : '' },
-      { id: 'providers', priority: 20, trust: 'context', text: `【API Key 服务索引】provider_id：search/exa=Exa 搜索，search/deepseek=DeepSeek 搜索；模型平台 ${JSON.stringify(providerIndex)}。` },
-      { id: 'summary', priority: 30, trust: 'context', text: contextSummaryPrompt(compacted.summary) },
-      { id: 'recovery', priority: 40, trust: 'context', text: [runRecoveryContext(checkpoint),
-        missingGoal ? `原任务目标（以本轮要求为准）：${missingGoal.modelContent || missingGoal.content}` : '',
-        changedGoal ? '用户已更换目标。旧任务仅供核对，不要继续执行已放弃的操作。' : ''].filter(Boolean).join('\n') },
-      { id: 'environment', priority: 50, trust: 'context', text: envBlock },
-    ])
-    const currentFiles = attachments?.length ? attachments.filter(isFileAttachment)
-      : (liveSession(sessionId)?.attachments || []).filter(isFileAttachment)
-    const rememberedFile = !attachments?.length ? sessionAttachment(sessionId) : null
-    const fileContext = currentFiles.length ? currentFiles : rememberedFile ? [rememberedFile] : []
-    const promptBody = modelText()
-    const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, [...promptFolders, ...fileContext])}`
+    const turnSystemPrompt = turnSystemContext({
+      topics, catalog: skillCatalog, overlay, platforms: modelConfigManager.getSettings().platforms,
+      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, current.messages, compacted.kept),
+      environment: envBlock,
+    })
+    const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, turnAttachments(current, attachments))}`
     const images = (attachments || []).filter((item) => isImageAttachment(item) && item.imageUrl)
     const userContent = images.length
       ? [
@@ -289,6 +261,8 @@ export const sendChatMessage = async (
       assistantId,
       abort,
       modelPrompt,
+      taskText: promptBody,
+      browserPrefixTokens: estimateTextTokens(browserPrefix),
       userContent,
       history,
       systemPrompt: turnSystemPrompt,
@@ -298,14 +272,15 @@ export const sendChatMessage = async (
       liveContext: async () => {
         const current = sessions.value.find(item => item.id === sessionId)
         const id = liveBrowserId()
-        if (!id) return ''
-        const url = peekAppBrowserUrl(id) || ''
         const assistant = current?.messages.find(message => message.id === assistantId)
         const steps = assistant?.steps || []
+        const extra = topicInstructions(additionalTopics(topics, steps, !!id))
+        if (!id) return extra
+        const url = peekAppBrowserUrl(id) || ''
         const workflow = browserWorkflowForTurn(currentTools(), steps)
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
-        return workflow + '\n' + formatBrowserLiveContext({
+        return [extra, workflow, formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],
@@ -316,7 +291,7 @@ export const sendChatMessage = async (
           refs,
           preferSiteTools,
           liveChapter: browserChapterContext(sessionId, id, url),
-        })
+        })].filter(Boolean).join('\n')
       },
       maxRounds: 80,
       timeoutMs: 15 * 60 * 1000,

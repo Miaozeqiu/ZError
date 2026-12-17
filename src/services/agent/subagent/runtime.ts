@@ -1,3 +1,4 @@
+import { latestContextSample } from '../../model/contextBudget'
 import { createChatToolContext } from '../chatToolContextFactory'
 import { createHostToolRunner } from '../hostToolRunner'
 import { isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
@@ -52,6 +53,8 @@ export type RunAgentTurnLoopInput = {
   assistantId: string
   abort: AbortController
   modelPrompt: string
+  taskText?: string
+  browserPrefixTokens?: number
   userContent?: unknown
   history?: RunTextModelOptions['history']
   systemPrompt: string
@@ -303,6 +306,14 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       liveTools: currentModelTools,
       systemPrompt,
       useAgentModel: true,
+      agentTask: input.taskText ?? modelPrompt,
+      previousContext: latestContextSample(liveSession(sessionId)?.messages),
+      onContextSample: sample => {
+        if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
+        patchMessage(sessionId, assistantId, { contextSample: {
+          ...sample, browserId: liveSession(sessionId)?.browserId, browserPrefix: input.browserPrefixTokens,
+        } })
+      },
       history,
       maxRounds,
       liveContext: () => controlGate.liveContext(async () => [startupContext, await liveContext?.() || '', run.context(), taskStateContext(liveSession(sessionId), assistantId, prior)].join('\n')),

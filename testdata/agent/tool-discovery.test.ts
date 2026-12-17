@@ -20,15 +20,18 @@ it('keeps new chats small while making every available tool discoverable', () =>
   const tools = modelAgentTools(catalog)
   const names = tools.map(tool => tool.function.name)
   const directory = tools.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description
-  for (const tool of catalog) {
-    if (!names.includes(tool.function.name)) expect(directory).toContain(tool.function.name)
-  }
+  const groups = directory.split('可选 ')[1].split('、')
+  const loaded = groups.flatMap(group => JSON.parse(loadAgentTools(catalog, [group])).loaded)
+  expect(new Set([...names.filter(name => name !== LOAD_AGENT_TOOLS), ...loaded]))
+    .toEqual(new Set(catalog.map(tool => tool.function.name)))
+  expect(estimateContextTokens(tools.at(-1))).toBeLessThan(210)
+  expect(directory).not.toContain('list_campus_uncategorized_questions')
   const messages = [{ role: 'system', content: buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) }, { role: 'user', content: '你好' }]
   expect(estimateContextTokens({ messages, tools })).toBeLessThan(3000)
   expect(estimateContextTokens(tools)).toBeLessThan(estimateContextTokens(catalog) / 6)
 })
 
-it('普通网页首轮只发常用参数定义，低频工具仍可按名发现', () => {
+it('普通网页首轮只发常用参数定义，低频工具按组发现也可按名加载', () => {
   const catalog = availableAgentTools(assembleAgentTools(''), { enabled: true })
   const tools = modelAgentTools(catalog, { browserId: 'tab', messages: [] } as any)
   const names = tools.map(tool => tool.function.name)
@@ -38,7 +41,9 @@ it('普通网页首轮只发常用参数定义，低频工具仍可按名发现'
   for (const name of ['browser_drag', 'browser_upload', 'browser_open_tab', 'browser_dialog', 'browser_downloads',
     'browser_screenshot', 'browser_todo', 'browser_watch', 'browser_course_plan', 'browser_finish']) {
     expect(names).not.toContain(name)
-    expect(directory).toContain(name)
+    const groups = directory.split('可选 ')[1].split('、')
+    expect(JSON.parse(loadAgentTools(catalog, groups)).loaded).toContain(name)
+    expect(JSON.parse(loadAgentTools(catalog, [name])).loaded).toEqual([name])
   }
 })
 
@@ -93,13 +98,14 @@ it('已在网页中的登录任务首轮即可请求安装经验，而非等待�
   const tools = modelAgentTools(assembleAgentTools(''), { browserId: 'owned-tab', messages: [] } as any)
   expect(validateToolCall(tools, { name: 'install_website_repository', arguments: '{}' })).toBeUndefined()
   expect(tools.some(tool => tool.function.name === 'read_agent_skill_file')).toBe(true)
-  expect(buildAgentSystemPrompt()).toContain('未安装时主动 install_website_repository')
+  expect(buildAgentSystemPrompt({ topics: new Set(['navigation']) })).toContain('未安装时主动 install_website_repository')
 })
 
 it('本轮新建浏览器后立即提供普通输入、悬停、按键和等待，仍拒绝不存在或被移除的工具', () => {
   const available = assembleAgentTools('')
   const session = { messages: [] as any[], browserId: undefined as string | undefined }
   expect(modelAgentTools(available, session as any).some(tool => tool.function.name === 'browser_type')).toBe(false)
+  session.messages.push({ role: 'user', content: '悬停后输入，按下回车再等待' })
   session.browserId = 'new-browser-in-this-turn'
   const tools = modelAgentTools(available, session as any)
   for (const [name, args] of [
@@ -149,13 +155,14 @@ it('有站点工具时按需提供高级浏览器操作，网页观察与安全�
   expect(nextNames).toContain('browser_upload')
   expect(nextNames).not.toContain('browser_site_zjooc__login')
   expect(nextNames).not.toContain('browser_drag')
-  expect(afterSwitch.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description).toContain('browser_drag')
+  expect(afterSwitch.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description).toContain('页面操作')
 })
 
 it('站点工具使用简短流程，回退普通浏览器操作时恢复完整流程', () => {
   const tools = assembleAgentTools('', 'zjooc.cn')
   const packageCall = { name: 'browser_site_zjooc__login' }
   expect(browserWorkflowForTurn(tools, [packageCall])).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_todo' }])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }])).toBe(browserWorkflowInstructions)
   expect(browserWorkflowForTurn(assembleAgentTools(''))).toBe(browserWorkflowInstructions)
 })

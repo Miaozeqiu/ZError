@@ -72,6 +72,7 @@ export type AgentTranscriptItem = {
 export interface AgentChatMessage {
   importTemplateOffers?: import('./importTemplateTypes').ImportTemplateOffer[]
   run?: import('./core/run').RunCheckpoint
+  contextSample?: import('../model/contextBudget').ContextSample
   skillEvidence?: import('./core/experience').ExperienceEvidence[]
 
   id: string
@@ -152,6 +153,10 @@ export interface AgentChatSession {
 }
 
 export type AgentContextUsage = {
+  compactAt: number
+  adjustment: number
+  lastInput?: number
+  live: number
   contextWindow?: number
   outputReserve?: number
   estimatedWindow?: boolean
