@@ -10,7 +10,27 @@ using System.Runtime.InteropServices;
 public static class UpgradeWizardNative {
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr parent, int id);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+  public static void Uncheck(IntPtr checkbox) {
+    const uint BM_SETCHECK = 0x00F1, BM_GETCHECK = 0x00F0, SMTO_ABORTIFHUNG = 2;
+    IntPtr state;
+    if (checkbox == IntPtr.Zero ||
+        SendMessageTimeout(checkbox, BM_SETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 3000, out state) == IntPtr.Zero ||
+        SendMessageTimeout(checkbox, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 3000, out state) == IntPtr.Zero ||
+        state != IntPtr.Zero)
+      throw new InvalidOperationException("Could not clear the installer checkbox");
+  }
+
+  public static void Advance(IntPtr dialog, IntPtr button, bool finish) {
+    const uint WM_COMMAND = 0x0111, BM_CLICK = 0x00F5;
+    // The finish button can ignore BM_CLICK when the runner has no active desktop.
+    // Deliver its IDOK / BN_CLICKED notification to the visible wizard instead.
+    bool posted = finish ? PostMessage(dialog, WM_COMMAND, new IntPtr(1), button)
+                         : PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+    if (!posted) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+  }
 }
 '@
 
@@ -33,7 +53,7 @@ function Invoke-UpgradeWizard {
         [System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.PropertyCondition]::new(
           [System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770'))
-      $window = $windows | Where-Object { $_.Current.Name -match 'ZError' } | Select-Object -First 1
+      $window = $windows | Where-Object { $_.Current.ProcessId -eq $process.Id -and $_.Current.Name -match 'ZError' } | Select-Object -First 1
       if (!$window) {
         $process.Refresh()
         if ($sawWindow -and $process.HasExited) {
@@ -51,20 +71,26 @@ function Invoke-UpgradeWizard {
         throw 'Upgrade unexpectedly displayed an uninstall/maintenance choice'
       }
       # 完成页不启动桌面软件，后续由独立的安装后测试负责启动。
+      $finish = $false
       foreach ($control in $controls) {
         if ($control.Current.ControlType -eq [System.Windows.Automation.ControlType]::CheckBox -and $control.Current.IsEnabled) {
-          $toggle = $control.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-          if ($toggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
+          [UpgradeWizardNative]::Uncheck([IntPtr]$control.Current.NativeWindowHandle)
+          if ($control.Current.AutomationId -in '1203', '1204') { $finish = $true }
         }
       }
       $next = $controls | Where-Object {
         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
         $_.Current.AutomationId -eq '1' -and $_.Current.IsEnabled
       } | Select-Object -First 1
-      $nextHandle = [UpgradeWizardNative]::GetDlgItem([IntPtr]$window.Current.NativeWindowHandle, 1)
+      $dialog = [IntPtr]$window.Current.NativeWindowHandle
+      $nextHandle = [UpgradeWizardNative]::GetDlgItem($dialog, 1)
       if ($nextHandle -ne [IntPtr]::Zero -and [UpgradeWizardNative]::IsWindowEnabled($nextHandle)) {
-        # 异步发送点击，避免 UI Automation 在向导切页时阻塞测试进程。
-        [void][UpgradeWizardNative]::PostMessage($nextHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+        Write-Output "Wizard pid=$($process.Id) button=$($next.Current.Name) finish=$finish"
+        [UpgradeWizardNative]::Advance($dialog, $nextHandle, $finish)
+        if ($finish -and $process.WaitForExit(5000)) {
+          if ($process.ExitCode -ne 0) { throw "Upgrade failed: $($process.ExitCode)" }
+          return
+        }
       } elseif ($next) {
         $next.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
       }
