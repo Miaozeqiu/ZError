@@ -154,7 +154,6 @@ export const runBrowserTask = async (input: {
     buildBrowserSystemPrompt({ catalog }),
     profile.systemOverlay.trim() ? `【附加规则】\n${profile.systemOverlay.trim()}` : '',
     promptOf(kind),
-    `【子任务】${kind}：${goal}`,
   ].filter(Boolean).join('\n\n')
 
   const releaseIfHeld = () => {

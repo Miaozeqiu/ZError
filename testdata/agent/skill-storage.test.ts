@@ -30,6 +30,19 @@ beforeEach(() => {
 })
 
 describe('Skill storage and installation', () => {
+  it('reads a bundled browser reference directly and respects a local override', async () => {
+    const mod = await load()
+    const { readDir } = await import('@tauri-apps/plugin-fs')
+    const path = 'references/video.md'
+    vi.mocked(readDir).mockClear()
+    await expect(mod.readAgentSkillFileContent('site-learn', path)).resolves.toMatchObject({
+      path, content: expect.stringContaining('browser_reload'),
+    })
+    io.files.set(base + 'site-learn/' + path, '自定义视频排障')
+    await expect(mod.readAgentSkillFileContent('site-learn', path)).resolves.toMatchObject({ content: '自定义视频排障' })
+    expect(readDir).not.toHaveBeenCalled()
+  })
+
   it('lists websites when Windows reports that the legacy parent directory is missing', async () => {
     io.native = true
     const { readTextFile, readDir } = await import('@tauri-apps/plugin-fs')

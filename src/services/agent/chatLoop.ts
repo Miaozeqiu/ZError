@@ -248,15 +248,17 @@ export const sendChatMessage = async (
     const { modelConfigManager } = await import('../model/config')
     await prepareTurn(abort.signal, () => modelConfigManager.ready)
     const providerIndex = modelConfigManager.getSettings().platforms.map(platform => ({ id: platform.id, name: platform.name }))
-    const originalGoal = recovery?.goalMessageId ? liveSession(sessionId)?.messages.find(message => message.id === recovery.goalMessageId)?.content || '' : ''
+    // 恢复时只补回没有随历史回放的目标，防止摘要丢失原始限制。
+    const missingGoal = recovery?.goalMessageId && !compacted.kept.some(item => item.id === recovery.goalMessageId)
+      ? current.messages.find(item => item.role === 'user' && item.id === recovery.goalMessageId) : undefined
     const turnSystemPrompt = composePrompt([
       { id: 'core', priority: 0, trust: 'system', text: baseSystemPrompt },
       { id: 'profile', priority: 10, trust: 'system', text: overlay ? `【附加规则】\n${overlay}` : '' },
-      { id: 'providers', priority: 20, trust: 'context', text: `【API Key 服务索引】provider_id：search/exa=Exa 搜索，search/deepseek=DeepSeek 搜索；模型平台 ${JSON.stringify(providerIndex)}。这里只包含配置标识，不含密钥。` },
+      { id: 'providers', priority: 20, trust: 'context', text: `【API Key 服务索引】provider_id：search/exa=Exa 搜索，search/deepseek=DeepSeek 搜索；模型平台 ${JSON.stringify(providerIndex)}。` },
       { id: 'summary', priority: 30, trust: 'context', text: contextSummaryPrompt(compacted.summary) },
       { id: 'recovery', priority: 40, trust: 'context', text: [runRecoveryContext(checkpoint),
-        changedGoal ? '用户已更换目标。旧任务仅供核对，不要继续执行已放弃的操作。' : '',
-        originalGoal ? `原任务目标（当前用户消息优先）：${originalGoal}` : ''].filter(Boolean).join('\n') },
+        missingGoal ? `原任务目标（以本轮要求为准）：${missingGoal.modelContent || missingGoal.content}` : '',
+        changedGoal ? '用户已更换目标。旧任务仅供核对，不要继续执行已放弃的操作。' : ''].filter(Boolean).join('\n') },
       { id: 'environment', priority: 50, trust: 'context', text: envBlock },
     ])
     const currentFiles = attachments?.length ? attachments.filter(isFileAttachment)
@@ -298,14 +300,16 @@ export const sendChatMessage = async (
         const id = liveBrowserId()
         if (!id) return ''
         const url = peekAppBrowserUrl(id) || ''
-        const steps = current?.messages.find(message => message.id === assistantId)?.steps || []
+        const assistant = current?.messages.find(message => message.id === assistantId)
+        const steps = assistant?.steps || []
         const workflow = browserWorkflowForTurn(currentTools(), steps)
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
         return workflow + '\n' + formatBrowserLiveContext({
           url,
           sessionId,
-          todos: current?.todos || [],
+          todos: assistant?.todos ?? current?.todos ?? [],
+          todosInTaskContext: Boolean(assistant?.todos?.length),
           panel: packAgentPanel(id),
           browserId: id,
           role: 'parent',

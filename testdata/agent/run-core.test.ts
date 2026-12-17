@@ -13,6 +13,19 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('常规回合不发送运行计数，接近上限或恢复未核验操作时才提示', () => {
+    const { controller } = setup()
+    expect(controller.context()).toBe('')
+    controller.request(DEFAULT_RUN_LIMITS.inputTokens * 0.8)
+    expect(controller.context()).toContain('"remaining":{"inputTokens":400000}')
+    controller.dispose()
+    const previous = newRun('past')
+    previous.operations.push({ id: 'pending-action', tool: 'browser_click', state: 'pending', browserId: 'tab', at: 1, sequence: 1 })
+    const resumed = setup(previous)
+    expect(resumed.controller.context()).toContain('pending-action')
+    resumed.controller.dispose()
+  })
+
   it('excludes only the host journal writes from package time and resumes after a failed save', async () => {
     const test = setup()
     const order: string[] = []

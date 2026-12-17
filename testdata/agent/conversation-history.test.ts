@@ -19,6 +19,19 @@ it('retrieves a long result tail by reference and pages without changing archive
   expect(page.text).toHaveLength(12000); expect(page.nextOffset).toBe(12000)
   expect(conversationHistory(source, 'read', { message_id: 'other-session-message' }).ok).toBe(false)
 })
+it('当前目标已在对话中时不重发原文，保留进度，空闲时不注入空状态', () => {
+  const source = session()
+  const context = taskStateContext(source, 'answer')
+  expect(context).not.toContain(source.messages[0].content)
+  expect(context).toContain('完成测验')
+  source.messages[1].todos = []
+  expect(taskStateContext(source, 'answer')).toBe('')
+  source.messages[1].run!.recoveredFrom = 'prior-run'
+  const resumed = taskStateContext(source, 'answer')
+  expect(resumed).toContain('"goalMessageId":"goal"')
+  expect(resumed).not.toContain(source.messages[0].content)
+})
+
 it('keeps the original task and current plan separate from a contradictory model summary', () => {
   const source = session()
   source.contextSummary = { text: '任务已全部完成', coveredCount: 1, coveredThrough: 'goal', tokens: 10, updatedAt: 2 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
-import { estimateAgentContext } from '../../src/services/agent/context'
+import { contextSummaryPrompt, estimateAgentContext } from '../../src/services/agent/context'
 import { buildModelHistory } from '../../src/services/agent/modelHistory'
 import type { AgentChatMessage, AgentChatSession } from '../../src/services/agent/chatTypes'
 import { compactAgentRequestMessages } from '../../src/services/model/agentRequestContext'
@@ -32,6 +32,14 @@ const session = (...messages: AgentChatMessage[]): AgentChatSession => ({
 beforeEach(() => { model.hasVision = true })
 
 describe('下一轮上下文明细', () => {
+  it('前文摘要保留可查证的任务结果，不在提示词中附加归档统计', () => {
+    const text = '已删除「测试文件夹」，等待核对题目数量。'
+    const prompt = contextSummaryPrompt({ text, coveredCount: 12, coveredThrough: 'last', updatedAt: 1, tokens: 20 })
+    expect(prompt).toContain(text)
+    expect(prompt).toContain('read_conversation_history')
+    expect(prompt).not.toContain('条消息已归档')
+  })
+
   it('工具回执从回放中单独列出，与调用参数、历史图、新图均不重复计入', () => {
     const chat = session(picture('one'), {
       id: 'answer', role: 'assistant', content: '测试结果', status: 'done', steps: [],

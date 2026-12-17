@@ -2,11 +2,11 @@ export const READ_AGENT_SKILL_TOOL = {
   type: 'function' as const,
   function: {
     name: 'read_agent_skill',
-    description: '读取已启用 Skill 的 SKILL.md。返回正文和 files 列表。先读这个，再按 hint 去读附属文件。',
+    description: '读取 Skill 正文和文件索引。',
     parameters: {
       type: 'object',
       properties: {
-        skill_id: { type: 'string', description: 'Skill id' },
+        skill_id: { type: 'string' },
       },
       required: ['skill_id'],
     },
@@ -17,12 +17,12 @@ export const READ_AGENT_SKILL_FILE_TOOL = {
   type: 'function' as const,
   function: {
     name: 'read_agent_skill_file',
-    description: '读取 Skill 文件原文与编辑范围。本站经验使用 skill_id=site-learn、path=sites/<主网站域名>/SKILL.md。使用仓库或自定义 HTTP 接口时，content 供查阅，local_experience 是本站可编辑的笔记，可能为空。应用内站点首次创建返回 exists=false。更新前本轮须读取本站文件。',
+    description: '按相对路径读原文和写入范围，更新前必读。',
     parameters: {
       type: 'object',
       properties: {
-        skill_id: { type: 'string', description: 'Skill id' },
-        path: { type: 'string', description: '相对路径，例如 SKILL.md、sites/zjooc.cn/SKILL.md、references/format.md' },
+        skill_id: { type: 'string' },
+        path: { type: 'string' },
       },
       required: ['skill_id', 'path'],
     },

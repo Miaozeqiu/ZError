@@ -112,8 +112,7 @@ const PANEL_EVENT_ZH: Record<string, string> = {
 
 const learnedSkillHint = (host?: string) => {
   const dir = String(host || '').replace(/^www\./i, '').trim()
-  if (!dir) return '下一步：read_agent_skill(site-learn)，按返回的 files 写下本站步骤。'
-  return `本站步骤：read_agent_skill_file(site-learn, sites/${dir}/SKILL.md)。`
+  return dir ? `本站步骤见 sites/${dir}/SKILL.md。` : ''
 }
 
 /** Agent 看见的站名：按当前 URL 主机，不要把样例站名套过来。 */
@@ -128,14 +127,11 @@ export const displaySiteName = (
 }
 
 const cardRecipe = (site?: { id?: string; name?: string; host?: string }, kind?: BrowserPageKind, intent?: BrowserTaskIntent) => {
-  const who = String(site?.name || site?.id || '当前站').trim()
-  const host = String(site?.host || '').replace(/^www\./i, '')
-  const where = host ? `${who}（${host}）` : who
-  const skill = learnedSkillHint(host)
+  const skill = learnedSkillHint(site?.host)
   if (kind === 'player' && intent === 'play') {
-    return `建议：当前是${where}播放页。同一节往往有好几条，快照按 iframe 分段。优先调用当前提供的仓库工作流；需要补查时用对应 iframe 的 ref。${skill}`
+    return `优先用仓库工作流。多条视频时核对目标所在 iframe 的 ref。${skill}`
   }
-  return `建议：当前是${where}。优先使用当前提供的仓库工具和经验；没有对应工具时读取页面，用新 ref 操作。${skill}`
+  return skill || (site?.id ? '优先用仓库工具，否则用快照 ref。' : '')
 }
 
 export const parentOrchestrationHint = (input: {
@@ -226,7 +222,7 @@ export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) =
     const name = String(item.name || '').replace(/\s+/g, ' ').trim().slice(0, 28)
     const value = item.value ? `=${String(item.value).slice(0, 12)}` : ''
     return `${item.id}:${role}${name ? `「${name}」` : ''}${value}`
-  }).join(' · ')}。使用对应 ref 操作；更多内容用 browser_find，失效再 get_page。`
+  }).join(' ')}。更多用 browser_find。`
 }
 
 /** 有卡也带上缓存里的瘦 ref。卡是捷径，不把可点项藏起来。 */
@@ -236,6 +232,7 @@ export const formatBrowserLiveContext = (input: {
   url: string
   sessionId: string
   todos?: AgentTodoItem[]
+  todosInTaskContext?: boolean
   panel?: BrowserLoopPanel | null
   browserId?: string
   role?: 'parent' | 'explore' | 'execute'
@@ -270,27 +267,25 @@ export const formatBrowserLiveContext = (input: {
       failBlocked,
       intent: snap.intent,
     })
-    : input.preferSiteTools ? '当前任务在站点工具的描述范围内时，直接使用对应站点工具。' : snap.recipe
+    : input.preferSiteTools ? '直接使用对应站点工具。' : snap.recipe
   const evidence = [
     input.panel?.current ? `节=${input.panel.current}` : '',
     input.panel?.jobLine ? `任务点=${input.panel.jobLine}` : '',
     eventZh && input.panel?.event !== 'empty' && input.panel?.event !== 'need_video'
       ? `事件=${eventZh}`
       : '',
-    '经验=本站 SKILL.md',
   ].filter(Boolean).join(' · ')
   const refsLine = !input.preferSiteTools && shouldAttachLiveRefs(input.url)
     ? formatSlimRefs(input.refs)
     : ''
   return [
-    '【旁白】对用户说的话、过程旁白必须用中文，不要写英文句子。',
     snap.line,
     goal ? `【目标】${goal}` : '',
     evidence ? `【证据】${evidence}` : '',
     input.liveChapter || '',
     refsLine,
-    `【建议】${recipe}`,
-    `\n【任务清单】${formatTodoNudge(todos, { mustSet })}`,
+    recipe ? `【建议】${recipe}` : '',
+    !input.todosInTaskContext && (todos.length || mustSet) ? `【任务清单】${formatTodoNudge(todos, { mustSet })}` : '',
     formatLessonsNudge(input.url),
     coursePlanSummary(coursePlanFor(input.browserId || '')),
   ].filter(Boolean).join('\n')

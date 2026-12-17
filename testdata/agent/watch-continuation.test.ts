@@ -130,6 +130,26 @@ describe('same task completion through the real chat loop and model runner', () 
     })
     return session
   }
+  it('多轮请求中用户目标只发一份，已发送的清单不重复写入网页提示', async () => {
+    await init()
+    const goal = '打开学习页检查示例课时进度'
+    const todo = '核对课时目录中的完成标记'
+    api.fetch.mockResolvedValueOnce(tool('browser_todo', 'plan', { action: 'set', items: [todo] }))
+      .mockResolvedValueOnce(tool('browser_get_page', 'inspect'))
+      .mockResolvedValueOnce(tool('browser_todo', 'done', { action: 'check', index: 1 }))
+      .mockResolvedValueOnce(tool('browser_finish', 'receipt', { status: 'done', summary: '已核对目录。' }))
+      .mockResolvedValueOnce({ content: '检查完毕。' })
+    const pending = send(goal)
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.fetch).toHaveBeenCalledTimes(5)
+    expect(store.activeChat.value!.messages.at(-1)?.status).toBe('done')
+    for (const [, options] of api.fetch.mock.calls) {
+      const messages = JSON.parse(options.body).messages
+      expect(JSON.stringify(messages).split(goal)).toHaveLength(2)
+    }
+    const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
+    expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
+  })
   it('sends deferred schemas only after discovery and executes with the original handler', async () => {
     await init()
     const schemas: string[][] = []
@@ -149,24 +169,39 @@ describe('same task completion through the real chat loop and model runner', () 
     expect(schemas[1]).toContain('browser_go_forward')
     expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual(['browser_go_forward', 'browser_finish'])
   })
-  it('模型直接调用当前已可用的工具时，宿主按真实参数校验，无需增加加载轮次', async () => {
+  it.each([
+    { name: 'browser_scroll', args: { amount: 400 }, visible: true, task: '向下滚动' },
+    { name: 'browser_drag', args: { from_ref: 'e1', to_ref: 'e2' }, visible: false, task: '拖动到目标' },
+  ])('模型已知 $name 的参数时，宿主直接校验，无需增加加载轮次', async ({ name, args, visible, task }) => {
     await init()
     const toolsSent: string[][] = []
     const replies = [
-      tool('browser_scroll', 'one', { amount: 400 }),
-      { content: '已向下滚动。' },
+      tool(name, 'one', args),
+      { content: '已核对。' },
     ]
-    api.execute.mockResolvedValueOnce('{"ok":true,"scrolled":400}')
+    api.execute.mockResolvedValueOnce('{"ok":true}')
       .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done"}')
     api.fetch.mockImplementation(async (_url, options) => {
       toolsSent.push(JSON.parse(options.body).tools.map((t: any) => t.function.name))
       return replies.shift()
     })
-    const pending = send('向下滚动')
+    const pending = send(task)
     await vi.advanceTimersByTimeAsync(0); await pending
-    expect(toolsSent[0]).toContain('browser_scroll')
-    expect(api.execute.mock.calls[0][0].name).toBe('browser_scroll')
+    expect(toolsSent[0].includes(name)).toBe(visible)
+    expect(api.execute.mock.calls[0][0].name).toBe(name)
+    expect(toolsSent[1]).toContain(name)
     expect(store.activeChat.value!.messages.at(-1)?.steps.some(step => step.name === 'load_agent_tools')).toBe(false)
+  })
+  it('未加载的工具直接调用也必须通过完整参数校验', async () => {
+    await init()
+    api.fetch.mockResolvedValueOnce(tool('browser_drag', 'missing-target', { from_ref: 'e1' }))
+      .mockResolvedValueOnce({ content: '缺少目标，未拖动。' })
+    const pending = send('拖动到目标')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const step = store.activeChat.value!.messages.at(-1)?.steps[0]
+    expect(step?.status).toBe('failed')
+    expect(step?.result).toContain('to_ref')
+    expect(api.execute.mock.calls.some(([call]) => call.name === 'browser_drag')).toBe(false)
   })
   it('模型收到工具定义后权限发生变化，执行时仍拒绝派发', async () => {
     await init()

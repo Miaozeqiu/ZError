@@ -27,7 +27,7 @@ export function projectHistoryImages<T extends { role: string; content?: unknown
     if (!count) continue
     if (count <= slots) { slots -= count; continue }
     slots = 0
-    const note = '【历史消息中的 ' + count + ' 张图片未随本次请求发送，原图仍在对应消息中。请参考已有识别结果，不猜测图片内容。】'
+    const note = `【历史图片 × ${count}】仅参考已有识别结果，不猜测图片内容。`
     const content = text.every(part => part?.type === 'text')
       ? [...text.map(part => part.text), note].join('\n')
       : [...text, { type: 'text', text: note }]
@@ -42,7 +42,7 @@ const parseObject = (text: unknown): Record<string, any> | null => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
   } catch { return null }
 }
-const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…（历史内容已精简）` : text
+const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…` : text
 const frameMeta = (frame: any) => {
   if (!frame || typeof frame !== 'object') return frame
   return Object.fromEntries(['id', 'frameId', 'loaderId', 'path', 'name', 'label', 'url', 'cross', 'priority'].filter(key => frame[key] !== undefined).map(key => [key, frame[key]]))
@@ -57,11 +57,34 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
   if (next.preferredFrame) next.preferredFrame = frameMeta(next.preferredFrame)
   if (old) {
     const summary = Object.fromEntries(['ok', 'error', 'reason', 'url', 'title', 'navigated', 'opened', 'course', 'assignment', 'path', 'frame', 'empty', 'captcha', 'observation_id', 'operation_id', 'resultUncertain', 'pendingOperations'].filter(key => next[key] !== undefined).map(key => [key, next[key]]))
-    return JSON.stringify({ ...summary, history_ref: reference, history: '旧页面快照已省略，定位使用最新快照；需要旧内容时重新读取。' })
+    return JSON.stringify({ ...summary, history_ref: reference, history: '定位控件用最新快照。' })
   }
   return JSON.stringify(next)
 }
 const historicalContent = projectToolResult
+
+// 只合并请求中仍有完整副本的快照。每次调用的证据、操作状态和历史引用各自保留。
+function deduplicatePageSnapshots(messages: any[]) {
+  const latest = new Map<string, string>()
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== 'tool' || !PAGE_TOOLS.has(message.name) || !message.tool_call_id) continue
+    const data = parseObject(message.content)
+    if (!data || data.truncated || data.error || data.ok === false || !data.url ||
+      typeof data.snapshot !== 'string' || data.snapshot.length < 128) continue
+    const { snapshot, ...receipt } = data
+    const key = JSON.stringify([data.url, data.observed_browser_id, data.browserId, data.browser_id,
+      data.frame, data.frameId, data.loaderId, data.frames, data.preferredFrame, snapshot])
+    const duplicate = latest.get(key)
+    if (!duplicate) {
+      latest.set(key, message.tool_call_id)
+      continue
+    }
+    const content = JSON.stringify({ ...receipt, history_ref: data.history_ref ?? message.tool_call_id, snapshot_same_as: duplicate })
+    if (content.length < message.content.length) messages[i] = { ...message, content }
+  }
+  return messages
+}
 
 /** A previous user turn's original receipts stay in the chat archive. The next
  * request can replay an index of older, closed batches instead of whole calls. */
@@ -130,7 +153,7 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
   const latestImage = [...messages].reverse().find(image)
   let next = messages.map((message, index) => {
     if (image(message) && message !== latestImage) {
-      return { ...message, content: '先前工具截图已省略，请参考识别结论；需要图像时重新截图。' }
+      return { ...message, content: '【历史截图】参考识别结论，核对当前页面时重新截图。' }
     }
     if (message.role === 'tool' && PAGE_TOOLS.has(message.name)) {
       const text = String(message.content || '')
@@ -150,5 +173,5 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
       ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
       : message)
   }
-  return priorTurn ? archiveOlderToolBatches(next, budget) : next
+  return deduplicatePageSnapshots(priorTurn ? archiveOlderToolBatches(next, budget) : next)
 }

@@ -75,6 +75,15 @@ describe('browser task intent', () => {
 })
 
 describe('browser page loop', () => {
+  it('常规网页只提供现场信息，已有宿主清单时不重复列出', () => {
+    const page = { url: 'https://example.test/', sessionId: 'plain-browser' }
+    const live = formatBrowserLiveContext(page)
+    expect(live).toContain(page.url)
+    expect(live).not.toMatch(/当前是当前站|【旁白】|【任务清单】|【建议】建议|经验=本站/)
+    const todos = [{ id: '1', text: '查看课程进度', status: 'pending' as const }]
+    expect(formatBrowserLiveContext({ ...page, todos, todosInTaskContext: true })).not.toContain(todos[0].text)
+    expect(formatBrowserLiveContext({ ...page, todos, role: 'execute' })).toContain(todos[0].text)
+  })
 
 
 

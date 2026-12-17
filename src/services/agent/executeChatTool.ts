@@ -189,7 +189,7 @@ export const executeChatTool = async (input: {
     const id = target.skillId
     let path = target.path
     if (id === 'site-learn') {
-      const host = await siteLearnHost(ctx)
+      const host = path.startsWith('references/') ? '' : await siteLearnHost(ctx)
       const placed = placeSiteLearnPath(path, host)
       if (placed.error) return JSON.stringify({ error: placed.error, path: placed.path })
       path = placed.path

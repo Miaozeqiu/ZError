@@ -6,14 +6,9 @@ export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
 const core = ['protect_credentials', 'read_agent_skill', 'browser_navigate', 'browser_home_shortcuts', 'web_search']
 const browserCore = [
-  'browser_get_state', 'browser_get_page', 'browser_find', 'browser_screenshot',
-  'browser_click', 'browser_click_text', 'browser_hover', 'browser_type', 'browser_press', 'browser_set_checked',
-  'browser_request_credentials', 'browser_wait', 'browser_go_back', 'browser_scroll', 'browser_select_option', 'browser_run_status',
-  'browser_verify_operation', 'browser_finish', 'install_website_repository', 'read_agent_skill_file',
-]
-const extraBrowserTools = [
-  'browser_select_tab', 'browser_open_tab', 'browser_close_tab',
-  'browser_drag', 'browser_upload', 'browser_downloads', 'browser_dialog',
+  'browser_get_page', 'browser_find', 'browser_click', 'browser_hover', 'browser_type',
+  'browser_press', 'browser_wait', 'browser_scroll', 'browser_request_credentials',
+  'install_website_repository', 'read_agent_skill_file',
 ]
 type NamedTool = { function: { name: string } }
 const templateTools = ['run_file_script', 'list_import_templates', 'read_import_template', 'save_import_template']
@@ -27,9 +22,10 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
-    // 站点工具可直接使用时，高级浏览器操作按需展开。普通网页仍给出完整的常用操作。
-    if (!siteTools.length) for (const name of extraBrowserTools) selected.add(name)
-    for (const name of ['browser_todo', 'browser_watch']) selected.add(name)
+    if (siteTools.length) {
+      selected.add('browser_set_checked')
+      selected.add('browser_verify_operation')
+    }
   }
   for (const name of siteTools) selected.add(name)
   // 当前任务已解锁的定义始终保留。新任务只继承上一轮最近使用的少量入口，
@@ -65,6 +61,18 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     for (const name of resumed ? names : names.slice(-4)) selected.add(name)
   }
   if (active) for (const name of collect(active.steps || [])) selected.add(name)
+  // 继续当前流程所需的下一步随回执提供，避免为确认、监控收尾再跑一轮发现。
+  if (session?.browserId) {
+    if (active?.steps?.some(step => step.name === 'browser_request_credentials' && step.status === 'done')) {
+      selected.add('browser_set_checked')
+    }
+    if (active?.run?.operations?.some(op => op.state === 'uncertain' || op.state === 'pending')) {
+      selected.add('browser_verify_operation')
+    }
+    if (selected.has('browser_watch') || selected.has('browser_course_plan') || active?.awaitingVideo) {
+      selected.add('browser_finish')
+    }
+  }
   const user = active ? messages.at(-2) : latest
   if (user?.role === 'user' && user.attachments?.some(item => item.kind === 'file')) {
     selected.add('get_file_info')
@@ -78,7 +86,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     type: 'function' as const,
     function: {
       name: LOAD_AGENT_TOOLS,
-      description: `加载工具定义后可直接调用。可加载：${deferred.join(',')}。`,
+      description: `按需查参数，已知可直接调用：${deferred.join(',')}。`,
       parameters: { type: 'object', required: ['names'], additionalProperties: false, properties: {
         names: { type: 'array', minItems: 1, items: { type: 'string' } },
       } },

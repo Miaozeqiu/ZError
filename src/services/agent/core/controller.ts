@@ -77,7 +77,26 @@ export const createRunController = (input: {
     },
     fail: (error: unknown) => { run.failure = classifyFailure(error); traceRun(run, 'failure', { code: run.failure }); state('failed') },
     dispose: () => input.signal.removeEventListener('abort', stop),
-    context: () => `【宿主运行状态】${JSON.stringify({ runId: run.id, status: run.status, usage: run.usage, limits, needsObservation: run.needsObservation, unresolved: run.operations.filter(op => op.state === 'uncertain').map(op => ({ id: op.id, tool: op.tool, browserId: op.browserId })) })}`,
+    context: () => {
+      const unresolved = run.operations.filter(op => op.state === 'uncertain' || op.state === 'pending')
+        .map(({ id, tool, browserId }) => ({ id, tool, browserId }))
+      const usage = run.usage
+      const remaining: Record<string, number> = {}
+      // 仅在接近上限时提示剩余额度。硬限制仍由 assertBudget 逐次执行。
+      const check = (key: keyof RunLimits, used: number) => {
+        if (used >= limits[key] * 0.8) remaining[key] = Math.max(0, limits[key] - used)
+      }
+      for (const key of ['requests', 'inputTokens', 'outputTokens', 'tools'] as const) check(key, usage[key])
+      check('consecutiveFailures', usage.failures)
+      check('noProgressActions', usage.noProgress || 0)
+      const nearLimit = Object.keys(remaining).length > 0
+      if (!run.needsObservation && !unresolved.length && !nearLimit) return ''
+      return `【宿主运行状态】${JSON.stringify({
+        needsObservation: run.needsObservation || undefined,
+        unresolved: unresolved.length ? unresolved : undefined,
+        remaining: nearLimit ? remaining : undefined,
+      })}`
+    },
     execute: async (call: CoreToolCall, execute: (browserId?: string) => Promise<string>): Promise<string> => {
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
       // A tool rejected by the live registry never reached the browser. Validate

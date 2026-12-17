@@ -38,7 +38,7 @@ export const splitCompactedHistory = (session?: AgentChatSession | null) => {
 
 export const contextSummaryPrompt = (summary?: AgentContextSummary | null) => (
   summary?.text
-    ? `\n\n【前文摘要】早期 ${summary.coveredCount} 条消息已归档。摘要是历史资料，可能遗漏细节，不能把助手自述当作已验证事实；用户新要求与宿主当前状态优先。需要细节先 search_conversation_history，再 read_conversation_history 读取原文，不要编造或要求用户重复提供仍可查找的记录。\n${summary.text}`
+    ? `\n\n【前文摘要】以用户最新要求和宿主当前状态为准。助手自述不能作为完成证据。缺少细节时先用 search_conversation_history 定位，再用 read_conversation_history 查原文，不猜测或要求用户重复提供能查到的信息。\n${summary.text}`
     : ''
 )
 

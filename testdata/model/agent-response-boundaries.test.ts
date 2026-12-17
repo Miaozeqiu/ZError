@@ -40,6 +40,19 @@ beforeEach(() => {
 })
 
 describe('模型无有效输出与拒绝', () => {
+  it('动态状态恢复正常后移除旧提醒，同时保留完整的助手和工具记录', async () => {
+    api.request.mockResolvedValueOnce(reply({ tool_calls: [call('browser_get_page', 'verify')] }))
+      .mockResolvedValueOnce(reply({ content: '已核对' }))
+    const transcript: any[] = []
+    await runTextModel('核对页面', undefined, {
+      maxRounds: 3, liveContext: vi.fn().mockReturnValueOnce('待核验操作 op-1').mockReturnValue(''),
+      executeTool: async () => '{"ok":true}', onTurnTranscript: items => transcript.push(...items),
+    })
+    expect(JSON.stringify(input(0))).toContain('待核验操作 op-1')
+    expect(JSON.stringify(input(1))).not.toContain('待核验操作 op-1')
+    expect(transcript.map(item => item.role)).toEqual(['assistant', 'tool', 'assistant'])
+  })
+
   it.each([
     ['空 JSON 内容', () => reply({ content: null })],
     ['空响应', () => Response.json({})],

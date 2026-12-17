@@ -174,10 +174,8 @@ const applyLiveContext = async (
   messages: any[],
   liveContext?: () => string | Promise<string>,
 ) => {
-  if (!liveContext) return
+  if (!liveContext) return -1
   const text = String(await liveContext() || '').trim()
-  if (!text) return
-  const content = `${LIVE_CONTEXT_MARK}\n${text}`
   const idx = messages.findIndex((item) => (
     item?.role === 'system' && String(item.content || '').startsWith(LIVE_CONTEXT_MARK)
   ))
@@ -185,7 +183,8 @@ const applyLiveContext = async (
     messages.splice(idx, 1)
   }
   // 动态网页状态放在尾部，避免每轮改写长历史前面的缓存前缀。
-  messages.push({ role: 'system', content })
+  if (text) messages.push({ role: 'system', content: `${LIVE_CONTEXT_MARK}\n${text}` })
+  return idx
 }
 
 const sortJson = (value: unknown): unknown => {
@@ -578,7 +577,8 @@ export async function runTextModel(
       armTimeout()
       fullResponse = ''
       onDelta?.('')
-      await applyLiveContext(input.messages, options?.liveContext)
+      const removedContext = await applyLiveContext(input.messages, options?.liveContext)
+      if (removedContext >= 0 && removedContext < transcriptFrom) transcriptFrom--
       if (options?.liveTools) {
         const nextTools = await options.liveTools()
         if (Array.isArray(nextTools)) {

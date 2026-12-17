@@ -60,6 +60,7 @@ export type SkillMetaFile = {
 export type BuiltinSkillDef = {
   name: string
   description: string
+  catalogHint?: string
   triggerHint: string
   defaultEnabled: boolean
   scope: SkillScope
