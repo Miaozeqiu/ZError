@@ -103,4 +103,24 @@ describe('浏览器工具都能分发', () => {
     expect(unknown).toEqual([])
     expect(names).toContain('browser_get_state')
   })
+
+  it('在所有测试平台核对 Windows 合成语音工具的分发和权限', async () => {
+    const missingOrigin = mockCtx('browser_speech_input')
+    missingOrigin.args = { action: 'status' }
+    expect(JSON.parse(await dispatchBrowserTool(missingOrigin))).toMatchObject({
+      ok: false,
+      reason: 'invalid',
+      error: '请指定操作和当前网页来源',
+    })
+
+    const ctx = mockCtx('browser_speech_input')
+    ctx.policy = { permissionMode: 'strict' }
+    ctx.args = { action: 'arm', origin: 'https://example.com' }
+    expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: false, denied: true })
+
+    ctx.policy = { permissionMode: 'ask' }
+    ctx.role = 'explore'
+    ctx.args = { action: 'status', origin: 'https://example.com' }
+    expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: false, denied: true })
+  })
 })

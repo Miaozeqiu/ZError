@@ -207,13 +207,6 @@ export const executeBrowserTool = async (input: {
     }
   }
 
-  if (name === 'browser_speech_input') {
-    if ((role && role !== 'parent') || (args.action === 'arm' && policy.permissionMode === 'strict')) {
-      return JSON.stringify({ ok: false, denied: true, error: '当前角色或严格模式不允许设置合成输入' })
-    }
-    const { handleSpeechInput } = await import('./tools/speechInput')
-    return handleSpeechInput(browserId, args as Parameters<typeof handleSpeechInput>[1], input.signal)
-  }
   if (['browser_click','browser_click_text','browser_press','browser_eval'].includes(name)) {
     const { checkSubmission } = await import('./submitPolicy')
     const rejected = await checkSubmission({ ...input, url: loop.url })
@@ -277,6 +270,13 @@ export const executeBrowserTool = async (input: {
 /** 四个处理器都没认领，才是未知工具。测试用这份，不打真实页面。 */
 export const dispatchBrowserTool = async (ctx: Record<string, any>): Promise<string> => {
   if (ctx.name === 'browser_dialog' || ctx.name === 'browser_downloads') return JSON.stringify(await ctx.handleBrowserEvents())
+  if (ctx.name === 'browser_speech_input') {
+    if ((ctx.role && ctx.role !== 'parent') || (ctx.args.action === 'arm' && ctx.policy.permissionMode === 'strict')) {
+      return JSON.stringify({ ok: false, denied: true, error: '当前角色或严格模式不允许设置合成输入' })
+    }
+    const { handleSpeechInput } = await import('./tools/speechInput')
+    return handleSpeechInput(ctx.browserId, ctx.args, ctx.signal)
+  }
   if (ctx.name === 'browser_home_shortcuts') {
     const { handleBrowserHomeShortcuts } = await import('./tools/browserHomeShortcuts')
     return handleBrowserHomeShortcuts(ctx as Parameters<typeof handleBrowserHomeShortcuts>[0])
