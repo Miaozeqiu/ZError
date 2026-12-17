@@ -851,7 +851,7 @@ export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform,
      if (signal.aborted) throw new DOMException('已停止', 'AbortError')
      if (!authToken.value) {
        openLoginDialog()
-       throw new Error('请先登录 ZError 后使用 ZE 默认AI平台，无需填写 API Key。')
+       throw new Error('请先登录 ZError，再使用 ZE 默认 AI 平台。')
      }
      const safeFetch: ProviderFetch = async (url, init) => {
        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(init.body || '')))))

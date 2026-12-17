@@ -10,7 +10,7 @@ import type { SearchSettings } from '../searchProviders'
 import type { AIModel, AIPlatform, ApiProtocol, ModelSettings } from './configTypes'
 import { inferPlatformApiProtocol, isBuiltinApiProtocol, MAX_ANSWER_MODELS, modelHasVision } from './configTypes'
 import { REMOTE_MODELS_REQUEST_COOLDOWN_MS, sanitizeStoredPlatforms } from './configRemote'
-import { createZEDefaultPlatform, includeBuiltinPlatforms, ZE_DEFAULT_PLATFORM_ID, isZEPlatform, normalizeZEPlatform } from './builtinPlatforms'
+import { createZEDefaultPlatform, includeBuiltinPlatforms, ZE_DEFAULT_PLATFORM_ID, isZEPlatform, normalizeZEPlatform, platformNeedsLogin } from './builtinPlatforms'
 
 const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   selectedTextModel: null,
@@ -303,7 +303,7 @@ class ModelConfigManager {
   getEnabledPlatforms(): AIPlatform[] {
     // 平台必须启用，且有启用的模型才返回
     return this.settings.platforms.filter(p =>
-      p.enabled &&
+      p.enabled && !platformNeedsLogin(p) &&
       p.models &&
       p.models.some(model => model.enabled)
     )
@@ -318,50 +318,44 @@ class ModelConfigManager {
       .filter(model => model.enabled)
   }
 
-  /**
-   * 获取当前选中的文本模型（向后兼容，返回第一个选中模型）
-   */
-  getSelectedTextModel(): AIModel | null {
-    // 优先从新字段 [0] 获取
-    if (this.settings.selectedTextModels && this.settings.selectedTextModels.length > 0) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return allModels.find(m => m.id === this.settings.selectedTextModels[0]) || null
-    }
-    // 兜底从旧字段获取
-    if (this.settings.selectedTextModel) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return allModels.find(m => m.id === this.settings.selectedTextModel) || null
-    }
-    return null
+  // 登录状态只影响当前可用的选择，不在启动或退出登录时清空已保存的偏好。
+  private resolveSelection(ids: string[], legacyId: string | null): AIModel[] {
+    const selected = ids?.length ? ids : legacyId ? [legacyId] : []
+    if (!selected.length) return []
+    const available = this.getAvailableModels()
+    return selected.map(id => available.find(model => model.id === id))
+      .filter((model): model is AIModel => model !== undefined)
   }
 
-  /**
-   * 获取所有选中的答题模型。
-   */
+  private canSelectModel(id: string): boolean {
+    return this.getAvailableModels().some(model => model.id === id)
+  }
+
+  getSelectedTextModel(): AIModel | null {
+    return this.getSelectedTextModels()[0] ?? null
+  }
+
   getSelectedTextModels(): AIModel[] {
-    // 如果新字段有数据，直接返回
-    if (this.settings.selectedTextModels && this.settings.selectedTextModels.length > 0) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return this.settings.selectedTextModels
-        .map(id => allModels.find(m => m.id === id))
-        .filter((m): m is AIModel => m !== undefined)
-    }
-    // 如果新字段为空但旧字段有值，尝试转换
-    const legacyModel = this.getSelectedTextModel()
-    return legacyModel ? [legacyModel] : []
+    return this.resolveSelection(this.settings.selectedTextModels, this.settings.selectedTextModel)
   }
 
   /**
    * 切换答题模型选中状态。
    */
   toggleSelectedTextModel(modelId: string): void {
+    if (!this.canSelectModel(modelId)) return
     this.normalizeSelectedModels()
     if (!this.settings.selectedTextModels) this.settings.selectedTextModels = []
     const idx = this.settings.selectedTextModels.indexOf(modelId)
     if (idx !== -1) {
       this.settings.selectedTextModels.splice(idx, 1)
     } else {
-      if (this.settings.selectedTextModels.length >= MAX_ANSWER_MODELS) return
+      if (this.settings.selectedTextModels.length >= MAX_ANSWER_MODELS) {
+        // 已退出登录的模型不占用可选名额。仅在需要腾出名额时替换一项。
+        const locked = this.settings.selectedTextModels.findIndex(id => !this.canSelectModel(id))
+        if (locked < 0) return
+        this.settings.selectedTextModels.splice(locked, 1)
+      }
       this.settings.selectedTextModels.push(modelId)
     }
     this.settings.selectedTextModel = this.settings.selectedTextModels[0] || null
@@ -372,46 +366,19 @@ class ModelConfigManager {
    */
   isTextModelSelected(modelId: string): boolean {
     if (!this.settings.selectedTextModels) return false
-    return this.settings.selectedTextModels.includes(modelId)
+    return this.settings.selectedTextModels.includes(modelId) && this.canSelectModel(modelId)
   }
 
-  /**
-   * 获取当前选中的总结模型（向后兼容，返回第一个选中模型）
-   */
   getSelectedSummaryModel(): AIModel | null {
-    // 优先从新字段 [0] 获取
-    if (this.settings.selectedSummaryModels && this.settings.selectedSummaryModels.length > 0) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return allModels.find(m => m.id === this.settings.selectedSummaryModels[0]) || null
-    }
-    // 兜底从旧字段获取
-    if (this.settings.selectedSummaryModel) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return allModels.find(m => m.id === this.settings.selectedSummaryModel) || null
-    }
-    return null
+    return this.getSelectedSummaryModels()[0] ?? null
   }
 
-  /**
-   * 获取所有选中的总结模型
-   */
   getSelectedSummaryModels(): AIModel[] {
-    // 如果新字段有数据，直接返回
-    if (this.settings.selectedSummaryModels && this.settings.selectedSummaryModels.length > 0) {
-      const allModels = this.settings.platforms.flatMap(p => p.models)
-      return this.settings.selectedSummaryModels
-        .map(id => allModels.find(m => m.id === id))
-        .filter((m): m is AIModel => m !== undefined)
-    }
-    // 如果新字段为空但旧字段有值，尝试转换
-    const legacyModel = this.getSelectedSummaryModel()
-    return legacyModel ? [legacyModel] : []
+    return this.resolveSelection(this.settings.selectedSummaryModels, this.settings.selectedSummaryModel)
   }
 
-  /**
-   * 切换总结模型选中状态（最多5个）
-   */
   toggleSelectedSummaryModel(modelId: string): void {
+    if (!this.canSelectModel(modelId)) return
     if (!this.settings.selectedSummaryModels) this.settings.selectedSummaryModels = []
 
     const isSelected = this.settings.selectedSummaryModels.includes(modelId)
@@ -432,7 +399,7 @@ class ModelConfigManager {
    */
   isSummaryModelSelected(modelId: string): boolean {
     if (!this.settings.selectedSummaryModels) return false
-    return this.settings.selectedSummaryModels.includes(modelId)
+    return this.settings.selectedSummaryModels.includes(modelId) && this.canSelectModel(modelId)
   }
 
   /**
@@ -458,6 +425,7 @@ class ModelConfigManager {
    * 设置选中的文本模型（向后兼容，替换整个选中列表为单个模型）
    */
   setSelectedTextModel(modelId: string | null): void {
+    if (modelId !== null && !this.canSelectModel(modelId)) return
     this.settings.selectedTextModel = modelId
     this.settings.selectedTextModels = modelId ? [modelId] : []
   }
@@ -466,21 +434,23 @@ class ModelConfigManager {
    * 设置选中的总结模型
    */
   setSelectedSummaryModel(modelId: string | null): void {
+    if (modelId !== null && !this.canSelectModel(modelId)) return
     this.settings.selectedSummaryModel = modelId
     this.settings.selectedSummaryModels = modelId ? [modelId] : []
   }
 
   getSelectedAgentModel(): AIModel | null {
     if (!this.settings.selectedAgentModel) return null
-    const allModels = this.settings.platforms.flatMap((platform) => platform.models)
-    return allModels.find((model) => model.id === this.settings.selectedAgentModel) || null
+    return this.getAvailableModels().find(model => model.id === this.settings.selectedAgentModel) ?? null
   }
 
   setSelectedAgentModel(modelId: string | null): void {
+    if (modelId !== null && !this.canSelectModel(modelId)) return
     this.settings.selectedAgentModel = modelId
   }
 
   toggleSelectedAgentModel(modelId: string): void {
+    if (!this.canSelectModel(modelId)) return
     if (this.settings.selectedAgentModel === modelId) {
       this.settings.selectedAgentModel = null
     } else {
@@ -489,7 +459,7 @@ class ModelConfigManager {
   }
 
   isAgentModelSelected(modelId: string): boolean {
-    return this.settings.selectedAgentModel === modelId
+    return this.settings.selectedAgentModel === modelId && this.canSelectModel(modelId)
   }
 
   /**

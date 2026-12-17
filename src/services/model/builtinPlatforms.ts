@@ -1,9 +1,12 @@
 import cheaptokensIcon from '../../assets/platforms/cheaptokens.svg?raw'
+import { isLoggedIn } from '../app/auth'
 import type { AIPlatform } from './configTypes'
 
 export const ZE_DEFAULT_PLATFORM_ID = 'ze-default'
 export const ZE_AI_BASE_URL = 'https://webapi.zerrorai.com/ai/v1'
 export const isZEPlatform = (platform?: { id?: string } | null) => platform?.id === ZE_DEFAULT_PLATFORM_ID
+
+export const platformNeedsLogin = (platform?: Pick<AIPlatform, 'id'> | null) => isZEPlatform(platform) && !isLoggedIn.value
 
 export const ZE_DEFAULT_MODELS = [
   ['deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],

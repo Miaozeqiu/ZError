@@ -32,6 +32,29 @@ beforeEach(() => {
 })
 afterEach(() => { app?.unmount(); root.remove(); vi.useRealTimers() })
 
+it('按积分升序展示并保留默认档位，切换后应付金额和下单选项一致', async () => {
+  state.user.value = { id: 1, api_call_count: 8452.25 }
+  state.catalog.mockResolvedValue({
+    products: [{ id: 'large', price: 48, api_count: 50000 }, { id: 'standard', price: 4.8, api_count: 2000 }],
+    payment_methods: [{ type: 'wxpay', label: '微信支付' }, { type: 'alipay', label: '支付宝' }],
+  })
+  await mount()
+  const products = Array.from(document.querySelectorAll<HTMLButtonElement>('.recharge-product'))
+  const methods = document.querySelectorAll<HTMLButtonElement>('.recharge-method')
+  const total = () => document.querySelector('.recharge-total strong')?.textContent
+  expect(document.querySelector('.recharge-balance')?.textContent).toContain('8,452.25')
+  expect(products.map(item => item.querySelector('strong')?.textContent)).toEqual(['2,000', '50,000'])
+  expect(products[1].getAttribute('aria-pressed')).toBe('true')
+  expect(total()).toBe('¥48.00')
+  products[0].click(); methods[1].click(); await flush()
+  expect(products[0].getAttribute('aria-pressed')).toBe('true')
+  expect(methods[1].getAttribute('aria-pressed')).toBe('true')
+  expect(total()).toBe('¥4.80')
+  button().click(); await flush()
+  expect(state.create).toHaveBeenCalledWith('standard', 'alipay', expect.any(AbortSignal))
+  expect(document.querySelector('.recharge-total')).toBeNull()
+})
+
 it('连续点击和打开收银台失败后的重试不会重复创建订单', async () => {
   let resolve!: (value: any) => void
   state.create.mockImplementation(() => new Promise(done => { resolve = done }))

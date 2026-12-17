@@ -29,7 +29,7 @@
               v-for="platform in orderedPlatforms"
               :key="platform.id"
               class="platform-item"
-              :class="{ active: selectedPlatform?.id === platform.id, 'platform-item--disabled': platform.enabled === false }"
+              :class="{ active: selectedPlatform?.id === platform.id, 'platform-item--disabled': platform.enabled === false || platformNeedsLogin(platform) }"
               @click="selectPlatform(platform)"
               @contextmenu="showPlatformMenu($event, platform)"
             >
@@ -88,10 +88,15 @@
     <!-- 右侧平台详情 -->
     <div class="platform-detail">
       <div v-if="selectedPlatform" class="detail-scroll-wrap" ref="detailScrollWrap">
-        <div class="detail-content" ref="detailContent" @scroll="onDetailScroll">
+        <div class="detail-content" :class="{ 'ze-detail': isZEPlatform(selectedPlatform) }" ref="detailContent" @scroll="onDetailScroll">
         <!-- 平台基本信息 -->
         <div class="detail-section platform-overview">
-          <div class="section-header">
+          <div class="section-header" :class="{ 'ze-guest': loginRequired }">
+            <div v-if="isZEPlatform(selectedPlatform)" class="ze-logo" aria-hidden="true">
+              <img v-if="platformIconUrls[selectedPlatform.id] && !iconLoadErrors[selectedPlatform.id]"
+                :src="platformIconUrls[selectedPlatform.id]" alt="" class="icon-image" />
+              <span v-else>{{ isEmoji(selectedPlatform.icon || '') ? selectedPlatform.icon : 'ZE' }}</span>
+            </div>
             <div class="platform-title-row">
               <h4 class="subsection-title">{{ selectedPlatform.displayName }}</h4>
               <button
@@ -131,8 +136,11 @@
                 </button>
               </OlTip>
             </div>
+            <button v-if="loginRequired" type="button" class="ze-login" @click="openLoginDialog">立即登录</button>
             <Toggle
-              v-model="selectedPlatform.enabled"
+              v-else
+              :model-value="selectedPlatform.enabled"
+              aria-label="启用平台"
               variant="platform"
               size="medium"
               @change="updatePlatformEnabled"
@@ -141,9 +149,6 @@
         </div>
 
         <!-- API Key 配置 -->
-        <div v-if="isZEPlatform(selectedPlatform) && !isLoggedIn" class="detail-section">
-          <button type="button" class="connection-reset" @click="openLoginDialog">登录后使用</button>
-        </div>
         <div v-if="!isZEPlatform(selectedPlatform)" class="detail-section">
           <h4 class="subsection-title">API 配置</h4>
           <div class="form-group">
@@ -234,8 +239,18 @@
         <!-- 模型管理 -->
         <div class="detail-section">
           <div class="section-header">
-            <h4 class="subsection-title">模型管理</h4>
-            <div class="header-actions">
+            <h4 v-if="isZEPlatform(selectedPlatform)" class="subsection-title">
+              内置模型<span class="ze-model-count">{{ filteredModels.length }}</span>
+            </h4>
+            <h4 v-else class="subsection-title">模型管理</h4>
+            <span v-if="loginRequired" class="ze-preview-label">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <rect x="5" y="10" width="14" height="11" rx="2.5" />
+                <path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2" />
+              </svg>
+              登录后使用
+            </span>
+            <div v-else class="header-actions">
               <!-- 模型分类筛选 -->
               <ModelCategorySwitch v-model="selectedCategory" />
               <!-- 添加模型按钮 -->
@@ -247,17 +262,18 @@
             </div>
           </div>
           
-          <div class="model-list-hint">
+          <div v-if="!loginRequired" class="model-list-hint">
             <template v-if="selectedCategory === 'answer'">已选 {{ currentMultiModels.length }}/{{ MAX_ANSWER_MODELS }}</template>
             <template v-else-if="selectedCategory === 'agent'">单选，显示全部模型，再点一次可取消选择</template>
             <template v-else>单选，再点一次可取消选择</template>
           </div>
-          <div class="model-list">
+          <div class="model-list" :class="{ 'ze-preview': loginRequired }">
             <div 
               v-for="model in filteredModels" 
               :key="model.id"
               :data-model-id="model.id"
               class="model-item"
+              :aria-disabled="isSelectedPlatformDisabled"
               :class="{ 
                 active: isCurrentCategoryModelSelected(model),
                 'model-item--disabled': isSelectedPlatformDisabled
@@ -277,7 +293,7 @@
                 </div>
                 
               </div>
-              <div class="model-actions">
+              <div v-if="!loginRequired" class="model-actions">
                 <button
                   class="model-more-button"
                   :class="{ 'is-open': showModelContextMenu && contextMenuModel?.id === model.id }"
@@ -395,8 +411,8 @@
 
 <script setup lang="ts">
 import { MAX_ANSWER_MODELS, modelConfigManager } from '../../services/model/config'
-import { isZEPlatform } from '../../services/model/builtinPlatforms'
-import { isLoggedIn, openLoginDialog } from '../../services/app/auth'
+import { isZEPlatform, platformNeedsLogin } from '../../services/model/builtinPlatforms'
+import { openLoginDialog } from '../../services/app/auth'
 import SecureSecretInput from '../../components/ui/SecureSecretInput.vue'
 import PlatformConfigDialog from './ModelSettings/PlatformConfigDialog.vue'
 import PlatformContextMenu from './ModelSettings/PlatformContextMenu.vue'
@@ -436,6 +452,7 @@ const {
   selectedCategory,
   isCurrentCategoryModelSelected,
   filteredModels,
+  loginRequired,
   isSelectedPlatformDisabled,
   testingModelId,
   showTestDialog,

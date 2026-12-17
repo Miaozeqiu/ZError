@@ -305,6 +305,8 @@
 
 .detail-section {
   position: relative;
+  max-width: 704px;
+  margin-inline: auto;
   margin-bottom: 18px;
   padding-bottom: 16px;
 }
@@ -996,4 +998,127 @@ input[type="password"].api-key-input::-ms-reveal {
   font-size: 11px;
   font-weight: 700;
   border-radius: 5px;
+}
+
+/* ZE 内置平台 */
+.ze-detail {
+  container-type: inline-size;
+}
+
+.ze-detail .platform-overview {
+  padding-top: clamp(6px, 3cqi, 24px);
+  margin-bottom: 32px;
+}
+
+.ze-detail .platform-overview::after {
+  display: none;
+}
+
+.ze-detail .section-header {
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.ze-detail .platform-overview .section-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.ze-logo {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--bg-primary);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ze-detail .subsection-title {
+  margin: 0;
+  color: var(--text-primary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ze-detail .platform-title-row .subsection-title {
+  font-size: 18px;
+}
+
+.ze-login {
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--bg-secondary);
+  background: var(--text-primary);
+  border: none;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: opacity 150ms ease;
+}
+
+.ze-login:hover {
+  opacity: 0.82;
+}
+
+.ze-model-count {
+  margin-left: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.ze-preview-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ze-preview {
+  gap: 0;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-radius: 14px;
+  padding: 6px 0;
+}
+
+.ze-preview .model-item {
+  gap: 12px;
+  padding: 13px 18px;
+  background: transparent;
+  border: none;
+  opacity: 1;
+  cursor: default;
+}
+
+.ze-preview .model-icon-wrap {
+  margin: 0;
+  opacity: 0.85;
+}
+
+.ze-detail .model-more-button {
+  color: var(--text-primary);
+}
+
+.ze-preview .model-name {
+  font-weight: 400;
+  color: color-mix(in srgb, var(--text-primary) 72%, var(--text-secondary));
+}
+
+@container (max-width: 440px) {
+  .ze-detail .platform-overview .ze-guest {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ze-login {
+    grid-column: 1 / -1;
+    margin-top: 10px;
+  }
 }
