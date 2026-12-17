@@ -1,21 +1,15 @@
 <template>
   <div class="feature-panel">
-    <div class="feature-kicker">我可以帮你</div>
+    <div class="feature-kicker">
+      <img class="feature-mascot" :src="mascotUrl" alt="" width="44" height="44" />
+      我可以帮你
+    </div>
     <div class="feature-grid">
-      <div class="feature-study" :class="{ 'is-open': startStudyOpen }">
-        <button class="feature-card" type="button" @click="toggleStartStudy">
-          <span class="feature-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-              <path d="M6.5 2H20v15H6.5A2.5 2.5 0 0 0 4 19.5V4.5A2.5 2.5 0 0 1 6.5 2z" />
-              <path d="M8 7h8" />
-              <path d="M8 11h5" />
-            </svg>
-          </span>
-          <span class="feature-copy">
-            <span class="feature-title">开始学习</span>
-            <span class="feature-desc">选择科目，挂到当前对话</span>
-          </span>
+      <div class="feature-study" @keydown.esc="closeStartStudy">
+        <button class="feature-card" type="button" :aria-expanded="startStudyOpen" @click="toggleStartStudy">
+          <AgentFeaturePreview kind="study" />
+          <span class="feature-title">开始学习</span>
+          <span class="feature-desc">选择本次学习的科目</span>
         </button>
         <div v-if="startStudyOpen" class="feature-study-menu">
           <div class="feature-study-menu-title">选择科目</div>
@@ -35,74 +29,10 @@
           </div>
         </div>
       </div>
-      <button class="feature-card" type="button" @click="emit('import')">
-        <span class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
-            <path d="M14 3v6h6" />
-            <path d="M12 18v-7" />
-            <path d="M9 14l3 3 3-3" />
-          </svg>
-        </span>
-        <span class="feature-copy">
-          <span class="feature-title">导入文件</span>
-          <span class="feature-desc">识别题目并写入题库</span>
-        </span>
-      </button>
-      <button class="feature-card" type="button" @click="emit('organize')">
-        <span class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
-            <path d="M8 13h8" />
-            <path d="M8 16h5" />
-          </svg>
-        </span>
-        <span class="feature-copy">
-          <span class="feature-title">整理文件夹</span>
-          <span class="feature-desc">按内容归类、移动和重命名</span>
-        </span>
-      </button>
-      <button class="feature-card" type="button" @click="emit('explain')">
-        <span class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 19V5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
-            <path d="M14 3v5h5" />
-            <path d="M8 13h8" />
-            <path d="M8 17h5" />
-          </svg>
-        </span>
-        <span class="feature-copy">
-          <span class="feature-title">讲解题目</span>
-          <span class="feature-desc">粘贴或描述一道题</span>
-        </span>
-      </button>
-      <button class="feature-card" type="button" @click="emit('quiz')">
-        <span class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.25c-.7.4-1.1.9-1.1 1.75" />
-            <path d="M12 17h.01" />
-          </svg>
-        </span>
-        <span class="feature-copy">
-          <span class="feature-title">出题练习</span>
-          <span class="feature-desc">点选作答，并记下练习记录</span>
-        </span>
-      </button>
-      <button class="feature-card" type="button" @click="emit('graph')">
-        <span class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="6" cy="7" r="2.2" />
-            <circle cx="18" cy="8" r="2.2" />
-            <circle cx="8" cy="17" r="2.2" />
-            <circle cx="16" cy="16" r="2.2" />
-            <path d="M8 8.6 16.2 9.6M7.6 9.2 8.8 14.8M16.2 10.2 15.2 14M9.8 16.2h4" />
-          </svg>
-        </span>
-        <span class="feature-copy">
-          <span class="feature-title">知识图谱</span>
-          <span class="feature-desc">为科目绘制独立知识点</span>
-        </span>
+      <button v-for="item in shortcuts" :key="item.kind" class="feature-card" type="button" @click="item.run">
+        <AgentFeaturePreview :kind="item.kind" />
+        <span class="feature-title">{{ item.title }}</span>
+        <span class="feature-desc">{{ item.description }}</span>
       </button>
     </div>
   </div>
@@ -110,6 +40,8 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import AgentFeaturePreview from './AgentFeaturePreview.vue'
+import mascotUrl from '../../assets/agent-welcome-mascot.png'
 import { setChatStudySubject } from '../../services/agent/chat'
 import { databaseService, type StudySubject } from '../../services/app/database'
 
@@ -124,6 +56,14 @@ const emit = defineEmits<{
   quiz: []
   graph: []
 }>()
+
+const shortcuts = [
+  { kind: 'import', title: '导入文件', description: '识别题目并写入题库', run: () => emit('import') },
+  { kind: 'organize', title: '整理文件夹', description: '归类、移动和重命名', run: () => emit('organize') },
+  { kind: 'explain', title: '讲解题目', description: '粘贴或描述一道题', run: () => emit('explain') },
+  { kind: 'quiz', title: '出题练习', description: '从题库出题，记录掌握情况', run: () => emit('quiz') },
+  { kind: 'graph', title: '知识图谱', description: '梳理知识点之间的联系', run: () => emit('graph') },
+] as const
 
 const STUDY_STORAGE_KEY = 'zerror-study-subject'
 const startStudyOpen = ref(false)
@@ -171,19 +111,28 @@ onUnmounted(() => {
 
 <style scoped>
 .feature-panel {
+  container-type: inline-size;
   flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 14px;
-  min-height: calc(100% - 108px);
+  gap: 18px;
+  min-height: max-content;
   box-sizing: border-box;
 }
 
 .feature-kicker {
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
   font-weight: 600;
-  color: var(--text-secondary, #718096);
+  color: var(--text-primary);
+}
+
+.feature-mascot {
+  flex: none;
+  border-radius: 50%;
 }
 
 .feature-study {
@@ -191,17 +140,14 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.feature-study > .feature-card {
-  width: 100%;
-}
-
 .feature-study-menu {
   position: absolute;
   top: calc(100% + 10px);
   left: 0;
   z-index: 20;
-  width: 228px;
-  max-height: 280px;
+  box-sizing: border-box;
+  width: min(228px, 100%);
+  max-height: min(240px, 32vh);
   overflow: auto;
   padding: 6px;
   border-radius: 12px;
@@ -267,62 +213,72 @@ onUnmounted(() => {
 
 .feature-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px 18px;
 }
 
 .feature-card {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  padding: 14px 14px 13px;
-  border: none;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 4.5%, transparent);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease-out;
-}
-
-.feature-card:hover {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 7.5%, transparent);
-}
-
-.feature-card:active {
-  transform: scale(0.97);
-}
-
-.feature-icon {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-primary, #2d3748);
-  background: color-mix(in srgb, var(--bg-secondary, #fff) 80%, transparent);
-}
-
-.feature-copy {
-  min-width: 0;
-  display: flex;
   flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 15px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.4;
+  text-align: center;
+  cursor: pointer;
+}
+
+.feature-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 4px;
 }
 
 .feature-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary, #2d3748);
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text-primary);
 }
 
 .feature-desc {
+  margin-top: 3px;
+  color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.4;
-  color: var(--text-secondary, #718096);
+  font-weight: 400;
+}
+
+@media (max-height: 660px) {
+  .feature-panel {
+    --chat-max-width: 96vh;
+    gap: 10px;
+  }
+
+  .feature-grid { gap: 10px 14px; }
+  .feature-title { margin-top: 6px; }
+  .feature-mascot { width: 36px; height: 36px; }
+}
+
+@container (max-width: 484px) {
+  .feature-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .feature-card {
+    display: grid;
+    grid-template-columns: min(36%, 96px) 1fr;
+    column-gap: 12px;
+    text-align: left;
+  }
+
+  .feature-card .feature-preview { grid-row: 1 / 3; border-radius: 9px; }
+  .feature-title { align-self: end; margin-top: 0; }
+  .feature-desc { align-self: start; }
 }
 
 [data-theme="dark"] .feature-study-menu {

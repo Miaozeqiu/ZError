@@ -1,5 +1,6 @@
 <template>
-  <div class="settings-sidebar">
+  <div class="settings-sidebar workspace-sidebar">
+    <WorkspaceHeading title="设置" />
     <div class="category-list">
       <div
         v-for="category in categories"
@@ -34,6 +35,8 @@
 </template>
 
 <script setup lang="ts">
+import WorkspaceHeading from '../WorkspaceHeading.vue'
+
 defineProps<{
   modelValue: string
 }>()
@@ -75,17 +78,14 @@ const categories = [
 .settings-sidebar {
   box-sizing: border-box;
   width: 180px;
-  background: var(--bg-secondary, #e2e8f0);
-  border-radius: 4px;
-  padding: 12px;
   flex-shrink: 0;
-  margin-bottom: 5px;
 }
 
 .category-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 0 12px 12px;
 }
 
 .category-item {

@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
-const mocks = vi.hoisted(() => ({ history: vi.fn(), daily: vi.fn(), orders: vi.fn(), checkout: vi.fn(), login: vi.fn() }))
+const mocks = vi.hoisted(() => ({ history: vi.fn(), daily: vi.fn(), orders: vi.fn(), checkout: vi.fn(), login: vi.fn(), recharge: vi.fn(), logout: vi.fn() }))
 vi.mock('../../src/services/app/auth', async () => {
   const { ref } = await import('vue')
-  return { authUser: ref({ id: 1, api_call_count: 100 }), authRevision: ref(0), isLoggedIn: ref(true),
-    fetchAuthUser: vi.fn().mockResolvedValue({}), userDisplayName: () => '测试用户', openLoginDialog: mocks.login }
+  const isLoggedIn = ref(true)
+  return { authUser: ref({ id: 1, api_call_count: 100 }), authRevision: ref(0), isLoggedIn,
+    fetchAuthUser: vi.fn().mockResolvedValue({}), userDisplayName: () => '测试用户', openLoginDialog: mocks.login,
+    logoutAuth: () => { mocks.logout(); isLoggedIn.value = false } }
 })
 vi.mock('../../src/services/app/accountHistory', async importOriginal => ({
   ...await importOriginal<any>(), getPointsHistory: mocks.history, getDailyPointsUsage: mocks.daily,
 }))
-vi.mock('../../src/services/app/recharge', () => ({ getRechargeOrders: mocks.orders, openRechargeCheckout: mocks.checkout, openRechargeDialog: vi.fn() }))
+vi.mock('../../src/services/app/recharge', () => ({ getRechargeOrders: mocks.orders, openRechargeCheckout: mocks.checkout, openRechargeDialog: mocks.recharge }))
 import Profile from '../../src/views/Profile.vue'
 import { authRevision, authUser, isLoggedIn } from '../../src/services/app/auth'
 import { consumedPoints, formatCompactPoints } from '../../src/services/app/accountHistory'
@@ -201,7 +203,9 @@ it('切换账号中止旧请求并丢弃延迟结果', async () => {
 it('退出登录清除记录，离开页面中止请求并解除刷新监听', async () => {
   mocks.history.mockResolvedValueOnce({ ...emptyHistory, requests: [usage('1')] })
   mount(); await tick(); expect(root.textContent).toContain('模型-1')
-  isLoggedIn.value = false; await tick(); expect(root.textContent).not.toContain('模型-1')
+  button('充值').click(); expect(mocks.recharge).toHaveBeenCalledOnce()
+  button('退出登录').click(); await tick(); expect(mocks.logout).toHaveBeenCalledOnce()
+  expect(root.textContent).not.toContain('模型-1')
   button('登录').click(); expect(mocks.login).toHaveBeenCalledOnce()
   app.unmount(); const count = mocks.history.mock.calls.length
   window.dispatchEvent(new Event('recharge-confirmed')); window.dispatchEvent(new Event('focus')); await tick()

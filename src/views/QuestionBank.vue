@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import WorkspaceHeading from "./WorkspaceHeading.vue";
 import FileTree from "./questions/FileTree.vue";
 import QuestionList from "./questions/QuestionList.vue";
 import type { AIResponse } from "../services/app/database";
@@ -26,8 +27,9 @@ const selectedQuestion = ref<AIResponse | null>(null);
 const currentSaveFolderId = computed(() => settings.value.questionSaveFolderId != null ? String(settings.value.questionSaveFolderId) : null);
 
 // 分割器相关状态
-const sidebarWidth = ref(300);
+const sidebarWidth = ref<number>();
 const isResizing = ref(false);
+let resizeOffset = 0;
 
 // 子组件引用
 const fileTreeRef = ref<InstanceType<typeof FileTree> | null>(null);
@@ -296,6 +298,7 @@ watch(
 
 // 分割器拖拽功能
 const startResize = (event: MouseEvent) => {
+  resizeOffset = event.clientX - (fileSidebarRef.value?.getBoundingClientRect().right ?? event.clientX);
   isResizing.value = true;
   document.addEventListener('mousemove', handleResize);
   document.addEventListener('mouseup', stopResize);
@@ -306,7 +309,7 @@ const handleResize = (event: MouseEvent) => {
   if (!isResizing.value) return;
 
   const rect = layoutRef.value?.getBoundingClientRect();
-  const relativeX = rect ? event.clientX - rect.left : event.clientX;
+  const relativeX = event.clientX - (rect?.left ?? 0) - resizeOffset;
   const minWidth = 200;
   const maxWidth = window.innerWidth * 0.6;
 
@@ -382,9 +385,15 @@ onUnmounted(() => {
 <template>
   <div class="questions-layout" ref="layoutRef">
     <!-- 文件树侧边栏 -->
-    <div class="file-sidebar" ref="fileSidebarRef" :style="{ width: sidebarWidth + 'px' }">
-      <FileTree 
+    <div
+      ref="fileSidebarRef"
+      class="file-sidebar workspace-sidebar"
+      :style="sidebarWidth === undefined ? undefined : { width: sidebarWidth + 'px' }"
+    >
+      <WorkspaceHeading title="题目管理器" />
+      <FileTree
         ref="fileTreeRef"
+        hide-title
         :current-folder-path="selectedFolderPath"
         :highlight-folder-id="currentSaveFolderId"
         :show-set-save-folder-action="true"
@@ -405,15 +414,9 @@ onUnmounted(() => {
       </div>
     </div>
     
-    <!-- 分割器 -->
-    <div 
-      class="resizer" 
-      @mousedown="startResize"
-      :class="{ 'resizing': isResizing }"
-    ></div>
-    
     <!-- 题目列表 -->
-    <div class="question-panel" ref="questionPanelRef">
+    <div class="question-panel workspace-panel" ref="questionPanelRef">
+      <div class="resizer" @mousedown="startResize"></div>
       <QuestionList 
         ref="questionListRef"
         :selected-folder-id="selectedFolderId"
@@ -439,16 +442,14 @@ onUnmounted(() => {
 
 <style scoped>
 .questions-layout {
-  background-color: var(--bg-primary, #f4f4f4);
   display: flex;
   height: 100%;
   overflow: hidden;
 }
 
 .file-sidebar {
-  position: relative;
-  margin-bottom: 5px;
-  border-radius: 4px;
+  --file-tree-bg: transparent;
+  width: var(--workspace-sidebar-width);
   min-width: 200px;
   max-width: 60vw;
   overflow: hidden;
@@ -458,29 +459,16 @@ onUnmounted(() => {
 }
 
 .resizer {
-  width: 4px;
-  background-color: var(--bg-primary, #f4f4f4);
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 21;
+  width: 6px;
   cursor: ew-resize;
-  flex-shrink: 0;
-  transition: background-color 0.2s ease;
-}
-
-.resizer:hover {
-  /* background-color: var(--color-primary, #007acc); */
-}
-
-.resizer.resizing {
-  /* background-color: var(--color-primary, #007acc); */
 }
 
 .question-panel {
   position: relative;
-  margin-bottom: 5px;
-  margin-right: 5px;
-  border-radius: 4px;
   flex: 1;
-  background-color: var(--bg-primary, #ffffff);
-  /* border-right: 1px solid var(--border-primary, #e5e5e5); */
   overflow: hidden;
 }
 

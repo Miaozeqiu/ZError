@@ -1,8 +1,8 @@
 <template>
-  <div class="chat-page" :class="{ 'list-collapsed': chatListCollapsed }">
+  <div class="chat-page">
     <AgentChatSidebar />
 
-    <div class="chat-workspace">
+    <div class="chat-workspace workspace-panel">
       <section ref="fileDropTarget" class="chat-main" @dragenter="fileDrop.enter" @dragover="fileDrop.over" @dragleave="fileDrop.leave" @drop="fileDrop.drop" :style="{ '--chat-composer-height': `${composerHeight}px` }">
         <Transition name="file-drop">
           <div v-if="fileDrop.hovering.value" class="file-drop-overlay" :class="{ 'is-unsupported': !fileDrop.supported.value }" role="status" aria-live="polite">
@@ -151,7 +151,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   activeChat,
   activeChatId,
-  chatListCollapsed,
   composerAttachments,
   consumeComposerAttachments,
   isImageAttachment,
@@ -632,8 +631,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
 .chat-page {
   height: 100%;
   display: flex;
-  gap: 4px;
-  background: var(--bg-primary, #f5f5f7);
 }
 
 .file-drop-overlay {
@@ -662,10 +659,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   .file-drop-enter-active, .file-drop-leave-active { transition: none; }
 }
 
-.chat-page.list-collapsed {
-  gap: 0;
-}
-
 .chat-workspace {
   position: relative;
   flex: 1;
@@ -673,10 +666,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   min-height: 0;
   display: flex;
   overflow: hidden;
-  background: var(--bg-secondary, #fff);
-  border-radius: 4px;
-  margin-bottom: 5px;
-  margin-right: 5px;
 }
 
 .chat-main {

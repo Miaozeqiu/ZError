@@ -1,7 +1,5 @@
 /* 模型设置布局样式 */
 .model-settings-container {
-  background-color: var(--bg-primary, #f4f4f4);
-  gap: 4px;
   display: flex;
   height: 100%;
 }
@@ -9,7 +7,6 @@
 .platform-sidebar {
   width: 248px;
   background: var(--bg-secondary, #ffffff);
-  border-radius: 5px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -240,7 +237,7 @@
 
 .platform-detail {
   flex: 1;
-  border-radius: 5px;
+  border-inline-start: 1px solid var(--workspace-panel-border, var(--border-color));
   background: var(--platform-detail-bg);
   overflow: hidden;
   display: flex;

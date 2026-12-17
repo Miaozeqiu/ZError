@@ -1,0 +1,110 @@
+.settings-form {
+  --settings-divider: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  box-sizing: border-box;
+  container-type: inline-size;
+  max-width: 912px;
+  margin-inline: auto;
+  padding-block: 24px 40px;
+}
+
+.settings-form > .settings-group + .settings-group {
+  margin-block-start: 36px;
+}
+
+.settings-form .settings-group-heading {
+  margin: 0;
+  padding-block-end: 14px;
+  border-bottom: 1px solid var(--settings-divider);
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.settings-form .setting-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 24px;
+  min-width: 0;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--settings-divider);
+}
+
+.settings-form .setting-info {
+  min-width: 0;
+}
+
+.settings-form .setting-title {
+  display: block;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.settings-form .setting-description {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.settings-form .setting-control {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@container (max-width: 440px) {
+  .settings-form .setting-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-form .settings-action {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--general-settings-select-folder-btn-border);
+  border-radius: 6px;
+  background: var(--general-settings-select-folder-btn-bg);
+  color: var(--general-settings-select-folder-btn-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: normal;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.settings-form .settings-action:not(:disabled):hover {
+  background: var(--general-settings-select-folder-btn-hover-bg);
+  border-color: var(--general-settings-select-folder-btn-hover-border);
+}
+
+.settings-form .settings-action:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.settings-form .settings-action:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.settings-form .settings-select .select-trigger {
+  min-height: 34px;
+  border-color: var(--settings-divider);
+  border-radius: 10px;
+  background: transparent;
+}
+
+.settings-form .settings-select .select-trigger:hover,
+.settings-form .settings-select .select-trigger.open {
+  background: var(--nav-item-bg-hover);
+}

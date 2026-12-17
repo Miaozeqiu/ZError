@@ -1,10 +1,12 @@
 <template>
-  <main class="profile-page">
+  <main class="profile-page workspace-panel">
     <div class="profile-content">
-      <header class="profile-header">
-        <h1>个人中心</h1>
-        <button v-if="isLoggedIn" class="profile-button profile-refresh" type="button" :disabled="busy" @click="refresh"><Icon icon="lucide:refresh-cw" width="15" height="15" aria-hidden="true" />刷新</button>
-      </header>
+      <WorkspaceHeading title="个人中心" class="profile-header">
+        <div v-if="isLoggedIn" class="profile-actions">
+          <button class="profile-button profile-refresh" type="button" :disabled="busy" @click="refresh"><Icon icon="lucide:refresh-cw" width="15" height="15" aria-hidden="true" />刷新</button>
+          <button class="profile-button" type="button" @click="logoutAuth">退出登录</button>
+        </div>
+      </WorkspaceHeading>
 
       <template v-if="isLoggedIn">
         <section class="profile-account" aria-label="账户">
@@ -12,7 +14,11 @@
             <Blobatar class="profile-avatar" :name="avatarSeed" :size="54" background="circle" :animate="false" aria-hidden="true" />
             <div class="profile-identity-text">
               <h2 :title="userDisplayName()">{{ userDisplayName() }}</h2>
-              <p>#{{ authUser?.id || '—' }}</p>
+              <p v-if="authUser" class="profile-account-meta">
+                <span v-if="authUser.id > 0">#{{ authUser.id }}</span>
+                <span v-if="authUser.campus_name">{{ authUser.campus_name }}</span>
+                <span>{{ certificationStatus }}</span>
+              </p>
             </div>
           </div>
           <div class="profile-balance">
@@ -152,12 +158,22 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Blobatar } from '@blobatar/vue'
 import { Icon } from '@iconify/vue/offline'
-import { authRevision, authUser, fetchAuthUser, isLoggedIn, openLoginDialog, userDisplayName } from '../services/app/auth'
+import WorkspaceHeading from './WorkspaceHeading.vue'
+import { authRevision, authUser, fetchAuthUser, isLoggedIn, logoutAuth, openLoginDialog, userDisplayName } from '../services/app/auth'
 import { consumedPoints, formatCompactPoints, formatConsumedPoints, getDailyPointsUsage, getPointsHistory, type PointsHistory, type PointsSummary, type PointsUsage } from '../services/app/accountHistory'
 import { getRechargeOrders, openRechargeCheckout, openRechargeDialog, type RechargeOrder } from '../services/app/recharge'
 import ProfileDatePicker from './profile/ProfileDatePicker.vue'
 import ProfileUsageCharts from './profile/ProfileUsageCharts.vue'
 import { offsetDays, recentUsageDates, usageDate, usageDateKey, type UsageDateRange } from './profile/usageDates'
+
+const certificationStatus = computed(() => {
+  switch (authUser.value?.status) {
+    case 'verified': return '已认证'
+    case 'pending': return '审核中'
+    case 'banned': return '已限制'
+    default: return '未认证'
+  }
+})
 
 const avatarSeed = computed(() => {
   const user = authUser.value
@@ -365,7 +381,6 @@ onUnmounted(() => {
   overflow: auto;
   scrollbar-gutter: stable;
   color: var(--text-primary);
-  background: var(--profile-surface);
 }
 
 [data-theme="dark"] .profile-page {
@@ -381,22 +396,25 @@ onUnmounted(() => {
   padding: 32px 38px 44px;
 }
 
-.profile-header, .profile-account, .profile-identity, .profile-balance {
+.profile-account, .profile-identity, .profile-balance {
   display: flex;
   align-items: center;
 }
 
-.profile-header {
-  justify-content: space-between;
-  gap: 16px;
+.profile-content > .profile-header {
+  padding-inline: 0;
   margin-bottom: 19px;
 }
 
-h1 {
-  margin: 0;
-  font-size: 27px;
-  font-weight: 700;
-  line-height: 1.3;
+.profile-actions,
+.profile-account-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-actions {
+  justify-content: flex-end;
 }
 
 .profile-account {
@@ -510,7 +528,7 @@ h1 {
 }
 
 .profile-tabs button.selected {
-  background: var(--profile-surface);
+  background: var(--nav-item-bg-active);
   color: var(--text-primary);
   box-shadow: 0 1px 3px color-mix(in srgb, black 9%, transparent);
   font-weight: 650;

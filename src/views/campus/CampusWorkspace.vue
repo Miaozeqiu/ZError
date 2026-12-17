@@ -1,5 +1,5 @@
 <template>
-  <div class="campus-workspace">
+  <div class="campus-workspace workspace-panel">
     <p v-if="syncError" class="campus-sync-error" role="status">{{ syncError }}</p>
     <iframe
       ref="webFrame"
@@ -34,10 +34,12 @@ watch([() => props.active, authReady], ([active, ready]) => {
 
 <style scoped>
 .campus-workspace {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .campus-sync-error {

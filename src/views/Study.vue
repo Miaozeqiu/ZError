@@ -1,10 +1,9 @@
 <template>
   <div class="study-page">
-    <aside class="study-sidebar">
-      <div class="pane-header">
-        <div class="header-title">科目</div>
+    <aside class="study-sidebar workspace-sidebar">
+      <WorkspaceHeading title="学习">
         <button
-          class="icon-action-btn icon-action-btn--add icon-action-btn--sm"
+          class="icon-action-btn icon-action-btn--ghost"
           type="button"
           title="新建科目"
           aria-label="新建科目"
@@ -12,7 +11,7 @@
         >
           <Icon icon="lucide:plus" width="16" height="16" aria-hidden="true" />
         </button>
-      </div>
+      </WorkspaceHeading>
       <div class="subject-list">
         <button
           v-for="subject in subjects"
@@ -47,7 +46,7 @@
       </div>
     </aside>
 
-    <section class="study-main">
+    <section class="study-main workspace-panel">
       <div class="pane-header">
         <button
           v-if="selected"
@@ -136,6 +135,7 @@
 import { useWorkspaceEvent } from '../composables/useWorkspaceEvent'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
+import WorkspaceHeading from './WorkspaceHeading.vue'
 import '../utils/ui/agentIcons'
 import StudyData from '../components/study/StudyData.vue'
 import StudyMermaidGraph from '../components/study/StudyMermaidGraph.vue'
@@ -455,20 +455,15 @@ useWorkspaceEvent('study', 'open-study-graph', onOpenStudyGraph)
 .study-page {
   height: 100%;
   display: flex;
-  gap: 4px;
-  background: var(--bg-primary, #f5f5f7);
 }
 
 .study-sidebar {
-  width: 260px;
+  width: var(--workspace-sidebar-width);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: var(--bg-secondary, #fff);
-  border-radius: 4px;
-  margin-bottom: 5px;
 }
 
 .study-main {
@@ -478,10 +473,6 @@ useWorkspaceEvent('study', 'open-study-graph', onOpenStudyGraph)
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg-secondary, #fff);
-  border-radius: 4px;
-  margin-bottom: 5px;
-  margin-right: 5px;
 }
 
 .pane-header {
@@ -504,16 +495,6 @@ useWorkspaceEvent('study', 'open-study-graph', onOpenStudyGraph)
   height: 1px;
   background: color-mix(in srgb, var(--border-primary, #e2e8f0) 42%, transparent);
   transform: scaleY(0.5);
-}
-
-.header-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary, #2d3748);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .study-sidebar .icon-action-btn,
@@ -585,7 +566,7 @@ useWorkspaceEvent('study', 'open-study-graph', onOpenStudyGraph)
 }
 
 .subject-item.is-selected {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 7%, transparent);
+  background: var(--nav-item-bg-active);
 }
 
 .subject-meter {

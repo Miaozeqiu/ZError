@@ -619,7 +619,7 @@ body {
   height: 100%;
   width: 100%;
   max-width: none;
-  background-color: var(--bg-tertiary, #f4f4f4);
+  background-color: var(--bg-sidebar);
 }
 
 .main-content {
@@ -637,8 +637,26 @@ body {
   height: 100%;
   flex: 1;
   overflow: hidden;
-  background-color: var(--bg-primary, #f4f4f4);
   position: relative;
+}
+
+/* 外壳负责绘制导航区的底色，各页面的内容面板负责自己的底色。 */
+html[data-window-backdrop="mica"] {
+  --mica-tint-opacity: 72%;
+  background-color: transparent;
+}
+
+html[data-window-backdrop="mica"][data-theme="dark"] {
+  --mica-tint-opacity: 86%;
+}
+
+html[data-window-backdrop="mica"] body,
+html[data-window-backdrop="mica"] #app {
+  background-color: transparent;
+}
+
+html[data-window-backdrop="mica"] .app-container {
+  background-color: color-mix(in srgb, var(--bg-sidebar) var(--mica-tint-opacity), transparent);
 }
 
 /* 确保所有页面组件占满容器并正确定位 */

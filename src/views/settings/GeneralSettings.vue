@@ -1,20 +1,16 @@
 <template>
-  <div class="general-settings">
-    <div class="network-group">
-      <div class="group-title">显示设置</div>
-    <div class="setting-item">
-      <div class="setting-info">
-        <h3 class="setting-title">主题模式</h3>
-        <p class="setting-description">选择您偏好的界面主题</p>
+  <div class="general-settings settings-form">
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">常规</h2>
+      <div class="setting-item">
+        <div class="setting-info">
+          <h3 class="setting-title">主题模式</h3>
+          <p class="setting-description">选择您偏好的界面主题</p>
+        </div>
+        <div class="setting-control">
+          <ThemeSwitch v-model="localSettings.theme" @update:modelValue="handleThemeChange" />
+        </div>
       </div>
-      <div class="setting-control">
-        <ThemeSwitch v-model="localSettings.theme" @update:modelValue="handleThemeChange" />
-      </div>
-    </div>
-    </div>
-
-    <div class="network-group">
-      <div class="group-title">命令行</div>
       <div class="setting-item">
         <div class="setting-info">
           <h3 class="setting-title">ZError CLI</h3>
@@ -22,28 +18,27 @@
           <p v-if="cliMessage" class="setting-description cli-install-message" role="status">{{ cliMessage }}</p>
         </div>
         <div class="setting-control">
-          <button class="folder-action-btn select-folder-btn" :disabled="cliInstalling" @click="installCli">{{ cliInstalling ? '配置中…' : '修复命令行' }}</button>
+          <button class="settings-action" :disabled="cliInstalling" @click="installCli">{{ cliInstalling ? '配置中…' : '修复命令行' }}</button>
         </div>
       </div>
-    </div>
-
-    <div class="network-group">
-      <div class="group-title">外部 Agent</div>
-      <div class="setting-item skill-install-setting">
+      <div class="setting-item">
         <div class="setting-info">
           <h3 class="setting-title">ZError Skill</h3>
           <p class="setting-description">复制安装语句并发送给其他 Agent，由它安装 Skill，通过 CLI 使用软件。安装后自动检查更新。</p>
           <p v-if="skillMessage" class="setting-description cli-install-message" role="status">{{ skillMessage }}</p>
         </div>
         <div class="setting-control">
-          <button type="button" class="folder-action-btn select-folder-btn" :disabled="skillCopying" @click="copySkillInstruction">{{ skillCopying ? '复制中…' : '复制安装语句' }}</button>
+          <button type="button" class="settings-action" :disabled="skillCopying" @click="copySkillInstruction">{{ skillCopying ? '复制中…' : '复制安装语句' }}</button>
         </div>
-        <pre class="skill-install-instruction" aria-label="Skill 安装语句">{{ skillInstallInstruction }}</pre>
+        <details class="skill-install-details">
+          <summary>查看安装语句</summary>
+          <pre class="skill-install-instruction" aria-label="Skill 安装语句">{{ skillInstallInstruction }}</pre>
+        </details>
       </div>
     </div>
 
-    <div class="network-group">
-      <div class="group-title">保存设置</div>
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">保存设置</h2>
     <div class="setting-item">
       <div class="setting-info">
         <h3 class="setting-title">缓存文件夹</h3>
@@ -52,7 +47,7 @@
       <div class="setting-control">
         <button 
           ref="btnRef"
-          class="folder-action-btn select-folder-btn"
+          class="settings-action"
           :class="{ 'btn-ripple': isAnimating }"
           @click="handleButtonClick"
         >
@@ -83,7 +78,7 @@
 
       </div>
       <div class="setting-control">
-        <button class="folder-action-btn select-folder-btn" @click="selectQuestionSaveDir">
+        <button class="settings-action" @click="selectQuestionSaveDir">
           <svg t="1774430153065" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="16" height="16">
             <path d="M418.688 133.333333a122.666667 122.666667 0 0 1 93.013333 42.666667H785.066667a186.666667 186.666667 0 0 1 186.581333 181.162667l0.085333 5.504v17.92h-0.256c0.170667 1.429333 0.256 2.88 0.256 4.373333V789.333333a186.666667 186.666667 0 0 1-186.666666 186.666667H238.933333A186.666667 186.666667 0 0 1 52.266667 789.333333V320a186.666667 186.666667 0 0 1 186.666666-186.666667z m0 74.666667H238.933333A112 112 0 0 0 126.933333 320v469.333333c0 61.866667 50.133333 112 112 112h546.133334c61.866667 0 112-50.133333 112-112V422.272H615.04a122.666667 122.666667 0 0 1-113.834667-76.992l-1.834666-4.842667-35.413334-100.416a48 48 0 0 0-45.269333-32.021333zM448 688a37.333333 37.333333 0 0 1 3.072 74.538667L448 762.666667h-170.666667a37.333333 37.333333 0 0 1-3.072-74.538667L277.333333 688h170.666667z m337.066667-437.333333H546.88l22.912 64.917333a48 48 0 0 0 41.685333 31.914667l3.562667 0.128 281.024-0.021334a112.021333 112.021333 0 0 0-106.389333-96.853333l-4.608-0.085333z" fill="currentColor"/>
           </svg>
@@ -104,8 +99,8 @@
     </div>
     </div>
 
-    <div class="network-group">
-      <div class="group-title">AI设置</div>
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">AI设置</h2>
     <div class="setting-item">
 
       <div class="setting-info">
@@ -145,8 +140,8 @@
     </div>
     </div>
 
-    <div class="network-group">
-      <div class="group-title">网络设置</div>
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">网络设置</h2>
     <div class="setting-item">
       <div class="setting-info">
         <h3 class="setting-title">服务器端口</h3>
@@ -396,54 +391,20 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.setting-item {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.setting-item:last-child {
-  border-bottom: none;
-}
-
-.setting-info {
-  flex: 1;
-  margin-right: 18px;
-}
-
-.setting-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-  margin: 0 0 6px 0;
-}
-
-.setting-description {
-  font-size: 11px;
+.skill-install-details {
+  grid-column: 1 / -1;
   color: var(--text-secondary);
-  margin: 0;
-  line-height: 1.4;
+  font-size: 13px;
 }
 
-
-.setting-control {
-  flex-shrink: 0;
+.skill-install-details summary {
+  width: fit-content;
+  cursor: pointer;
 }
-
-.skill-install-setting {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  row-gap: 12px;
-}
-
-.skill-install-setting .setting-info { min-width: 0; }
 
 .skill-install-instruction {
-  grid-column: 1 / -1;
   min-width: 0;
-  margin: 0;
+  margin: 8px 0 0;
   padding: 14px 16px;
   border-radius: 10px;
   background: var(--bg-tertiary, #f4f4f5);
@@ -482,53 +443,6 @@ onMounted(() => {
   margin-top: 10px;
 }
 
-.folder-action-btn {
-  --folder-btn-bg: var(--bg-secondary);
-  --folder-btn-text: var(--text-primary);
-  --folder-btn-border: var(--border-color);
-  --folder-btn-hover-bg: var(--hover-bg);
-  --folder-btn-hover-border: var(--border-secondary);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--folder-btn-border);
-  background: var(--folder-btn-bg);
-  color: var(--folder-btn-text);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease !important;
-}
-
-.folder-action-btn:hover {
-  background: var(--folder-btn-hover-bg);
-  border-color: var(--folder-btn-hover-border);
-}
-
-.folder-action-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.open-folder-btn {
-  --folder-btn-bg: var(--general-settings-open-folder-btn-bg);
-  --folder-btn-text: var(--general-settings-open-folder-btn-text);
-  --folder-btn-border: var(--general-settings-open-folder-btn-border);
-  --folder-btn-hover-bg: var(--general-settings-open-folder-btn-hover-bg);
-  --folder-btn-hover-border: var(--general-settings-open-folder-btn-hover-border);
-}
-
-.select-folder-btn {
-  --folder-btn-bg: var(--general-settings-select-folder-btn-bg);
-  --folder-btn-text: var(--general-settings-select-folder-btn-text);
-  --folder-btn-border: var(--general-settings-select-folder-btn-border);
-  --folder-btn-hover-bg: var(--general-settings-select-folder-btn-hover-bg);
-  --folder-btn-hover-border: var(--general-settings-select-folder-btn-hover-border);
-}
-
-
-
 /* 按钮阴影扩散动画 */
 .btn-ripple {
   position: relative;
@@ -547,29 +461,8 @@ onMounted(() => {
   }
 }
 
-.network-group {
-  background: var(--network-group-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 0 14px;
-  margin: 12px 0;
-  box-shadow: 0 2px 12px rgba(0,0,0,.05);
-}
-
-.group-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  padding: 10px 0 2px 0;
-  letter-spacing: 0.03em;
-}
-
 .setting-control .toggle-default {
   --toggle-active: #48bb78;
-}
-
-.network-group .setting-item:last-child {
-  border-bottom: none;
 }
 
 .timeout-control {

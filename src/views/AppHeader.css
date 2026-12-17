@@ -4,7 +4,6 @@
   justify-content: space-between;
   height: 40px;
   overflow: visible;
-  background: var(--bg-primary, #f4f4f4);
   color: var(--text-primary, #2d3748);
   user-select: none;
   position: relative;

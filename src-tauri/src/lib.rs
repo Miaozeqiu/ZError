@@ -51,6 +51,8 @@ mod secret_keychain;
 pub mod types;
 pub mod window_size;
 #[cfg(windows)]
+mod windows_backdrop;
+#[cfg(windows)]
 mod windows_taskbar;
 
 use crate::window_size::{resolve_window_size, MAIN_WINDOW_PRESET};
@@ -488,7 +490,14 @@ pub fn run() {
                     "../icons/128x128@2x.png"
                 ))?)?;
                 #[cfg(windows)]
-                let builder = builder.visible(false);
+                let builder = builder
+                    .visible(false)
+                    .transparent(true)
+                    .on_page_load(|window, payload| {
+                        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                            windows_backdrop::apply(&window);
+                        }
+                    });
                 let built = builder.build();
                 #[cfg(windows)]
                 if let Ok(ref window) = built {

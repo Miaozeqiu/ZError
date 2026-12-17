@@ -722,20 +722,11 @@ const findNodeByIdInProps = (id: string): TreeNode | null => {
 }
 
 .question-count {
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  vertical-align: middle;
-  margin-left: auto;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
-  background-color: var(--filetree-count-bg);
-  padding: 2px 6px;
-  border-radius: 8px;
-  min-width: 12px;
-  text-align: center;
-  box-shadow: var(--filetree-count-shadow);
 }
 
 

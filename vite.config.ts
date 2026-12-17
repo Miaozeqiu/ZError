@@ -123,6 +123,7 @@ const agentIconNames = [
   'code-xml',
   'camera',
   'list-checks',
+  'list-filter',
   'workflow',
   'network',
   'share-2',

@@ -2,6 +2,7 @@ import { installWorkspaceEventBuffer } from './services/ui/workspaceEvents';
 import { startAgentRuntime } from './services/agent/runtime';
 import { createApp } from "vue";
 import "./styles/themes.css";
+import "./styles/settings-form.css";
 import App from "./App.vue";
 import { initGlobalTheme } from "./composables/useTheme";
 

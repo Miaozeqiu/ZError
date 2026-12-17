@@ -232,7 +232,7 @@
   --bg-primary: #f5f5f5;
   --bg-secondary: #ffffff;
   --bg-tertiary: #e8e8e8;
-  --bg-sidebar: #f5f5f5;
+  --bg-sidebar: #f7f9fa;
   --bg-overlay: rgba(0, 0, 0, 0.4);
 
   /* 对话文字 */
@@ -301,12 +301,12 @@
   --nav-item-text-hover: #46464d;
   --nav-item-text-active: #29292d;
   --nav-item-bg-hover: #ededed;
-  --nav-item-bg-active: #e7e7e7;
+  --nav-item-bg-active: color-mix(in srgb, var(--text-primary) 7%, transparent);
 
   /* 平台列表项颜色 */
   --platform-item-bg: transparent;
   --platform-item-hover-bg: #f4f4f4;
-  --platform-item-active-bg: #ffffff;
+  --platform-item-active-bg: var(--nav-item-bg-active);
   --platform-item-border: transparent;
   --platform-item-hover-border: transparent;
   --platform-item-active-border: #e6e6e6;
@@ -468,13 +468,11 @@
 
   --filetree-node-text: var(--text-primary);
   --filetree-node-hover-bg: var(--hover-bg);
-  --filetree-node-selected-bg: #f3f3f3;
+  --filetree-node-selected-bg: var(--nav-item-bg-active);
   --filetree-node-dragover-bg: var(--filetree-node-selected-bg);
   --filetree-node-dragging-bg: var(--active-bg);
   --filetree-level-line-color: #dfdfdf;
   --filetree-expand-arrow-color: #cccccc;
-  --filetree-count-bg: #ffffff;
-  --filetree-count-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
   --fileinfo-gap: 8px;
   --fileinfo-sidebar-bg: var(--bg-secondary);
   --fileinfo-sidebar-border: var(--border-color);
@@ -781,12 +779,12 @@
   --nav-item-text-hover: #cfcfd5;
   --nav-item-text-active: #e6e6e9;
   --nav-item-bg-hover: #303034;
-  --nav-item-bg-active: #38383c;
+  --nav-item-bg-active: color-mix(in srgb, var(--text-primary) 12%, transparent);
 
   /* 平台列表项颜色 */
   --platform-item-bg: transparent;
   --platform-item-hover-bg: #3b3b3b;
-  --platform-item-active-bg: #444444;
+  --platform-item-active-bg: var(--nav-item-bg-active);
   --platform-item-border: transparent;
   --platform-item-hover-border: transparent;
   --platform-item-active-border: #606060;
@@ -886,13 +884,11 @@
 
   --filetree-node-text: var(--text-primary);
   --filetree-node-hover-bg: var(--hover-bg);
-  --filetree-node-selected-bg: #333336;
+  --filetree-node-selected-bg: var(--nav-item-bg-active);
   --filetree-node-dragover-bg: var(--filetree-node-selected-bg);
   --filetree-node-dragging-bg: var(--active-bg);
   --filetree-level-line-color: #6b7280;
   --filetree-expand-arrow-color: #9ca3af;
-  --filetree-count-bg: #3a3a3c;
-  --filetree-count-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --fileinfo-gap: 8px;
   --fileinfo-sidebar-bg: var(--bg-secondary);
   --fileinfo-sidebar-border: var(--border-color);
@@ -970,6 +966,33 @@
 
   /* 网络设置组背景 */
   --network-group-bg: #343434;
+}
+
+.workspace-sidebar {
+  --workspace-sidebar-width: 240px;
+  position: relative;
+}
+
+.workspace-sidebar::before {
+  content: '';
+  position: absolute;
+  inset-block: 16px 4px;
+  inset-inline-start: 0;
+  inline-size: 1px;
+  background: var(--border-color);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.workspace-panel {
+  --workspace-panel-border: color-mix(in srgb, var(--border-color) 55%, transparent);
+  --workspace-panel-radius: 12px;
+  box-sizing: border-box;
+  background: var(--bg-secondary);
+  border-block-start: 1px solid var(--workspace-panel-border);
+  border-inline-start: 1px solid var(--workspace-panel-border);
+  border-start-start-radius: var(--workspace-panel-radius);
+  border-end-start-radius: var(--workspace-panel-radius);
 }
 
 /* 主题切换动画 */

@@ -12,9 +12,9 @@
 
     <AgentImportTemplateManager v-else-if="importTemplatesOpen" @back="importTemplatesOpen = false" />
 
-    <div v-else class="agent-settings-overview">
-      <section aria-labelledby="agent-websites-heading">
-        <div class="website-section-header">
+    <div v-else class="agent-settings-overview settings-form">
+      <section class="settings-group" aria-labelledby="agent-websites-heading">
+        <div class="website-section-header settings-group-heading">
           <h2 id="agent-websites-heading" class="agent-section-title">网站</h2>
           <button
             type="button"
@@ -30,39 +30,36 @@
         <div v-if="siteAccountsState.saveError" class="install-error" role="alert">{{ siteAccountsState.saveError }}</div>
         <div v-if="accountNamesError" class="install-error" role="alert">{{ accountNamesError }}</div>
         <div v-if="websites.length" class="network-group">
-          <div v-for="site in websites" :key="site.id" class="website-row" :data-website="site.id"
+          <div v-for="site in websites" :key="site.id" class="setting-item website-row" :data-website="site.id"
             tabindex="0" aria-haspopup="menu" :aria-expanded="menu.siteId === site.id"
             @contextmenu.stop.prevent="openWebsiteMenu(site, $event)"
             @keydown.shift.f10.prevent="openWebsiteMenu(site, $event)"
             @keydown.enter.self.prevent="openWebsiteMenu(site, $event)"
           >
-            <header class="website-card-head">
-              <div class="website-heading">
-                <span class="website-icon" aria-hidden="true">
-                  <Icon v-if="websiteIconStatus.get(websiteIconSource(site)) !== 'loaded'" icon="lucide:globe" width="20" height="20" />
-                  <img
-                    v-if="websiteIconStatus.get(websiteIconSource(site)) !== 'failed'"
-                    :key="websiteIconSource(site)"
-                    :src="websiteIconSource(site)"
-                    :class="{ 'is-loaded': websiteIconStatus.get(websiteIconSource(site)) === 'loaded' }"
-                    alt="" loading="lazy" referrerpolicy="no-referrer"
-                    @load="websiteIconStatus.set(websiteIconSource(site), 'loaded')"
-                    @error="websiteIconStatus.set(websiteIconSource(site), 'failed')"
-                  >
-                </span>
-                <h3 class="website-name" :title="site.name">{{ site.name }}</h3>
-                <span class="website-host" :title="site.domains.join(', ')">{{ site.domains.join(', ') }}</span>
+            <div class="setting-info website-heading">
+              <span class="website-icon" aria-hidden="true">
+                <Icon v-if="websiteIconStatus.get(websiteIconSource(site)) !== 'loaded'" icon="lucide:globe" width="20" height="20" />
+                <img
+                  v-if="websiteIconStatus.get(websiteIconSource(site)) !== 'failed'"
+                  :key="websiteIconSource(site)"
+                  :src="websiteIconSource(site)"
+                  :class="{ 'is-loaded': websiteIconStatus.get(websiteIconSource(site)) === 'loaded' }"
+                  alt="" loading="lazy" referrerpolicy="no-referrer"
+                  @load="websiteIconStatus.set(websiteIconSource(site), 'loaded')"
+                  @error="websiteIconStatus.set(websiteIconSource(site), 'failed')"
+                >
+              </span>
+              <div class="setting-info website-label">
+                <h3 class="setting-title">{{ site.name }}</h3>
+                <span class="setting-description website-domain-label">{{ site.domains.join(', ') }}</span>
               </div>
-            </header>
+            </div>
             <p class="website-sync-status" role="status">{{ repositoryState(site)?.error }}</p>
           </div>
         </div>
       </section>
 
-      <section aria-labelledby="agent-behavior-heading">
-        <h2 id="agent-behavior-heading" class="agent-section-title">行为与权限</h2>
-        <AgentBehaviorSettings @manage-import-templates="importTemplatesOpen = true" />
-      </section>
+      <AgentBehaviorSettings @manage-import-templates="importTemplatesOpen = true" />
     </div>
 
     <UnifiedContextMenu :visible="Boolean(menuSite)" :x="menu.x" :y="menu.y" :menu-items="websiteMenuItems"
@@ -468,8 +465,6 @@ const submitWebsite = async () => {
 <style scoped src="../../styles/icon-action-button.css"></style>
 
 <style scoped>
-.agent-settings-overview { display: flex; flex-direction: column; gap: 20px; padding-top: 12px; }
-
 .website-settings-dialog { display: flex; flex-direction: column; }
 .website-settings-dialog > .dialog-header { flex: none; justify-content: center; }
 .website-settings-dialog > .dialog-body { min-height: 0; padding-bottom: 16px; }
@@ -484,26 +479,28 @@ const submitWebsite = async () => {
 .website-domain-entry button { flex: none; border-radius: 8px; }
 .website-domain-entry button:disabled { opacity: .45; cursor: default; }
 
-.agent-section-title { margin: 0 0 8px; color: var(--text-primary); font-size: 14px; font-weight: 600; }
+.agent-section-title { margin: 0; font: inherit; }
 .website-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.website-section-header .agent-section-title { margin: 0; }
 .repository-candidates { display: flex; flex-direction: column; gap: 10px; }
 .repository-candidate { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; cursor: pointer; }
 .repository-candidate img { flex-shrink: 0; object-fit: contain; }
 .repository-candidate > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .repository-candidate > span > span { color: var(--text-secondary); font-size: 12px; }
 .group-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
-.network-group { position: relative; background: var(--network-group-bg); border: 1px solid var(--border-color); border-radius: 14px; padding: 0 12px; margin: 8px 0; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.05); }
 .website-row { position: relative; }
-.website-row + .website-row { border-top: 1px solid var(--border-color); }
-.website-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; }
-.website-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.website-heading { display: flex; align-items: center; gap: 10px; }
+.website-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  overflow-wrap: anywhere;
+}
+.website-label > * { min-width: 0; }
+.website-label .website-domain-label { margin: 0; }
 .website-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px; width: 24px; height: 24px; color: var(--text-secondary); }
 .website-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 5px; opacity: 0; }
 .website-icon img.is-loaded { opacity: 1; }
-.website-name, .website-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.website-name { flex: 0 1 auto; margin: 0; font-size: 14px; font-weight: 500; color: var(--text-primary); }
-.website-host { flex: 0 2 auto; color: var(--text-secondary); font-size: 12px; }
 .website-row:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; border-radius: 6px; }
 .website-delete-confirm { background: var(--color-error, #be3030); }
 .website-sync-status { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }

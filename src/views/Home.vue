@@ -1,5 +1,5 @@
 <template>
-  <div class="home-page">
+  <div class="home-page workspace-panel">
     <HomeServerCard
       :server-running="serverRunning"
       :server-url="serverUrl"
@@ -239,13 +239,7 @@ useWorkspaceEvent('home', 'open-ocs-config', openOCSConfig)
 
 <style scoped>
 .home-page {
-  background-color: var(--bg-secondary);
-  border-radius: 4px;
-  height: calc(100% - 5px);
-  width: calc(100% - 5px);
-  margin: 0 2px 2px 0;
   padding: 20px;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 20px;
