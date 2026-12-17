@@ -35,7 +35,7 @@ vi.mock('../../src/views/agentChat/markdown', () => ({ default: {
 import AgentChatThread from '../../src/views/agentChat/AgentChatThread.vue'
 let root: HTMLDivElement
 let app: App
-let following = true
+let pinned = true
 const quote = vi.fn()
 const ask = vi.fn()
 const pointer = (target: Element) => {
@@ -54,11 +54,11 @@ const thread = () => root.querySelector<HTMLElement>('.chat-thread')!
 beforeEach(async () => {
   vi.clearAllMocks()
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  following = true
+  pinned = true
   root = document.createElement('div'); document.body.append(root)
   app = createApp({ render: () => h(AgentChatThread, {
     showFeatureCards: false, fileManagerLabel: '文件', onQuote: quote, onAsk: ask,
-    'onUpdate:pinned': (value: boolean) => { following = value },
+    'onUpdate:pinned': (value: boolean) => { pinned = value },
   }) })
   app.mount(root)
   await vi.dynamicImportSettled()
@@ -72,7 +72,15 @@ afterEach(() => {
 })
 
 describe('native chat text selection', () => {
+  it('keeps the jump button hidden when clicking or scrolling a short conversation', () => {
+    pointer(thread())
+    document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+    thread().dispatchEvent(new WheelEvent('wheel', { deltaY: -80 }))
+    expect(pinned).toBe(true)
+  })
+
   it('keeps forward/backward selections across paragraphs, links and tool blocks without cancelling native events', async () => {
+    Object.defineProperties(thread(), { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } })
     const activity = document.createElement('div'); activity.className = 'activity-entry'; activity.textContent = 'Read the page'
     root.querySelector('.assistant-turn')!.append(activity)
     const first = root.querySelector('#first')!.firstChild!
@@ -88,7 +96,7 @@ describe('native chat text selection', () => {
       const event = new Event('selectstart', { bubbles: true, cancelable: true })
       root.querySelector('#first')!.dispatchEvent(event)
       expect(event.defaultPrevented).toBe(false)
-      expect(following).toBe(false)
+      expect(pinned).toBe(false)
     }
     const copy = new Event('copy', { bubbles: true, cancelable: true })
     thread().dispatchEvent(copy)

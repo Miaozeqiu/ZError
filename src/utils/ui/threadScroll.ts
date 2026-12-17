@@ -1,7 +1,7 @@
 /** One owner for chat scroll writes. Native wheel/gesture movement is never animated here. */
 export const createThreadScroll = (
   element: () => HTMLElement | null,
-  onFollowing: (following: boolean) => void,
+  onPinned: (pinned: boolean) => void,
 ) => {
   let following = true
   let direction = 0
@@ -11,13 +11,26 @@ export const createThreadScroll = (
   let disposed = false
   const maximum = (pane: HTMLElement) => Math.max(0, pane.scrollHeight - pane.clientHeight)
   const position = (pane: HTMLElement) => Math.max(0, Math.min(maximum(pane), pane.scrollTop))
-  const publish = (value: boolean) => { following = value; onFollowing(value) }
+  // A pointer press pauses writes for native selection, even at the very end.
+  // Only offer a jump when there is actually content below the viewport.
+  const atBottom = (pane: HTMLElement) => maximum(pane) - pane.scrollTop <= 2
+  const syncPinned = (pane: HTMLElement | null) => {
+    onPinned(following || !pane || atBottom(pane))
+  }
   const cancel = () => {
     generation++
     cancelAnimationFrame(frame)
     frame = 0
   }
-  const hold = () => { cancel(); direction = 0; publish(false) }
+  const hold = () => { cancel(); direction = 0; following = false; syncPinned(element()) }
+  const release = () => {
+    const pane = element()
+    if (!disposed && pane && direction === 0 && atBottom(pane)) {
+      following = true
+      lastTop = position(pane)
+      syncPinned(pane)
+    }
+  }
 
   // WebKit can move the viewport before delivering wheel/scroll to JavaScript.
   // Check geometry before EVERY automatic write, including ResizeObserver work.
@@ -29,11 +42,12 @@ export const createThreadScroll = (
     const moved = top - previous
     if (moved < -0.1) {
       cancel()
-      publish(false)
-    } else if (!following && direction > 0 && moved > 0.1 && maximum(pane) - top <= 1) {
-      publish(true)
+      following = false
+    } else if (!following && direction > 0 && moved > 0.1 && atBottom(pane)) {
+      following = true
     }
     lastTop = top
+    syncPinned(pane)
   }
   const write = (top: number) => {
     const pane = element()
@@ -42,10 +56,12 @@ export const createThreadScroll = (
     lastTop = position(pane)
   }
   const input = (delta: number) => {
-    if (!Number.isFinite(delta) || !delta) return
+    const pane = element()
+    if (!Number.isFinite(delta) || !delta || !pane || maximum(pane) === 0) return
     cancel()
     direction = Math.sign(delta)
-    if (delta < 0) publish(false)
+    // If the user takes over mid-jump, leave the remaining distance visible.
+    if (delta < 0 || !atBottom(pane)) following = false
     // A downward input at the old bottom is not proof of returning to bottom.
     // Only subsequent, actual downward movement may re-enable following.
     observe()
@@ -66,7 +82,8 @@ export const createThreadScroll = (
     const pane = element()
     if (!pane || disposed) return
     direction = 0
-    publish(true)
+    following = true
+    syncPinned(pane)
     lastTop = position(pane)
     const start = lastTop
     if (!animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -90,11 +107,12 @@ export const createThreadScroll = (
     cancel()
     direction = 0
     lastTop = null
-    publish(true)
+    following = true
+    onPinned(true)
     // The caller schedules changed() after the new conversation's DOM commits.
   }
   return {
-    input, observe, changed, jump, reset, hold,
+    input, observe, changed, jump, reset, hold, release,
     drag: () => { hold(); direction = 1 },
     dispose: () => { disposed = true; cancel() },
   }
