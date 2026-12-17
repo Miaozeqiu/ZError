@@ -113,15 +113,25 @@ pub fn main(args: Vec<String>) -> i32 {
             .ok()
             .map(|value| value["code"] == "not_ready")
             .unwrap_or(false);
-        if start_app {
-            if let Err(error) = platform::launch() {
-                return output(Err(error), 3);
-            }
-        }
         if start_app || not_ready {
+            let launch = if start_app {
+                match platform::launch() {
+                    Ok(child) => Some(child),
+                    Err(error) => return output(Err(error), 3),
+                }
+            } else {
+                None
+            };
+            // Windows 首次启动需初始化 WebView2。只给冷启动额外时间，已运行实例沿用原限制。
+            let timeout = Duration::from_secs(if cfg!(windows) && start_app { 45 } else { 25 });
             let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(25) {
+            while start.elapsed() < timeout {
                 std::thread::sleep(Duration::from_millis(250));
+                if let Some(child) = &launch {
+                    if let Err(error) = child.check_startup() {
+                        return output(Err(error), 3);
+                    }
+                }
                 // 仅探测界面是否就绪，不重放原始修改请求。
                 if let Ok(endpoint) = read_endpoint() {
                     if let Ok(ready) = request(&endpoint, "status", json!({})) {
@@ -132,6 +142,10 @@ pub fn main(args: Vec<String>) -> i32 {
                         if ready.get("code").and_then(Value::as_str) != Some("not_ready") {
                             response = Ok(ready);
                             break;
+                        }
+                        // 接口已可达，超时时应返回界面状态，不能继续报告启动前的连接错误。
+                        if start_app {
+                            response = Err("已连接 ZError，等待主界面就绪超时".into());
                         }
                     }
                 }
