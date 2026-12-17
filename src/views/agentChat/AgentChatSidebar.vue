@@ -1,5 +1,17 @@
 <template>
-  <aside id="agent-chat-sidebar" class="chat-sidebar" aria-label="对话列表" :class="{ 'is-collapsed': chatListCollapsed }" :inert="chatListCollapsed">
+  <aside id="agent-chat-sidebar" class="chat-sidebar workspace-sidebar" aria-label="对话列表" :class="{ 'is-collapsed': chatListCollapsed }" :inert="chatListCollapsed">
+    <WorkspaceHeading title="Agent" class="chat-sidebar-header">
+      <button
+        class="icon-action-btn icon-action-btn--ghost chat-filter"
+        type="button"
+        aria-label="只显示运行中的对话"
+        :aria-pressed="runningOnly"
+        :title="runningOnly ? '显示全部对话' : '只显示运行中的对话'"
+        @click="runningOnly = !runningOnly"
+      >
+        <Icon icon="lucide:list-filter" width="16" height="16" aria-hidden="true" />
+      </button>
+    </WorkspaceHeading>
     <div class="chat-list-wrap">
       <div ref="contentRef" class="chat-list">
         <button
@@ -13,12 +25,12 @@
           <span class="chat-item-name">新对话</span>
         </button>
         <div
-          v-for="session in chatSessions"
+          v-for="session in visibleSessions"
           :key="session.id"
           class="chat-item"
           :class="{
             'is-selected': session.id === activeChatId,
-            'is-running': isSessionRunning(session)
+            'is-running': sessionIsStreaming(session)
           }"
           @click="selectChat(session.id)"
         >
@@ -38,7 +50,9 @@
             </svg>
           </button>
         </div>
-        <div v-if="!chatSessions.length" class="list-empty">还没有对话</div>
+        <div v-if="!visibleSessions.length" class="list-empty">
+          {{ runningOnly ? '没有运行中的对话' : '还没有对话' }}
+        </div>
       </div>
       <div
         class="custom-scrollbar"
@@ -53,8 +67,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Icon } from '@iconify/vue/offline'
+import WorkspaceHeading from '../WorkspaceHeading.vue'
 import '../../utils/ui/agentIcons'
 import {
   activeChatId,
@@ -64,7 +79,7 @@ import {
   removeChat,
   selectChat,
 } from '../../services/agent/chat'
-import type { AgentChatSession } from '../../services/agent/chat'
+import { sessionIsStreaming } from '../../services/agent/chatStore'
 import { useCustomScrollbar } from '../../composables/useCustomScrollbar'
 
 const {
@@ -76,35 +91,42 @@ const {
   bind,
 } = useCustomScrollbar()
 
-const isSessionRunning = (session: AgentChatSession) =>
-  session.messages.some((message) => message.status === 'streaming')
+const runningOnly = ref(false)
+const visibleSessions = computed(() =>
+  runningOnly.value ? chatSessions.value.filter(sessionIsStreaming) : chatSessions.value
+)
 
 onMounted(() => bind())
 </script>
 
+<style scoped src="../../styles/icon-action-button.css"></style>
 <style scoped>
 .chat-sidebar {
-  width: 260px;
+  width: var(--workspace-sidebar-width);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: var(--bg-secondary, #fff);
-  border-radius: 4px;
-  margin-bottom: 5px;
   transition: width 180ms cubic-bezier(0.23, 1, 0.32, 1),
-    opacity 160ms cubic-bezier(0.23, 1, 0.32, 1),
-    margin 180ms cubic-bezier(0.23, 1, 0.32, 1);
+    opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .chat-sidebar.is-collapsed {
   width: 0;
   min-width: 0;
-  margin: 0;
   opacity: 0;
   pointer-events: none;
   border: none;
+}
+
+.chat-sidebar-header {
+  width: var(--workspace-sidebar-width);
+}
+
+.chat-filter[aria-pressed="true"] {
+  background: var(--nav-item-bg-active);
+  color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -205,7 +227,7 @@ onMounted(() => bind())
 
 .chat-item.is-selected,
 .chat-item.is-running {
-  background: var(--bg-tertiary, #e8e8ed);
+  background: var(--nav-item-bg-active);
 }
 
 .chat-item-main {

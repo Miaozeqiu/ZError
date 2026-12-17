@@ -264,7 +264,7 @@ const sanitizeFrames = (raw: unknown, prev?: SiteGraphFrame[], prevOne?: SiteGra
     .slice(0, 6)
 }
 
-const findLiveSite = (siteId?: string, url?: string) => {
+export const findLiveSite = (siteId?: string, url?: string) => {
   const id = String(siteId || '').trim()
   if (id) return liveSiteGraphs.value.find((site) => site.id === id) || null
   const href = String(url || '')

@@ -283,13 +283,9 @@ mod tests {
     }
     #[cfg(unix)]
     fn home() -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("zerror-path-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
+        // 并行测试可能在同一时钟刻度启动，不能共享或清理彼此的模拟主目录。
+        let directory = std::env::temp_dir().join(format!("zerror-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
         directory
     }
     #[cfg(unix)]

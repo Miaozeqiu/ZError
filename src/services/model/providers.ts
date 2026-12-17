@@ -1,11 +1,13 @@
 /** Built-in providers execute as compiled code. Custom user JS remains an explicit trusted extension.
  * Protocol conversion preserves the legacy templates; parity tests cover both paths. */
+import * as auth from '../app/auth'
 import { normalizeThinkingOptions, resolveRuntimeModelId } from './protocol'
 import { resolveModelApiProtocol } from './configTypes'
 import type { AIModel, AIPlatform } from './configTypes'
+import { isZEPlatform, ZE_AI_BASE_URL } from './builtinPlatforms'
 export type ProviderMessage = { role: string; content?: unknown; tool_calls?: unknown[]; tool_call_id?: string; name?: string; [key: string]: unknown }
 export type ProviderRequest = { messages: ProviderMessage[]; tools?: unknown[]; stream?: boolean; model?: string }
-export type ProviderConfig = { baseUrl: string; apiKey: string; modelId?: string; model?: string; customHeaders?: Record<string, string>; temperature?: number; topP?: number; maxTokens?: number }
+export type ProviderConfig = { baseUrl: string; apiKey: string; modelId?: string; model?: string; customHeaders?: Record<string, string>; temperature?: number; topP?: number; maxTokens?: number; includeUsage?: boolean }
 export type ProviderChunk = { content?: string; reasoning_content?: string; tool_calls?: unknown[]; thinking_blocks?: unknown[]; usage?: Record<string, unknown> }
 export type ProviderFetch = (url: string, init: RequestInit) => Promise<Response>
 export type ProviderAdapter = (input: ProviderRequest, config: ProviderConfig, fetch: ProviderFetch, abortSignal: AbortSignal) => Promise<ProviderChunk | AsyncIterable<ProviderChunk>>
@@ -13,6 +15,16 @@ const incompleteOutputError = (reason: string, config: ProviderConfig, providerR
   ? '模型服务端过滤了输出（content_filter），响应未完成。'
   : `模型输出达到长度上限（${config.maxTokens || '服务端默认'} token，${reason}），响应未完成。可以缩小本次任务范围后重试。思考内容也可能占用该额度。`),
   { name: reason === 'content_filter' ? 'ModelContentFilterError' : 'ModelOutputLimitError', providerReasoning })
+
+// 拒绝事件可能只存在于终帧，或只由多个 delta 组成。不得当作正常答复或触发工具。
+function refusalText(payload: any): string {
+  const message = payload?.choices?.[0]?.message
+  const responses = payload?.response?.output || payload?.output
+  const blocks = Array.isArray(responses) ? responses.flatMap(item => item?.content || []) : message?.content
+  const text = Array.isArray(blocks) && blocks.find(part => part?.type === 'refusal')?.refusal
+  return String(message?.refusal || payload?.refusal || text || '').trim()
+}
+const refusalError = (text: string) => Object.assign(new Error(text.slice(0, 2000)), { name: 'ModelRefusalError' })
 const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: string, thinking: ReturnType<typeof normalizeThinkingOptions>) => {
 
 
@@ -103,6 +115,8 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
       if (!text) return {};
       try {
         const payload = JSON.parse(text);
+        const refusal = refusalText(payload);
+        if (refusal) throw refusalError(refusal);
         if (payload?.error || payload?.success === false || ['failed', 'incomplete'].includes(payload?.status)) throw new Error('模型响应失败：' + JSON.stringify(payload.error || payload.incomplete_details || payload.status));
         const reason = payload?.choices?.[0]?.finish_reason || payload?.stop_reason;
         if (reason === 'length' || reason === 'max_tokens') {
@@ -123,6 +137,7 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
       const decoder = new TextDecoder();
       let buffer = '';
       let completed = false;
+      let refused = '';
       function* parse(block: string) {
         const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n').trim();
         if (!data) return;
@@ -131,6 +146,9 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
         try { payload = JSON.parse(data); } catch { throw new Error('模型流式响应包含无效 JSON，响应未完成。'); }
         if (payload?.error || ['error', 'response.failed', 'response.incomplete'].includes(payload?.type)) throw new Error('模型流式响应失败：' + JSON.stringify(payload.error || payload.response?.error || payload.response?.incomplete_details || payload.type));
         const reason = payload.choices?.[0]?.finish_reason;
+        const delta = payload.type === 'response.refusal.delta' ? payload.delta : payload.choices?.[0]?.delta?.refusal;
+        if (typeof delta === 'string') refused += delta;
+        else refused = refusalText(payload) || refused;
         if (reason === 'content_filter') throw incompleteOutputError(reason, config);
         if (reason === 'length' || payload.delta?.stop_reason === 'max_tokens') {
           yield payload;
@@ -150,6 +168,7 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
           }
           if (done) { if (buffer.trim()) yield* parse(buffer); finished = true; break; }
         }
+        if (refused.trim()) throw refusalError(refused.trim());
         if (!completed) throw new Error('模型流式连接提前结束，未收到完整结束回执。');
       } finally {
         if (!finished) await reader.cancel().catch(() => undefined);
@@ -556,16 +575,27 @@ const {
   if (typeof config.temperature === 'number') payload.temperature = config.temperature;
   if (typeof config.topP === 'number') payload.top_p = config.topP;
   if (typeof config.maxTokens === 'number') payload.max_tokens = config.maxTokens;
+  if (payload.stream && config.includeUsage) payload.stream_options = { include_usage: true };
   applyOpenAIThinkingPayload(payload, 'chat');
 
-  const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
+  const send = () => fetch(normalizeBaseUrl(config.baseUrl) + '/chat/completions', {
     method: 'POST',
     headers: buildHeaders(),
     body: JSON.stringify(payload),
     signal: abortSignal
   });
 
-  await ensureOk(response);
+  let response = await send();
+  try {
+    await ensureOk(response);
+  } catch (error) {
+    // Only retry an explicit rejection of this optional field, before streaming.
+    if (!payload.stream_options || ![400, 422].includes(response.status) ||
+        !/stream_options|include_usage/i.test(String(error)) || abortSignal?.aborted) throw error;
+    delete payload.stream_options;
+    response = await send();
+    await ensureOk(response);
+  }
 
   if (payload.stream && response.body && !response.headers?.get('content-type')?.includes('application/json')) {
     return (async function* () {
@@ -603,6 +633,7 @@ const {
   if (input.tools && input.tools.length) {
     payload.tools = input.tools.map(mapResponseTool).filter(Boolean);
   }
+  if (typeof config.maxTokens === 'number') payload.max_output_tokens = config.maxTokens;
   applyOpenAIThinkingPayload(payload, 'responses');
 
   const response = await fetch(normalizeBaseUrl(config.baseUrl) + '/responses', {
@@ -794,7 +825,7 @@ const {
           }
         }
 
-        if (event.type === 'response.completed' && event.response?.usage) yield { usage: event.response.usage };
+        if (event.type === 'message_start' && event.message?.usage) yield { usage: event.message.usage };
         if (event.usage) {
           yield event;
         }
@@ -808,7 +839,48 @@ const {
 
 }
 
-export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform, 'apiProtocol'>): ProviderAdapter | null => {
+let zeBalanceRefreshAt = 0
+export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform, 'apiProtocol'> & { id?: string }): ProviderAdapter | null => {
+ if (isZEPlatform(platform)) {
+   const adapter = chatProvider(resolveRuntimeModelId(model), normalizeThinkingOptions(model))
+   const requestIds = new Map<string, string>()
+   return async (input, config, fetch, signal) => {
+     const { restoreAuthSession, authToken, openLoginDialog } = auth
+     if (signal.aborted) throw new DOMException('已停止', 'AbortError')
+     await restoreAuthSession()
+     if (signal.aborted) throw new DOMException('已停止', 'AbortError')
+     if (!authToken.value) {
+       openLoginDialog()
+       throw new Error('请先登录 ZError，再使用 ZE 默认 AI 平台。')
+     }
+     const safeFetch: ProviderFetch = async (url, init) => {
+       const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(init.body || '')))))
+         .map(byte => byte.toString(16).padStart(2, '0')).join('')
+       if (!requestIds.has(hash)) requestIds.set(hash, crypto.randomUUID())
+       const headers = new Headers(init.headers)
+       headers.set('Idempotency-Key', requestIds.get(hash)!)
+       const response = await fetch(url, { ...init, headers: Object.fromEntries(headers.entries()) })
+       if (response.status === 401) {
+         auth.clearAuthSession()
+         openLoginDialog()
+       }
+       return response
+     }
+     const refreshBalance = () => {
+       if (Date.now() - zeBalanceRefreshAt < 5000) return
+       zeBalanceRefreshAt = Date.now()
+       void auth.fetchAuthUser().catch(() => {})
+     }
+     try {
+       const result = await adapter(input, { ...config, baseUrl: ZE_AI_BASE_URL, apiKey: authToken.value, customHeaders: {} }, safeFetch, signal)
+       if (Symbol.asyncIterator in result) {
+         return (async function* () { try { yield* result } finally { refreshBalance() } })()
+       }
+       refreshBalance()
+       return result
+     } catch (error) { refreshBalance(); throw error }
+   }
+ }
  const protocol = resolveModelApiProtocol(model, platform)
  if (protocol === 'custom' && model.jsCode?.trim()) return null
  const factory = protocol === 'anthropic' ? anthropicProvider : protocol === 'openai-response' ? responsesProvider : chatProvider

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { resolveContextBudget, estimateContextTokens, IMAGE_CONTEXT_TOKENS } from '../../src/services/model/contextBudget'
+import { estimateImageTokens } from '../../src/services/model/imageBudget'
+import { agentOutputLimit, calibratedTokens, reportedInputTokens, resolveContextBudget, estimateContextTokens, IMAGE_CONTEXT_TOKENS } from '../../src/services/model/contextBudget'
 import { splitSummaryText, summarizeRecord } from '../../src/services/model/contextSummary'
 import { compactExecutionContext } from '../../src/services/model/contextCompaction'
 import { compactAgentRequestMessages } from '../../src/services/model/agentRequestContext'
@@ -7,6 +8,39 @@ import { clipTranscript } from '../../src/services/agent/modelHistory'
 import { projectToolResult } from '../../src/services/model/toolResultProjection'
 
 describe('context projections and loss-aware compaction', () => {
+  it('scales the output allowance by task within the configured maximum and window', () => {
+    expect(['打开题库', '继续', '详细分析对比', '撰写一万字'].map(text => agentOutputLimit(text))).toEqual([4096, 8192, 16384, 32768])
+    expect(agentOutputLimit('打开题库', true)).toBe(8192)
+    expect(agentOutputLimit('打开题库并分析错题')).toBe(8192)
+    expect(agentOutputLimit('write 10,000 words')).toBe(32768)
+    expect(resolveContextBudget({ maxTokens: 1024 }, agentOutputLimit('深入分析')).outputReserve).toBe(1024)
+    expect(resolveContextBudget({ contextWindow: 8192 }, 8192).outputReserve).toBe(4096)
+    const budgets = [64, 128, 256, 512].map(k => resolveContextBudget({ contextWindow: k * 1024 }, 8192))
+    expect(budgets[0].inputLimit).toBe(55377)
+    expect(budgets[0].compactAt).toBeGreaterThan(33600)
+    expect(budgets[1].compactAt).toBeGreaterThan(budgets[0].compactAt)
+    expect(budgets[2].compactAt).toBeGreaterThan(budgets[1].compactAt)
+    expect(budgets[3].target).toBe(96 * 1024)
+    expect(budgets[3].compactAt).toBe(budgets[2].compactAt)
+  })
+  it('uses reported totals once and limits calibration to recent same-model underestimation', () => {
+    expect(reportedInputTokens({ input_tokens: 42, cache_read_input_tokens: 55, cache_creation_input_tokens: 3 })).toBe(100)
+    expect(reportedInputTokens({ prompt_tokens: 100, cache_read_input_tokens: 55 })).toBe(100)
+    expect(reportedInputTokens({ completion_tokens: 21 })).toBeUndefined()
+    expect(reportedInputTokens({ input_tokens: -2 })).toBeUndefined()
+    const sample = { live: 0, actual: 4200, estimated: 2000, modelId: 'a' }
+    expect(calibratedTokens(2000, 'a', sample)).toBe(2500)
+    expect(calibratedTokens(2000, 'b', sample)).toBe(2000)
+    expect(calibratedTokens(2000, 'a', { ...sample, actual: 500 })).toBe(2000)
+  })
+  it('inspects bounded image headers without decoding pixels and falls back for malformed or remote images', () => {
+    const small = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+    expect(estimateImageTokens(small)).toBe(384)
+    expect(estimateImageTokens({ url: small, detail: 'low' })).toBe(256)
+    expect(estimateImageTokens('data:image/png;base64,!')).toBe(IMAGE_CONTEXT_TOKENS)
+    expect(estimateImageTokens('https://example.test/image.png')).toBe(IMAGE_CONTEXT_TOKENS)
+    expect(estimateContextTokens([{ type: 'image_url', image_url: { url: small } }])).toBeLessThan(420)
+  })
   it('uses the configured window and reserves space for output; unknown windows use the same conservative fallback', () => {
     const budget = resolveContextBudget({ contextWindow: 8192, maxTokens: 2048 })
     expect(budget.inputLimit + budget.outputReserve + budget.safety).toBe(8192)

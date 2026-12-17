@@ -2,17 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { JSDOM } from 'jsdom'
-
-const collectScript = () => {
-  const source = readFileSync(resolve(process.cwd(), 'src-tauri/src/cef/browser.rs'), 'utf8')
-  const marker = 'const COLLECT_DOM: &str = r#"'
-  const start = source.indexOf(marker)
-  expect(start).toBeGreaterThan(0)
-  const from = start + marker.length
-  const end = source.indexOf('"\#;', from)
-  expect(end).toBeGreaterThan(from)
-  return source.slice(from, end)
-}
+import { nativeCollector } from './nativeCollector'
 
 describe('COLLECT_DOM 快照字段', () => {
   it('ckplayer 页面给出 video 行和完成/当前标记', () => {
@@ -33,7 +23,7 @@ describe('COLLECT_DOM 快照字段', () => {
     Object.defineProperty(video, 'ended', { value: false })
     Object.defineProperty(video, 'readyState', { value: 4 })
     const script = window.document.createElement('script')
-    script.textContent = `try { window.__zeNodes = (${collectScript()}); } catch (e) { window.__zeErr = String((e && e.stack) || e); }`
+    script.textContent = `try { window.__zeNodes = (${nativeCollector('COLLECT_DOM')}); } catch (e) { window.__zeErr = String((e && e.stack) || e); }`
     window.document.body.appendChild(script)
     if (window.__zeErr) throw new Error(String(window.__zeErr))
     const nodes = window.__zeNodes as Array<{ role: string; name: string; media?: string; mark?: string }>

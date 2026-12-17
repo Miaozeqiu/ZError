@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { redactObject, redactText, rememberRedaction, UNBOUND_SITE_CREDENTIAL } from '../../src/services/security/secretRedaction'
 describe('literal secret replacement', () => {
+  it('refreshes literal matches and redacts nested JSON and malformed text', () => {
+    rememberRedaction('token-first', '{{secret:model/first}}')
+    expect(redactText('token-first')).toBe('{{secret:model/first}}')
+    rememberRedaction('token-first-long', '{{secret:model/second}}')
+    expect(redactObject('  [{"text":"token-first-long"}]')).toBe('[{"text":"{{secret:model/second}}"}]')
+    rememberRedaction('token-first', '{{secret:model/new}}')
+    expect(redactObject('{broken token-first')).toBe('{broken {{secret:model/new}}')
+  })
   it('新输入的已知密码不继承学习通归属，既有引用和 API 引用保持完整', () => {
     const password = 'shared-password-from-chat'
     const reference = '{{secret:site/chaoxing/password}}'

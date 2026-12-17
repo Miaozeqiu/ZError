@@ -6,7 +6,7 @@ describe('chat viewport ownership', () => {
   let pane: HTMLElement
   let height: number
   let top: number
-  let following: boolean
+  let pinned: boolean
   let scroll: ReturnType<typeof createThreadScroll>
   let now: number
   let frames: Map<number, FrameRequestCallback>
@@ -28,17 +28,44 @@ describe('chat viewport ownership', () => {
     })
     vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
     vi.stubGlobal('matchMedia', () => ({ matches: false }))
-    height = 2000; top = 1600; following = true
+    height = 2000; top = 1600; pinned = true
     pane = document.createElement('div')
     Object.defineProperties(pane, {
       scrollHeight: { get: () => height }, clientHeight: { value: 400 },
       scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(height - 400, value)); writes.push(top) } },
     })
-    scroll = createThreadScroll(() => pane, value => { following = value })
+    scroll = createThreadScroll(() => pane, value => { pinned = value })
     scroll.observe()
   })
   afterEach(() => { scroll.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+  it('keeps the jump hidden during a click at the bottom and resumes streaming on release', () => {
+    scroll.hold()
+    expect(pinned).toBe(true)
+    scroll.release()
+    height += 50; scroll.changed(); advance()
+    expect(top).toBe(1650)
+  })
+  it('reveals the jump only when content grows below a held selection', () => {
+    scroll.hold()
+    height += 80; scroll.changed(); advance()
+    scroll.release()
+    expect(pinned).toBe(false)
+    expect(writes).toEqual([])
+    height -= 80; scroll.changed(); advance()
+    expect(pinned).toBe(true)
+  })
+  it('hides the jump at a fractional bottom and when the conversation fits', () => {
+    scroll.input(-100); top = 1500; scroll.observe()
+    expect(pinned).toBe(false)
+    scroll.input(150); top = 1598.75; scroll.observe()
+    expect(pinned).toBe(true)
+    height = 300; top = 0; scroll.changed(); advance()
+    scroll.input(-100)
+    expect(pinned).toBe(true)
+    height = 600; scroll.changed(); advance()
+    expect(top).toBe(200)
+  })
   it('detects native upward movement before wheel/scroll delivery, even during content growth', () => {
     scroll.changed() // A follow frame is already pending.
     top -= 0.5 // compositor moved, JS wheel/scroll events have not arrived
@@ -47,7 +74,7 @@ describe('chat viewport ownership', () => {
     advance(100)
     expect(top).toBe(1599.5)
     expect(writes).toEqual([])
-    expect(following).toBe(false)
+    expect(pinned).toBe(false)
   })
   it('releases before the first native frame and does not reattach on a stale bottom position', () => {
     scroll.input(-1)
@@ -56,7 +83,7 @@ describe('chat viewport ownership', () => {
     height += 80
     scroll.changed(); advance(80)
     expect(top).toBe(1600)
-    expect(following).toBe(false)
+    expect(pinned).toBe(false)
     expect(writes).toEqual([])
   })
   it('stays released near bottom and resumes only after actual downward return', () => {
@@ -64,9 +91,9 @@ describe('chat viewport ownership', () => {
     scroll.input(1); top = 1581; scroll.observe()
     height += 20; scroll.changed(); advance()
     expect(top).toBe(1581)
-    expect(following).toBe(false)
+    expect(pinned).toBe(false)
     scroll.input(60); top = 1620; scroll.observe()
-    expect(following).toBe(true)
+    expect(pinned).toBe(true)
     height += 30; scroll.changed(); advance()
     expect(top).toBe(1650)
   })
@@ -78,6 +105,13 @@ describe('chat viewport ownership', () => {
     expect(top).toBe(1760)
     expect(frames.size).toBe(0)
   })
+  it('keeps the jump available when native scrolling takes over before reaching the end', () => {
+    top = 500; scroll.observe(); scroll.jump(); advance(2)
+    scroll.input(20); top += 20; scroll.observe()
+    expect(pinned).toBe(false)
+    top = 1600; scroll.observe()
+    expect(pinned).toBe(true)
+  })
   it('interrupts return-to-bottom animation on upward input and rejects already queued callbacks', () => {
     top = 800; scroll.observe(); scroll.jump()
     advance(3)
@@ -87,23 +121,23 @@ describe('chat viewport ownership', () => {
     queued.forEach(callback => callback(now + 100))
     height += 100; scroll.changed(); advance(50)
     expect(top).toBe(reading)
-    expect(following).toBe(false)
+    expect(pinned).toBe(false)
   })
   it('does not mistake a content-shrink clamp or elastic bottom overscroll for user navigation', () => {
     height -= 100; top = height - 400
     scroll.changed(); advance()
-    expect(following).toBe(true)
+    expect(pinned).toBe(true)
     top += 20; scroll.observe(); top -= 20; scroll.observe()
-    expect(following).toBe(true)
+    expect(pinned).toBe(true)
   })
   it('allows scrollbar drag back to bottom and explicit jumps, but touch hold blocks growth', () => {
     scroll.hold(); height += 100; scroll.changed(); advance()
     expect(writes).toEqual([])
     scroll.drag(); top = 1000; scroll.observe(); top = 1700; scroll.observe()
-    expect(following).toBe(true)
+    expect(pinned).toBe(true)
     scroll.hold(); top = 800; scroll.observe(); scroll.jump(false)
     expect(top).toBe(1700)
-    expect(following).toBe(true)
+    expect(pinned).toBe(true)
   })
   it('reset follows a new conversation and disposed work cannot change its position', () => {
     scroll.input(-20); top = 1580; scroll.observe()

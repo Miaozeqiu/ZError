@@ -38,3 +38,25 @@ describe('流式工具参数', () => {
     expect(feed(['{"a":1}', '{"a":1,"b":2}'], 'snapshot')).toBe('{"a":1,"b":2}')
   })
 })
+
+it('按 ID 和分片序号拼接交错返回的文件查询', () => {
+  const calls: any[] = []
+  const chunk = (index: number, args: string, id?: string) => ({ id, index, function: { name: 'get_file_info', arguments: args } })
+  mergeToolCalls(calls, [chunk(0, '{"path":"', 'tool-alpha'), chunk(1, '{"path":"', 'tool-beta')], 'delta')
+  mergeToolCalls(calls, [chunk(1, 'b.csv"}'), chunk(0, 'a.csv"}')], 'delta')
+  expect(calls.map(c => [c.id, JSON.parse(c.function.arguments).path])).toEqual([['tool-alpha', 'a.csv'], ['tool-beta', 'b.csv']])
+})
+
+it('未附 ID 的非流式批量调用也各自保留', () => {
+  const calls: any[] = []
+  mergeToolCalls(calls, ['a', 'b'].map(path => ({ function: { name: 'get_file_info', arguments: JSON.stringify({ path }) } })))
+  expect(calls).toHaveLength(2)
+})
+
+it('同一帧中没有调用 ID 和序号的并行分片按位置组装', () => {
+  const calls: any[] = []
+  for (const parts of [['{"path":"a', '{"path":"b'], ['.csv"}', '.csv"}']]) {
+    mergeToolCalls(calls, parts.map(fragment => ({ function: { name: 'get_file_info', arguments: fragment } })), 'delta')
+  }
+  expect(calls.map(item => JSON.parse(item.function.arguments).path)).toEqual(['a.csv', 'b.csv'])
+})

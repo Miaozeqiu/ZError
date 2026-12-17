@@ -22,6 +22,22 @@ describe('model turns and CLI tools share context ownership', () => {
     const ctx = await createChatToolContext({ ...base(), expectedBrowserId: 'old-tab' })
     await expect(ctx.ensureBrowser!()).rejects.toThrow('当前标签页已改变')
   })
+  it('文件原文只使用本轮已成功读到的片段，旧对话和失败结果不作为题目来源', async () => {
+    const chat = f.sessions.get('child')!
+    const step = (content: string) => ({
+      id: content, label: content, name: 'read_range', kind: 'tool' as const, status: 'done' as const,
+      startedAt: 1, result: JSON.stringify({ content }),
+    })
+    chat.messages.unshift({ ...chat.messages[0]!, id: 'old', steps: [step('旧题')] })
+    chat.messages[1]!.steps.push(
+      step('当前题'),
+      { ...step('读取失败'), status: 'failed' },
+      { ...step('其他工具'), name: 'get_file_info' },
+      { ...step('尚未完成'), status: 'running' },
+    )
+    const ctx = await createChatToolContext(base())
+    expect(ctx.currentFileRanges!()).toEqual(['当前题'])
+  })
   it('rejects cancelled or deleted sessions and preserves live todo lookup', async () => {
     const abort = new AbortController(); abort.abort()
     await expect(createChatToolContext({ ...base(), abort: abort.signal })).rejects.toThrow('已停止')

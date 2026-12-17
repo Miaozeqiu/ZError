@@ -10,10 +10,16 @@ const isChoiceType = (type?: string) => {
   return /单选|多选|判断|选择/.test(text) || !text
 }
 
+const practiceRank = (n?: number | null) => n === 1 ? -1 : (n || 0)
+
 export const cardsFromQuestions = async (items: { id: number }[]) => {
+  if (!items.length) return []
   const stored = await databaseService.getQuestionsByIds(items.map((item) => item.id))
-  return stored
-    .filter((item) => item.question && item.answer)
+  // 题库可能在列表展示后被编辑。按最新状态筛选，选择题全部失效时仍可使用其他题型。
+  const usable = stored.filter(item => item.question?.trim() && item.answer?.trim() && !item.is_pending_correction)
+  const choice = usable.filter(item => isChoiceType(item.question_type))
+  return (choice.length ? choice : usable)
+    .sort((a, b) => practiceRank(a.mastery) - practiceRank(b.mastery))
     .map((item) => ({
       uid: `q-${item.id}`,
       question_id: item.id,
@@ -78,76 +84,69 @@ export const hydrateQuizCards = async (cards: QuizCard[]) => {
 }
 
 export const pickPracticeCards = async (sessionId: string, count = 5, folderId?: number) => {
-  const listed = listedQuestionsOf(sessionId)
-  const ranked = [...listed].sort((a, b) => (a.mastery || 0) - (b.mastery || 0))
-  const choice = ranked.filter((item) => isChoiceType(item.question_type))
-  const picked = (choice.length ? choice : ranked).slice(0, count)
-  if (picked.length) return cardsFromQuestions(picked)
-  const folder = folderId != null ? folderId : 0
+  // 指定范围时重新查库，避免最近浏览的题目（包括已移动的题目）串入本次练习。
+  const listed = folderId == null ? listedQuestionsOf(sessionId) : []
+  if (listed.length) return (await cardsFromQuestions(listed)).slice(0, count)
   const result = await databaseService.getPaginatedQuestions({
-    folderId: folder,
-    page: 1,
-    pageSize: 40,
+    folderId: folderId ?? 0, page: 1, pageSize: 100, practiceOnly: true,
   })
-  const weak = [...result.items].sort((a, b) => (a.mastery || 0) - (b.mastery || 0))
-  return cardsFromQuestions(weak.slice(0, count))
+  return result.items.filter(item => item.answer?.trim() && item.question?.trim() && !item.is_pending_correction)
+    .sort((a, b) => practiceRank(a.mastery) - practiceRank(b.mastery)).slice(0, count)
+    .map(item => ({
+      uid: `q-${item.id}`, question_id: item.id, question: item.question, answer: item.answer!,
+      options: item.options || '', question_type: item.question_type || undefined,
+      importance: item.importance, mastery: item.mastery, difficulty: item.difficulty,
+    }))
 }
 
-export const resolveQuizCards = async (raw: unknown): Promise<QuizCard[]> => {
+export async function resolveQuizCards(raw: unknown, folderId?: number) {
   const drafted = parseQuizCards(raw)
-  const extraIds = raw && typeof raw === 'object' ? parseQuestionIds(raw) : []
-  const ids = [...new Set([
-    ...drafted.map((item) => item.question_id).filter((id): id is number => Number.isFinite(id) && (id as number) > 0),
-    ...extraIds,
-  ])]
+  const ids = [...new Set([...drafted.flatMap(card => card.question_id ? [card.question_id] : []), ...parseQuestionIds(raw)])]
   const stored = ids.length ? await databaseService.getQuestionsByIds(ids) : []
-  const byId = new Map(stored.map((item) => [item.id, item]))
+  const byId = new Map(stored.map(item => [item.id, item]))
+  const missing = ids.filter(id => !byId.has(id))
+  if (missing.length) return { cards: [], error: `找不到题号 ${missing.join('、')}，请重新核对题目。` }
+  if (folderId != null) {
+    for (const folder of new Set(stored.map(item => item.folder_id))) {
+      if (folder === folderId) continue
+      if (folderId === 0 || !(await databaseService.getFolderPath(folder)).some(parent => parent.id === folderId)) {
+        return { cards: [], error: `题号 ${stored.filter(row => row.folder_id === folder).map(row => row.id).join('、')} 不在指定文件夹范围内。` }
+      }
+    }
+  }
   const cards: QuizCard[] = []
+  const skipped: {question_id: number; reason: string}[] = []
   const used = new Set<number>()
-  drafted.forEach((item, index) => {
-    const fromBank = item.question_id ? byId.get(item.question_id) : undefined
-    const question = item.question || fromBank?.question || ''
-    const answer = item.answer || fromBank?.answer || ''
-    if (!question || !answer) return
-    if (item.question_id) used.add(item.question_id)
+  const addStored = (id: number, draft?: QuizCard) => {
+    if (used.has(id)) return
+    used.add(id)
+    const row = byId.get(id)!
+    if (!row.question?.trim() || !row.answer?.trim() || row.is_pending_correction || cards.length >= 10) {
+      skipped.push({ question_id: id, reason: !row.question?.trim() ? '缺少题干' : !row.answer?.trim() ? '缺少答案' : row.is_pending_correction ? '待校对' : '超过单次练习上限' })
+      return
+    }
+    // 模型可补充知识点。题库题的判分依据和掌握度只认数据库。
     cards.push({
-      uid: item.question_id ? `q-${item.question_id}` : `g-${index}`,
-      question_id: item.question_id,
-      question,
-      options: item.options || fromBank?.options || '',
-      answer,
-      question_type: item.question_type || fromBank?.question_type || undefined,
-      explanation: item.explanation,
-      importance: item.importance ?? fromBank?.importance,
-      mastery: item.mastery ?? fromBank?.mastery,
-      difficulty: item.difficulty ?? fromBank?.difficulty,
-      knowledge_point: item.knowledge_point,
-      node_name: item.node_name,
-      node_id: item.node_id,
-      parent_name: item.parent_name,
-      subject_id: item.subject_id,
-    })
-  })
-  for (const id of extraIds) {
-    if (used.has(id) || !byId.has(id)) continue
-    const fromBank = byId.get(id)!
-    if (!fromBank.question || !fromBank.answer) continue
-    cards.push({
-      uid: `q-${id}`,
-      question_id: id,
-      question: fromBank.question,
-      options: fromBank.options || '',
-      answer: fromBank.answer || '',
-      question_type: fromBank.question_type || undefined,
-      importance: fromBank.importance,
-      mastery: fromBank.mastery,
-      difficulty: fromBank.difficulty,
+      ...draft, uid: `q-${id}`, question_id: id,
+      question: row.question, options: row.options || '', answer: row.answer,
+      question_type: row.question_type || undefined,
+      importance: row.importance, mastery: row.mastery, difficulty: row.difficulty,
     })
   }
-  return cards.slice(0, 10)
+  for (const item of drafted) {
+    if (item.question_id) addStored(item.question_id, item)
+    else if (item.question && item.answer) cards.push(item)
+  }
+  ids.forEach(id => addStored(id))
+  return { cards, skipped }
 }
 
-export const saveQuestions = async (items: ExtractedQuestion[], folderId: number, subjectId?: number, control?: { signal?: AbortSignal; onSaved?: (id: number) => void }) => {
+export const saveQuestions = async (items: ExtractedQuestion[], folderId: number, subjectId?: number, control?: {
+  signal?: AbortSignal
+  batch?: { id: string; offset: number }
+  fromDocument?: (item: ExtractedQuestion) => boolean
+  onSaved?: (id: number) => void
+}) => {
   let error: string | undefined
   let warning: string | undefined
   const created: { id: number; item: ExtractedQuestion }[] = []
@@ -155,12 +154,14 @@ export const saveQuestions = async (items: ExtractedQuestion[], folderId: number
     try {
       control?.signal?.throwIfAborted()
       const question = await databaseService.addQuestion({
+        ...(control?.batch ? { importRow: { batch: control.batch.id, position: control.batch.offset + created.length } } : {}),
         content: item.question,
         options: item.options || '',
         answer: item.answer,
         question_type: normalizeType(item.question_type),
         folderId,
-        isAi: 1,
+        // 原文允许无答案，生成题继续使用原生层的 AI 空答案校验。
+        isAi: control?.fromDocument?.(item) ? 0 : 1,
         importance: item.importance,
         mastery: item.mastery,
         difficulty: item.difficulty,

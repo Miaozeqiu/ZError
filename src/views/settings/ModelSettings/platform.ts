@@ -28,6 +28,7 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
     selectedPlatform,
     selectedModel,
     selectedCategory,
+    loginRequired,
     isSelectedPlatformDisabled,
     showTestDialog,
     testDialogModelName,
@@ -199,6 +200,7 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
 
   const showModelContextMenuHandler = (event: MouseEvent, model: AIModel) => {
     event.preventDefault()
+    if (loginRequired.value) return
     claimExclusiveMenu('model-context-menu')
     // 三点按钮按控件位置展开，键盘触发也能正确定位；右键仍使用鼠标位置。
     const anchor = event.type === 'click' ? (event.currentTarget as HTMLElement | null)?.getBoundingClientRect() : undefined
@@ -270,12 +272,10 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
     }
   }
 
-  const updatePlatformEnabled = async () => {
-    if (selectedPlatform.value) {
+  const updatePlatformEnabled = async (enabled: boolean) => {
+    if (selectedPlatform.value && !loginRequired.value) {
       try {
-        await updatePlatform(selectedPlatform.value.id, {
-          enabled: selectedPlatform.value.enabled
-        })
+        await updatePlatform(selectedPlatform.value.id, { enabled })
       } catch (error) {
         console.error('更新平台启用状态失败:', error)
       }

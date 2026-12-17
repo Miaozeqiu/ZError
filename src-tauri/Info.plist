@@ -6,6 +6,8 @@
   <string>zh-Hans</string>
   <key>CFBundleAllowMixedLocalizations</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>ZError 使用麦克风，将你说的话转成 Agent 输入框中的文字。</string>
   <key>CFBundleLocalizations</key>
   <array>
     <string>zh-Hans</string>

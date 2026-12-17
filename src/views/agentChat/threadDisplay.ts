@@ -1,6 +1,7 @@
 import type { AgentChatMessage, AgentChatSession, AgentQuizAttempt, AgentQuizAttemptRef } from '../../services/agent/chat'
 import { isFileAttachment, isImageAttachment } from '../../services/agent/chat'
 import { formatQuizAttempt } from '../../services/agent/quizAttemptText'
+import { normalizeToolMessage } from '../../services/agent/toolMessage'
 import type { ImportStepPreview, ImportTaskStep } from '../../services/app/importTasks'
 import { getQuizCards, getQuizTitle, parseMarkdownQuizzes, parseQuizCards, stripMarkdownQuizzes, type QuizCard } from '../../utils/question/quizPractice'
 
@@ -14,14 +15,33 @@ export const reasoningLabel = (durationMs?: number) => {
   return `思考了 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
+export const isCompletedTask = (message: AgentChatMessage) => message.role === 'assistant' && message.kind !== 'tool'
+  && message.status === 'done' && message.run?.status === 'completed'
+  && (!message.taskOutcome || message.taskOutcome === 'completed')
+
+export const taskElapsedLabel = (message: AgentChatMessage) => {
+  const run = message.run
+  const first = run?.trace?.[0]
+  const startedAt = run?.startedAt ?? (first?.sequence === 1 && first.event === 'state' && first.code === 'running' ? first.at : undefined)
+  if (!run || startedAt == null || !Number.isFinite(startedAt) || !Number.isFinite(run.updatedAt) || run.updatedAt < startedAt) return ''
+  const seconds = Math.floor((run.updatedAt - startedAt) / 1000)
+  if (seconds < 1) return '用时不到 1 秒'
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60
+  const parts = [hours && `${hours}小时`, minutes && `${minutes}分钟`, seconds % 60 && `${seconds % 60}秒`]
+  return `用时 ${parts.filter(Boolean).join(' ')}`
+}
+
 export const quizCardsFor = (step: ImportTaskStep): QuizCard[] => {
   const stored = getQuizCards(step.id)
-  if (stored.length) return stored
-  return parseQuizCards(step.preview || [])
+  const preview = step.preview || []
+  // 旧网关可能在不同对话中复用调用 ID。只在题号与本次快照一致时使用全文缓存。
+  if (stored.length && (!preview.length || (stored.length === preview.length && preview.every((row, i) =>
+    row.question_id === stored[i]?.question_id && stored[i]?.question.startsWith(row.question || ''))))) return stored
+  return parseQuizCards(preview)
 }
 
 export const quizTitleFor = (step?: ImportTaskStep, stepId?: string) =>
-  getQuizTitle(step?.id || stepId || '', '') || step?.title || '练习'
+  step?.title || getQuizTitle(step?.id || stepId || '', '') || '练习'
 
 export const isBrowseQuizStep = (step?: ImportTaskStep) =>
   step?.name === 'list_campus_questions'
@@ -40,10 +60,10 @@ export const stepQuizCards = (message: AgentChatMessage) =>
     .filter((step) => isQuizStep(step))
     .flatMap((step) => quizCardsFor(step))
 
-export const displayAssistantContent = (message: AgentChatMessage) => {
-  const dumped = parseMarkdownQuizzes(message.content)
-  if (!dumped.length) return message.content
-  const stripped = stripMarkdownQuizzes(message.content, dumped)
+const displayAssistantText = (content: string) => {
+  const dumped = parseMarkdownQuizzes(content)
+  if (!dumped.length) return content
+  const stripped = stripMarkdownQuizzes(content, dumped)
   return stripped || '请在右侧练习页作答。'
 }
 
@@ -56,67 +76,51 @@ export const typeTagKind = (type?: string) => {
   return 'other'
 }
 
-export const visibleSteps = (steps: ImportTaskStep[]) => {
-  const items: ImportTaskStep[] = []
-  for (const step of steps) {
-    if (step.name === 'evaluate_study_progress') continue
-    const singleton = step.name === 'get_file_info' || step.name === 'list_folders'
-    const dup = singleton ? items.find((item) => item.name === step.name) : null
-    if (!dup) {
-      items.push(step)
-      continue
-    }
-    if (step.status === 'done' || step.status === 'failed') {
-      items[items.indexOf(dup)] = { ...dup, ...step, id: dup.id }
-    }
-  }
-  return items
-}
+// 每次调用有独立回执，连续工具调用由时间线分组展示。
+export const visibleSteps = (steps: ImportTaskStep[]) =>
+  steps.filter(step => step.name !== 'evaluate_study_progress')
 
-type ToolActivityGroup = { key: string; count: number; failed: number; running: boolean }
+type ToolActivityEntry = { key: string; message: AgentChatMessage; step: ImportTaskStep }
+type ToolActivityGroup = { key: string; entries: ToolActivityEntry[]; failed: number; running: boolean }
+type ToolActivityBlock = ToolActivityEntry & { type: 'step'; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
 
 export type AssistantTimelineBlock =
-  | { type: 'text'; key: string; content: string }
-  | { type: 'step'; key: string; step: ImportTaskStep; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
+  | { type: 'text'; key: string; content: string; process?: true }
+  | ToolActivityBlock
+
+const completedReply = (message: AgentChatMessage) => {
+  if (!isCompletedTask(message)) return undefined
+  const item = message.transcript?.at(-1)
+  if (item?.role !== 'assistant' || item.tool_calls?.length || typeof item.content !== 'string') return undefined
+  const content = item.content.trim()
+  const text = message.content.trimEnd()
+  return content && text.endsWith(content) ? { content, process: text.slice(0, -content.length) } : undefined
+}
 
 /** 按工具调用时的正文位置穿插显示，避免工具全部挤在最前面。 */
 export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineBlock[] => {
-  const content = displayAssistantContent(message)
+  message = normalizeToolMessage(message)
+  const reply = completedReply(message)
+  const content = displayAssistantText(reply ? reply.process : message.content)
   const steps = visibleSteps(message.steps || [])
-  if (!steps.length) {
-    return content ? [{ type: 'text', key: `${message.id}-text`, content }] : []
-  }
   const blocks: AssistantTimelineBlock[] = []
+  const appendText = (text: string, offset: number) => {
+    if (text.trim()) blocks.push({ type: 'text', key: `${message.id}-text-${offset}`, content: text, process: reply ? true : undefined })
+  }
+  const appendReply = () => {
+    if (reply) blocks.push({ type: 'text', key: `${message.id}-reply`, content: displayAssistantText(reply.content) })
+  }
   const appendStep = (step: ImportTaskStep) => {
-    const previous = blocks.at(-1)
-    if (step.kind === 'model' || previous?.type !== 'step' || previous.step.kind === 'model') {
-      blocks.push({ type: 'step', key: step.id, step })
-      return
-    }
-    if (!previous.group) {
-      previous.group = {
-        key: `${message.id}-tools-${previous.step.id}`, count: 1,
-        failed: Number(previous.step.status === 'failed'), running: previous.step.status === 'running',
-      }
-      previous.groupHead = previous.group
-    }
-    previous.group.count++
-    previous.group.failed += Number(step.status === 'failed')
-    previous.group.running ||= step.status === 'running'
-    blocks.push({ type: 'step', key: step.id, step, group: previous.group })
+    blocks.push({ type: 'step', key: `${message.id}-${step.id}`, message, step })
   }
   const hasAnchors = steps.some((step) => typeof step.atContentLength === 'number')
   if (!hasAnchors) {
     steps.forEach(appendStep)
-    if (content) blocks.push({ type: 'text', key: `${message.id}-text`, content })
+    appendText(content, 0)
+    appendReply()
     return blocks
   }
-  const sorted = [...steps].sort((a, b) => {
-    const sa = a.startedAt || 0
-    const sb = b.startedAt || 0
-    if (sa !== sb) return sa - sb
-    return String(a.id).localeCompare(String(b.id))
-  })
+  const sorted = [...steps].sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0))
   let lastAt = 0
   const anchors = sorted.map((step) => {
     const raw = step.atContentLength
@@ -127,24 +131,56 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
   let cursor = 0
   for (const { step, at } of anchors) {
     if (at > cursor) {
-      const text = content.slice(cursor, at)
-      if (text.trim()) blocks.push({ type: 'text', key: `${message.id}-text-${cursor}`, content: text })
+      appendText(content.slice(cursor, at), cursor)
       cursor = at
     }
     appendStep(step)
   }
-  if (cursor < content.length) {
-    blocks.push({
-      type: 'text',
-      key: `${message.id}-text-${cursor}`,
-      content: content.slice(cursor),
-    })
-  }
+  if (cursor < content.length) appendText(content.slice(cursor), cursor)
+  appendReply()
   return blocks
 }
 
-export const isThinking = (message: AgentChatMessage) =>
-  message.status === 'streaming' && message.waiting !== false
+export const threadTurns = (messages: AgentChatMessage[], hasFooter?: (message: AgentChatMessage) => boolean) => {
+  let previousTool: ToolActivityBlock | undefined
+  let previousReceipt = false
+  return messages.map(raw => {
+    const message = normalizeToolMessage(raw)
+    const timeline = message.role === 'assistant' ? assistantTimeline(message) : []
+    const receipt = message.kind === 'tool' && message.status !== 'stopped' && !message.reasoning
+      && timeline.length > 0 && timeline.every(block => block.type === 'step')
+    if (!receipt || !previousReceipt) previousTool = undefined
+    previousReceipt = receipt
+
+    for (const block of timeline) {
+      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length || isQuizStep(block.step)) {
+        previousTool = undefined
+        continue
+      }
+      if (previousTool) {
+        if (!previousTool.group) {
+          const { key, message, step } = previousTool
+          previousTool.group = {
+            key,
+            entries: [{ key, message, step }],
+            failed: Number(previousTool.step.status === 'failed'),
+            running: previousTool.step.status === 'running',
+          }
+          previousTool.groupHead = previousTool.group
+        }
+        const { key, message, step } = block
+        block.group = previousTool.group
+        block.group.entries.push({ key, message, step })
+        block.group.failed += Number(block.step.status === 'failed')
+        block.group.running ||= block.step.status === 'running'
+      }
+      previousTool = block
+    }
+    // 消息尾部的登录请求、错误等仍按原顺序出现在两组工具之间。
+    if (receipt && hasFooter?.(message)) previousTool = undefined
+    return { message, timeline, receipt }
+  })
+}
 
 export const visiblePreview = (step: ImportTaskStep): ImportStepPreview[] => {
   const items = step.preview || []

@@ -153,3 +153,31 @@ it('keeps choosing and pasting images available with a text-only Agent model', a
   root.querySelector<HTMLButtonElement>('.composer-image-notice button')!.click()
   expect(chooseVision).toHaveBeenCalledOnce()
 })
+
+it('运行中可分别补充、排队或终止，暂停的队列可继续或取消', async () => {
+  const queue = vi.fn(), steer = vi.fn(), stop = vi.fn(), resume = vi.fn(), cancel = vi.fn()
+  const props = reactive({
+    draft: '先不提交', threadPinned: true, composerFiles: [], composerImages: [], sending: true,
+    canSubmit: true, agentHasVision: false, agentModelLabel: '模型', composerPlaceholder: '发送消息',
+    contextUsagePercent: 0, contextCompacting: false, contextUsageLabel: '', contextRingDash: '',
+    contextUsageRows: [], contextTipNote: '', fileManagerLabel: '访达',
+    pendingTurns: [{ id: 'later', text: '完成后整理', steer: false }],
+  })
+  mount(() => h(Composer, { ...props, onQueue: queue, onSubmit: steer, onStop: stop,
+    onResumeQueue: resume, onCancelQueued: cancel }))
+  const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click()
+  click('.queue-action:not(.is-steer)')
+  expect(queue).toHaveBeenCalledOnce()
+  expect(steer).not.toHaveBeenCalled()
+  click('.is-steer')
+  expect(steer).toHaveBeenCalledOnce()
+  click('[aria-label="终止对话"]')
+  expect(stop).toHaveBeenCalledOnce()
+  props.sending = false
+  await nextTick()
+  expect(root.querySelector('.turn-queue')?.textContent).toContain('已暂停')
+  click('.queued-turn button:first-of-type')
+  expect(resume).toHaveBeenCalledOnce()
+  click('[aria-label="取消排队"]')
+  expect(cancel).toHaveBeenCalledWith('later')
+})

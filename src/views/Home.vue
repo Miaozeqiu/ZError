@@ -1,14 +1,16 @@
 <template>
-  <div class="home-page">
+  <div class="home-page workspace-panel">
     <HomeServerCard
       :server-running="serverRunning"
       :server-url="serverUrl"
       :is-toggling="isToggling"
       :network-open="networkOpen"
+      :custom-prompt-active="Boolean(settings.questionCustomPrompt?.trim())"
       @toggle-server="toggleServer"
       @open-ocs="openOCSConfig"
       @configure-port="configurePort"
       @open-model="openModelSelector"
+      @open-prompt="showCustomPrompt = true"
       @toggle-network="toggleNetworkAccess"
       @open-folder="openFolderPicker"
     />
@@ -27,6 +29,8 @@
       @close="closeRequestDetails"
       @retry-url-analysis="analyzeUrlQuestion"
     />
+
+    <CustomPromptDialog v-if="showCustomPrompt" @close="showCustomPrompt = false" />
 
     <!-- 端口配置对话框 -->
     <PortConfigDialog :show="showPortDialog" :current-port="configuredPort" @close="showPortDialog = false"
@@ -68,6 +72,8 @@ import HomeRequestLogs from './home/HomeRequestLogs.vue'
 import FolderPickerDialog from '../components/ui/FolderPickerDialog.vue'
 import ModelWarningDialog from './home/ModelWarningDialog.vue'
 
+const CustomPromptDialog = defineAsyncComponent(() => import('./home/CustomPromptDialog.vue'))
+
 const OCSConfigDialog = defineAsyncComponent(() => import('./home/OCSConfigDialog.vue').then(module => module.default))
 
 const HomeRequestDetails = defineAsyncComponent(() => import('./home/HomeRequestDetails.vue').then(module => module.default))
@@ -106,6 +112,7 @@ const {
   analyzeUrlQuestion,
 } = useQuestionServer()
 
+const showCustomPrompt = ref(false)
 const showPortDialog = ref(false)
 const showModelSelector = ref(false)
 const showNoModelDialog = ref(false)
@@ -232,13 +239,7 @@ useWorkspaceEvent('home', 'open-ocs-config', openOCSConfig)
 
 <style scoped>
 .home-page {
-  background-color: var(--bg-secondary);
-  border-radius: 4px;
-  height: calc(100% - 5px);
-  width: calc(100% - 5px);
-  margin: 0 2px 2px 0;
   padding: 20px;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 20px;

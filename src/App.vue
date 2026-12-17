@@ -28,6 +28,7 @@ const QuestionBank = defineAsyncComponent(() => import('./views/QuestionBank.vue
 const CampusWorkspace = defineAsyncComponent(() => import('./views/campus/CampusWorkspace.vue'));
 const Study = defineAsyncComponent(() => import('./views/Study.vue'));
 const Agent = defineAsyncComponent(() => import('./views/Agent.vue'));
+const Profile = defineAsyncComponent(() => import('./views/Profile.vue'));
 
 // 当前活跃的页面
 const activeTab = ref('home');
@@ -509,6 +510,10 @@ onUnmounted(() => {
           <Agent v-if="visitedWorkspaces.has('agent')" :active="activeTab === 'agent' || activeTab === 'import-tasks'" :browser-obscured="loginDialogVisible || showUpdateDialog" @open-folder="handleOpenQuestionFolder" />
         </div>
 
+        <div v-if="activeTab === 'profile'" class="content-view">
+          <Profile />
+        </div>
+
         <div v-show="activeTab === 'settings'" class="content-view">
           <Settings v-if="visitedWorkspaces.has('settings')" @open-question-folder="handleOpenQuestionFolder" />
         </div>
@@ -614,7 +619,7 @@ body {
   height: 100%;
   width: 100%;
   max-width: none;
-  background-color: var(--bg-tertiary, #f4f4f4);
+  background-color: var(--bg-sidebar);
 }
 
 .main-content {
@@ -632,8 +637,26 @@ body {
   height: 100%;
   flex: 1;
   overflow: hidden;
-  background-color: var(--bg-primary, #f4f4f4);
   position: relative;
+}
+
+/* 外壳负责绘制导航区的底色，各页面的内容面板负责自己的底色。 */
+html[data-window-backdrop="mica"] {
+  --mica-tint-opacity: 72%;
+  background-color: transparent;
+}
+
+html[data-window-backdrop="mica"][data-theme="dark"] {
+  --mica-tint-opacity: 86%;
+}
+
+html[data-window-backdrop="mica"] body,
+html[data-window-backdrop="mica"] #app {
+  background-color: transparent;
+}
+
+html[data-window-backdrop="mica"] .app-container {
+  background-color: color-mix(in srgb, var(--bg-sidebar) var(--mica-tint-opacity), transparent);
 }
 
 /* 确保所有页面组件占满容器并正确定位 */
@@ -690,7 +713,7 @@ body {
 
 
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, Inter, Avenir, Helvetica, Arial, sans-serif;
   font-size: 16px;
   line-height: 24px;
   font-weight: 400;

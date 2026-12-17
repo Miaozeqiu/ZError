@@ -46,6 +46,7 @@ pub fn set_owner(app: &AppHandle, id: &str, owner: &str) -> Result<ControlState,
     (next, changed)
   };
   if changed {
+    if owner == "user" { crate::app_browser::hide_agent_cursor(app, &next.session_id); }
     // Remove any old native text/IME focus before acknowledging Agent control.
     #[cfg(target_os = "macos")]
     if owner == "agent" && crate::cef_runtime::cef_enabled() {

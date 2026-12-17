@@ -83,6 +83,17 @@ it('只允许导出有界图片元素，不截取普通容器或密码控件', a
   expect(run({ action: 'image', selector: '#image' })).toMatchObject({ ok: false, reason: 'image_size' })
 })
 
+it('课程音频绑定同一文档中的音频元素，并排除临时媒体与登录页', () => {
+  document.body.innerHTML = '<audio title="http://cdn.example.test/source.mp3#duration=3"></audio><video src="https://cdn.example.test/video.mp3"></video>'
+  const args = { action: 'media_sources', selector: 'audio,video', sources: ['https://cdn.example.test/source.mp3'] }
+  expect(run(args)).toEqual({ ok: true })
+  expect(run({ ...args, sources: ['https://cdn.example.test/video.mp3'] })).toMatchObject({ ok: false, reason: 'media_changed' })
+  document.querySelector('audio')!.setAttribute('title', 'blob:https://cdn.example.test/example')
+  expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
+  document.body.insertAdjacentHTML('beforeend', '<input type="password">')
+  expect(run(args)).toMatchObject({ ok: false, reason: 'private_page' })
+})
+
 it('额外 DOM 属性只有通过原生凭据隔离后才投影，私密属性和值始终排除', () => {
   document.body.innerHTML = '<div id="row" data-course="42" onclick="openCourse(42)" value="private" style="color:red">课程</div>'
   const args = { action: 'query', selector: '#row', limit: 1, attributes: ['data-course','onclick','value','style'] }

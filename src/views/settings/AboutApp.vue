@@ -1,34 +1,32 @@
 <template>
-  <div class="about-app">
-    <div class="network-group">
-      <div class="group-title">应用信息</div>
-      <div class="app-info-item">
-        <div class="app-icon">
-          <img class="app-icon-image" src="/icons/favicon.ico" alt="logo">
+  <div class="about-app settings-form">
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">应用信息</h2>
+      <div class="setting-item">
+        <div class="setting-info app-info">
+          <img class="app-icon-image" src="/icons/favicon.ico" alt="">
+          <div>
+            <h3 class="setting-title">ZError</h3>
+            <p class="setting-description">版本 {{ currentVersion }} · 支持 OCS 的 AI 题库</p>
+          </div>
         </div>
-        <div class="app-details">
-          <h3 class="app-name">ZError</h3>
-          <p class="app-version">版本 {{ currentVersion }}</p>
-          <p class="app-description">支持OCS的AI题库</p>
-        </div>
-        <div class="app-actions">
+        <div class="setting-control app-actions">
           <span v-if="updateStatus" class="update-status" :class="updateStatusType">{{ updateStatus }}</span>
-          <button class="link-btn" :disabled="isCheckingUpdate" @click="checkForUpdatesManually">
+          <button type="button" class="settings-action" :disabled="isCheckingUpdate" @click="checkForUpdatesManually">
             {{ isCheckingUpdate ? '检查中...' : '检查更新' }}
           </button>
         </div>
       </div>
     </div>
 
-    <div class="network-group request-group">
-      <div class="group-title">请求记录</div>
+    <div class="network-group settings-group request-group">
+      <h2 class="settings-group-heading">请求记录</h2>
 
-
-      <div class="request-chart-layout">
+      <div class="setting-item">
         <div class="request-chart-card heatmap-card">
           <div class="request-heatmap-toolbar">
             <div class="request-heatmap-summary">
-              <p class="request-card-subtitle toolbar-subtitle">最近 365 天请求记录分布</p>
+              <p class="setting-description toolbar-subtitle">最近 365 天请求记录分布</p>
               <div class="heatmap-legend" aria-label="请求频次图例">
                 <div class="heatmap-legend-scale">
                   <span
@@ -40,7 +38,7 @@
                 </div>
               </div>
             </div>
-            <button class="link-btn" :disabled="isLoadingRequestStats" @click="loadRequestLogs">
+            <button type="button" class="settings-action" :disabled="isLoadingRequestStats" @click="loadRequestLogs">
               {{ isLoadingRequestStats ? '刷新中...' : '刷新记录' }}
             </button>
           </div>
@@ -107,13 +105,11 @@
             <span class="request-heatmap-total">总请求数：{{ totalRequestCount }}</span>
           </div>
         </div>
-
       </div>
-
     </div>
 
-    <div class="network-group">
-      <div class="group-title">网站和社区</div>
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">网站和社区</h2>
 
       <div class="setting-item">
         <div class="setting-info">
@@ -148,8 +144,8 @@
 
     </div>
 
-    <div class="network-group">
-      <div class="group-title">开源</div>
+    <div class="network-group settings-group">
+      <h2 class="settings-group-heading">开源</h2>
 
       <div class="setting-item">
         <div class="setting-info">
@@ -175,7 +171,7 @@
           <p class="setting-description">本项目基于 MIT License 开源</p>
         </div>
         <div class="setting-control">
-          <a href="https://mit-license.org/" target="_blank" class="link-btn">MIT License</a>
+          <a href="https://mit-license.org/" target="_blank" class="settings-action">MIT License</a>
         </div>
       </div>
 
@@ -188,7 +184,7 @@
           <p class="setting-description">开启开发者调试工具，用于问题诊断和性能分析</p>
         </div>
         <div class="setting-control">
-          <button class="link-btn" @click="openDebugPanel">打开调试面板</button>
+          <button type="button" class="settings-action" @click="openDebugPanel">打开调试面板</button>
         </div>
       </div>
     </div>
@@ -745,3 +741,42 @@ const openDebugPanel = async () => {
 </script>
 
 <style scoped src="./AboutApp.css"></style>
+
+<style scoped>
+.app-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-icon-image {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+
+.app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-inline-size: min(240px, 100%);
+}
+
+.update-status {
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.update-status.success {
+  color: var(--color-success, #16a34a);
+}
+
+.update-status.error {
+  color: var(--color-danger, #dc2626);
+}
+</style>

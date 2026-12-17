@@ -65,6 +65,7 @@ export async function getAIResponses(folderId?: number): Promise<AIResponse[]> {
 }
 
 export async function getPaginatedQuestions(params: {
+  practiceOnly?: boolean;
   folderId?: number;
   pendingCorrectionOnly?: boolean;
   page: number;
@@ -103,7 +104,15 @@ export async function getPaginatedQuestions(params: {
       responses = responses.filter(response => (response.difficulty || 0) === difficulty);
     }
 
+    if (params.practiceOnly) {
+      responses = responses.filter(item => item.question.trim() && item.answer?.trim() && !item.is_pending_correction)
+    }
     responses.sort((a, b) => {
+      if (params.practiceOnly) {
+        const priority = (level?: number | null) => level === 1 ? -1 : (level || 0)
+        const delta = priority(a.mastery) - priority(b.mastery)
+        if (delta) return delta
+      }
       const aTime = new Date(a.create_time || '').getTime();
       const bTime = new Date(b.create_time || '').getTime();
       return sortOrder === 'asc' ? aTime - bTime : bTime - aTime;
@@ -122,6 +131,7 @@ export async function getPaginatedQuestions(params: {
 
   try {
     return await invoke<PaginatedAIResponses>('get_paginated_questions', {
+      practiceOnly: params.practiceOnly,
       folderId: folderId ?? null,
       pendingCorrectionOnly,
       page,
@@ -370,7 +380,7 @@ export async function moveQuestionToFolder(questionId: number, targetFolderId: n
 
 // 添加新题目
 
-export async function addQuestion(questionData: { content: string; options?: string; answer: string; question_type?: string; folderId: string | number; isAi?: number; importance?: number; mastery?: number; difficulty?: number }): Promise<AIResponse> {
+export async function addQuestion(questionData: { importRow?: { batch: string; position: number }; content: string; options?: string; answer: string; question_type?: string; folderId: string | number; isAi?: number; importance?: number; mastery?: number; difficulty?: number }): Promise<AIResponse> {
   const folderId = typeof questionData.folderId === 'string' ? parseInt(questionData.folderId) : questionData.folderId;
   
   if (!isTauri()) {
@@ -394,6 +404,7 @@ export async function addQuestion(questionData: { content: string; options?: str
   try {
     // Rust Command: add_question(content, options, answer, question_type, folder_id, is_ai)
     const newQuestion = await invoke<AIResponse>('add_question', {
+      importRow: questionData.importRow,
       content: questionData.content,
       options: questionData.options || null,
       answer: questionData.answer,

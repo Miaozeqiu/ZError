@@ -1,27 +1,44 @@
 import { databaseService } from '../../app/database'
 import { associateQuestionsToKnowledge, notifyQuestionKnowledgeUpdated, type QuestionKnowledgeHint } from '../../study/questionKnowledge'
 import { resolveQuizTitle, saveQuizCards, saveQuizTitle } from '../../../utils/question/quizPractice'
-import { parseCampusQuestionIds, resolveCampusQuizCards } from '../campusSession'
+import { resolveCampusQuizCards } from '../campusSession'
 import { pickPracticeCards, resolveQuizCards, saveQuestions } from '../quizTools'
 import { lastStudyFocus } from '../studyHelpers'
 import type { ChatToolHandler } from '../toolContext'
-import { resolveFolder } from '../toolShared'
+import { resolveWriteFolder } from '../toolShared'
 
 export const presentQuiz: ChatToolHandler = async ({ call, args, ctx }) => {
-  const campusQuiz = await resolveCampusQuizCards(ctx.sessionId, args)
-  let cards = campusQuiz.cards
-  if (!cards.length) cards = await resolveQuizCards(args)
+  const hasFolder = args.folder_id != null || Boolean(args.folder_name)
+  let folder
+  try {
+    folder = hasFolder ? await resolveWriteFolder(args.folder_id, args.folder_name) : null
+  } catch (error) {
+    return JSON.stringify({ error: error instanceof Error ? error.message : '无法解析练习文件夹' })
+  }
+  if (hasFolder && !folder) return JSON.stringify({ error: '没有找到指定的练习文件夹，请先 list_folders 核对。' })
+
+  // 只在没有点名题目或试卷时自动抽题。显式来源缺失不能改用其他题库或手写内容。
+  const campus = args.paper_id != null || args.campus_question_ids != null || args.campus_question_id != null
+    || (Array.isArray(args.questions) && args.questions.some(item => item?.campus_question_id != null))
+    || (args.paper_name && args.question_ids == null && !args.questions?.length)
+  const campusQuiz = campus ? await resolveCampusQuizCards(ctx.sessionId, args) : undefined
+  if (campusQuiz && !campusQuiz.cards.length) {
+    return JSON.stringify({ error: '没有找到指定的校园题或试卷。先 list_campus_questions，再把 campus_question_ids 或 paper_id 传给 present_quiz。' })
+  }
+  const local = campusQuiz ? undefined : await resolveQuizCards(args, folder?.id)
+  if (local?.error) return JSON.stringify({ error: local.error })
+  const skipped = local?.skipped || []
+  const notice = skipped.length ? '未出示' + skipped.map(row => `第 ${row.question_id} 题（${row.reason}）`).join('、') + '。' : ''
+  let cards = campusQuiz?.cards ?? local?.cards ?? []
+  if (!cards.length && (args.question_ids != null || args.question_id != null || args.questions?.length)) {
+    return JSON.stringify({ error: notice || '未找到指定范围内可练习的题目，请核对题号、文件夹及答案。', skipped })
+  }
   if (!cards.length) {
     const count = Math.min(10, Math.max(1, Number(args.count) || 5))
-    const folder = args.folder_id != null ? await resolveFolder(args.folder_id, args.folder_name) : null
     cards = await pickPracticeCards(ctx.sessionId, count, folder?.id)
   }
   if (!cards.length) {
-    return JSON.stringify({
-      error: parseCampusQuestionIds(args).length || args.paper_id
-        ? '没有找到这些校园题。先 list_campus_questions，再把 campus_question_ids 或 paper_id 传给 present_quiz。'
-        : '没有可出示的题目。请先 list_questions，或传入 question_ids。',
-    })
+    return JSON.stringify({ error: '没有可出示的题目。请先 list_questions，或传入 question_ids。' })
   }
   const subjectId = ctx.studySubjectId()
   const focus = subjectId ? lastStudyFocus.get(subjectId) : undefined
@@ -36,7 +53,6 @@ export const presentQuiz: ChatToolHandler = async ({ call, args, ctx }) => {
     parent_name: card.parent_name || defaultParent || undefined,
     subject_id: card.subject_id || subjectId,
   }))
-  const folder = args.folder_id != null ? await resolveFolder(args.folder_id, args.folder_name) : null
   const existingHints: QuestionKnowledgeHint[] = []
   for (let index = 0; index < cards.length; index += 1) {
     const card = cards[index]
@@ -105,13 +121,14 @@ export const presentQuiz: ChatToolHandler = async ({ call, args, ctx }) => {
   }
   const title = resolveQuizTitle({
     ...args,
-    title: args.title || campusQuiz.title,
-    paper_name: args.paper_name || campusQuiz.title,
+    title: args.title || campusQuiz?.title,
+    paper_name: args.paper_name || campusQuiz?.title,
   }, cards)
   saveQuizCards(call.id, cards)
   saveQuizTitle(call.id, title)
   return JSON.stringify({
     presented: cards.length,
+    ...(skipped.length ? { skipped } : {}),
     title,
     questions: cards.map((card) => ({
       question_id: card.question_id,
@@ -124,7 +141,7 @@ export const presentQuiz: ChatToolHandler = async ({ call, args, ctx }) => {
         || card.node_name
         || card.knowledge_point,
     })),
-    message: `已出示 ${cards.length} 道可点选练习，作答会记到关联知识点。现在直接用一两句话收尾，不要再调用任何工具，也不要再列出选项。`,
+    message: notice + `已出示 ${cards.length} 道可点选练习，作答会记到关联知识点。现在直接用一两句话收尾，不要再调用任何工具，也不要再列出选项。`,
   })
 }
 

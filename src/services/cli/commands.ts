@@ -39,7 +39,8 @@ export async function dispatchCli(method: string, params: unknown, assertActive:
   validateCliRequest(method, params)
   // 仅在 JSON 校验边界进行类型转换；处理函数参数类型由定义推导。
   const input = params as CliParams<typeof method>
-  const sessionId = ['agent.run', 'tools.run', 'browser.open'].includes(method) && 'sessionId' in input ? input.sessionId : undefined
+  const sessionId = ['agent.workflow_upgrade', 'agent.workflow_submissions'].includes(method) && 'id' in input
+    ? input.id : ['agent.run', 'tools.run', 'browser.open'].includes(method) && 'sessionId' in input ? input.sessionId : undefined
   const key = typeof sessionId === 'string' ? sessionId : method.startsWith('server.') && method !== 'server.status' ? 'server' : undefined
   const operation = key ? (sessions.get(key) || Promise.resolve()).catch(() => undefined).then(() => execute(method, input, assertActive)) : execute(method, input, assertActive)
   if (key) sessions.set(key, operation)

@@ -1,9 +1,12 @@
+import { applyQuestionCustomPrompt } from './customPrompt'
 import type { AIModel } from '../model/config'
 import { resolveExecutableModelJsCode, resolveRuntimeModelId } from '../model/protocol'
 import { resolveModelOutputLimit } from '../model/contextBudget'
 import { createBuiltinProvider } from '../model/providers'
 import { secureFetch } from '../security/secureFetch'
 import { buildAnswerChatMessages } from '../../utils/answer/answerFewShot'
+import type { PlaceholderMultimodalPart } from '../../utils/answer/imagePlaceholders'
+import { executeVisionModelWithAutoUpscale } from './visionImage'
 import { modelApi, settingsApi } from './deps'
 import {
   assertSuccessfulModelResponse,
@@ -138,14 +141,17 @@ export const getReasoningContentValue = (payload: any): string => {
 }
 
 
-export const callModelWithStreaming = async (
+// 图片题和它的总结都使用自己的 ANSWER 格式，跳过普通题的 JSON 例题。
+export type ModelQuery = string | { content: string | PlaceholderMultimodalPart[] }
 
+export const callModelWithStreaming = async (
   model: AIModel,
-  query: string,
+  query: ModelQuery,
   requestId: string,
   onChunk?: (content: string) => void,
   onReasoning?: (text: string) => void,
-  searchContext?: string
+  searchContext?: string,
+  useCustomPrompt = true
 ) => {
   if (isRequestCancelled(requestId)) {
     throw createCancelledRequestError()
@@ -169,14 +175,16 @@ export const callModelWithStreaming = async (
   }
 
   // 构建测试输入数据（普通答题注入典型例题多轮对话）
-  const chatMessages = buildAnswerChatMessages(query)
+  const chatMessages = typeof query === 'string' ? buildAnswerChatMessages(query) : [{ role: 'user', content: query.content }]
   if (searchContext) {
     const lastUserMessage = [...chatMessages].reverse().find(message => message.role === 'user')
-    if (lastUserMessage) lastUserMessage.content = `${searchContext}\n\n${lastUserMessage.content}`
+    if (lastUserMessage) lastUserMessage.content = Array.isArray(lastUserMessage.content)
+      ? [{ type: 'text', text: searchContext }, ...lastUserMessage.content]
+      : `${searchContext}\n\n${lastUserMessage.content}`
     else chatMessages.push({ role: 'user', content: searchContext })
   }
   const testInput: any = {
-    messages: chatMessages,
+    messages: useCustomPrompt ? applyQuestionCustomPrompt(chatMessages, settings.questionCustomPrompt) : chatMessages,
     model: runtimeModelId,
     stream: true,
     tools: []
@@ -259,7 +267,10 @@ export const callModelWithStreaming = async (
 
       while (true) {
         // 执行模型调用
-        const result = await processModel(testInput, config, tauriFetch, abortController.signal)
+        const result = typeof query !== 'string' && Array.isArray(query.content)
+          ? await executeVisionModelWithAutoUpscale(processModel, testInput, config, tauriFetch, abortController.signal)
+          : await processModel(testInput, config, tauriFetch, abortController.signal)
+        if (isRequestCancelled(requestId)) throw createCancelledRequestError()
         transport.assertSuccess()
 
         assertSuccessfulModelResponse(result)
@@ -269,6 +280,7 @@ export const callModelWithStreaming = async (
             let toolCalls: any[] = []
 
             for await (const chunk of result) {
+              if (isRequestCancelled(requestId)) throw createCancelledRequestError()
               assertSuccessfulModelResponse(chunk)
               if (chunk.tool_calls) {
                 for (const tc of chunk.tool_calls) {
@@ -355,6 +367,8 @@ export const callModelWithStreaming = async (
                 ? result.content
                 : JSON.stringify(result)
             const reasoning = typeof result === 'string' ? '' : getReasoningContentValue(result)
+            if (!response?.trim()) throw new Error('模型返回空内容')
+            assertSuccessfulModelResponse(response)
 
             if (reasoning) {
               if (onReasoning) {

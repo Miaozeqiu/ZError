@@ -155,7 +155,7 @@ export const STUDY_GRAPH_TOOLS = [
       name: 'delete_subject',
       description: '删除学习科目及其知识图谱。必须用户明确要求删除科目时才调用。',
       parameters: {
-        type: 'object',
+        type: 'object', additionalProperties: false,
         properties: {
           subject_id: { type: 'integer' },
           subject_name: { type: 'string' },

@@ -34,6 +34,10 @@ echo NSIS setup.exe not found
 exit /b 1
 
 :found
+echo Checking packaged frontend startup...
+node scripts/test-windows-frontend.mjs
+if errorlevel 1 exit /b 1
+
 echo ==> Sign %SETUP%
 call npm run tauri -- signer sign --private-key-path "%KEY%" --password= "%SETUP%"
 if errorlevel 1 (

@@ -143,7 +143,7 @@ export const runBrowserTask = async (input: {
 
   const url = peekAppBrowserUrl(browserId) || listAppBrowsers().find((item) => item.id === browserId)?.url || ''
   const profile = getActiveAgentProfile()
-  const catalog = getEnabledSkillCatalog()
+  const catalog = getEnabledSkillCatalog('browser')
   const caps = hostCapabilitiesFor(url)
   const tools = assembleBrowserTools({
     url,
@@ -154,7 +154,6 @@ export const runBrowserTask = async (input: {
     buildBrowserSystemPrompt({ catalog }),
     profile.systemOverlay.trim() ? `【附加规则】\n${profile.systemOverlay.trim()}` : '',
     promptOf(kind),
-    `【子任务】${kind}：${goal}`,
   ].filter(Boolean).join('\n\n')
 
   const releaseIfHeld = () => {

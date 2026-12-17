@@ -54,6 +54,15 @@
               <span class="tooltip">选择模型</span>
             </div>
             <div class="tooltip-container">
+              <button class="config-btn prompt-config" type="button" aria-label="自定义提示词"
+                :class="{ active: customPromptActive }" @click="$emit('open-prompt')">
+                <svg width="20" height="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                  <path d="M4 4h16v12H9l-5 4V4Z M8 8h8 M8 12h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <span class="tooltip">自定义提示词{{ customPromptActive ? '（已启用）' : '' }}</span>
+            </div>
+            <div class="tooltip-container">
               <button class="config-btn network-config" :class="{ active: networkOpen }" @click="$emit('toggle-network')">
                 <svg width="20" height="20" viewBox="0 0 1544 1024" xmlns="http://www.w3.org/2000/svg">
                   <path
@@ -95,6 +104,7 @@ defineProps<{
   serverUrl: string
   isToggling: boolean
   networkOpen: boolean
+  customPromptActive?: boolean
 }>()
 
 defineEmits<{
@@ -102,6 +112,7 @@ defineEmits<{
   'open-ocs': []
   'configure-port': []
   'open-model': []
+  'open-prompt': []
   'toggle-network': []
   'open-folder': []
 }>()
@@ -341,12 +352,11 @@ defineEmits<{
   height: 32px;
   position: relative;
   display: inline-block;
-  transition: all 0.3s ease;
 }
 
 .tooltip {
   position: absolute;
-  bottom: 0;
+  top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
   padding: 0.3em 0.6em;
@@ -358,7 +368,7 @@ defineEmits<{
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: all 0.3s ease;
+  transition: opacity 150ms ease, visibility 150ms ease;
   z-index: 1000;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
   border: 1px solid rgba(0, 0, 0, 0.1);
@@ -377,10 +387,9 @@ defineEmits<{
   border-top: 1px solid rgba(0, 0, 0, 0.1);
 }
 
-.tooltip-container:hover .tooltip {
-  bottom: -160%;
+.tooltip-container:hover .tooltip,
+.tooltip-container:focus-within .tooltip {
   opacity: 1;
   visibility: visible;
-  pointer-events: auto;
 }
 </style>

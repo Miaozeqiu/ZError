@@ -1,5 +1,9 @@
-import { composePrompt } from './core/prompt'
-import { newRun, runRecoveryContext, classifyFailure, transitionRun } from './core/run'
+import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
+import { grantAttachments } from './attachmentGrants'
+import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
+import { estimateTextTokens } from '../model/contextBudget'
+import { recoveryMode } from './taskGoals'
+import { newRun, classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
@@ -22,9 +26,8 @@ import {
   newChatSelected,
   persistSoon,
   patchMessage,
-  sessionFolders,
-  sessionAttachment,
   sessionIsStreaming,
+  stopChat,
   sessions,
   setChatStudySubject,
   activeChat,
@@ -38,16 +41,16 @@ import {
   scheduleStudyProgressEval,
   shouldAutoEvalStudy,
   studyStatePrefix,
-  toMultimodalUserContent,
 } from './chatStudy'
 import { packAgentPanel } from '../platform/panelAccess'
 import type { AgentChatAttachment, AgentChatMessage, AgentQuizAttemptRef, AgentQuizOptionQuote } from './chatTypes'
 import { formatQuizOptionQuotes } from './quizAttemptText'
 import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
-import { isFileAttachment, isFolderAttachment, isImageAttachment } from './folderTokens'
+import { isFileAttachment, isImageAttachment } from './folderTokens'
 import { buildModelHistory } from './modelHistory'
-import { browserWorkflowInstructions, buildAgentSystemPrompt } from './prompts'
+import { additionalTopics, promptTopics } from './promptScope'
+import { browserWorkflowForTurn, topicInstructions, siteToolWorkflowInstructions } from './prompts'
 import { redactObject, redactText } from '../security/secretRedaction'
 import { redactNative } from '../security/secureStore'
 import { runAgentTurnLoop } from './subagent/runtime'
@@ -89,7 +92,7 @@ const prepareTurn = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T>
 export const sendChatMessage = async (
   text: string,
   files?: AgentChatAttachment[],
-  options?: { sessionId?: string; assistantId?: string; kind?: 'watch'; modelText?: string; quizAttemptRef?: AgentQuizAttemptRef; quizOptionQuotes?: AgentQuizOptionQuote[] },
+  options?: { sessionId?: string; assistantId?: string; kind?: 'watch'; steer?: boolean; whileBusy?: 'steer' | 'queue'; modelText?: string; quizAttemptRef?: AgentQuizAttemptRef; quizOptionQuotes?: AgentQuizOptionQuote[] },
 ) => {
   initializeChatRuntime()
   let content = redactText(text.trim(), { unboundSiteCredentials: options?.kind !== 'watch' })
@@ -104,19 +107,26 @@ export const sendChatMessage = async (
     : options?.sessionId ? liveSession(options.sessionId) : activeChat.value
   if (!session) return
   const sessionId = session.id
-  if (sessionIsStreaming(sessions.value.find((item) => item.id === sessionId))) return
+  if (sessionIsStreaming(session) || chatAborts.has(sessionId)) {
+    if (options?.whileBusy && !options.kind && chatAborts.has(sessionId)) {
+      const steer = options.whileBusy === 'steer'
+      enqueueTurn(sessionId, { text: content, files, quotes: quizOptionQuotes, steer })
+      if (steer && !chatAborts.get(sessionId)?.signal.aborted) stopChat(sessionId, 'steer')
+    }
+    return
+  }
   const debug = (entry: Record<string, unknown>) =>
     logAgentDebug(sessionId, { kind: 'browser', ...entry })
 
 
   const abort = new AbortController()
   chatAborts.set(sessionId, abort)
-  const attachments = files?.length ? files : undefined
+  const attachments = files?.length ? files.map(file => ({ ...file })) : undefined
 
   const modelFacing = String(options?.modelText || '').trim()
   const modelText = () => [modelFacing || content, quizOptionQuotes && formatQuizOptionQuotes(quizOptionQuotes)].filter(Boolean).join('\n\n')
   const userMessage: AgentChatMessage = {
-    id: `user-${Date.now()}`,
+    id: `user-${crypto.randomUUID()}`,
     role: 'user',
     content,
     kind: options?.kind,
@@ -127,13 +137,13 @@ export const sendChatMessage = async (
     steps: [],
     status: 'done',
   }
-  const latestRunMessage = [...session.messages].reverse().find(message => message.role === 'assistant' && message.run)
-  const recoveryMessage = options?.kind !== 'watch' && /^(?:请|帮我)?(?:继续|接着|恢复|重试|再试)/.test(content) && latestRunMessage?.run?.status !== 'completed' ? latestRunMessage : undefined
-  const recovery = recoveryMessage?.run
-  const assistantId = options?.assistantId || `assistant-${Date.now()}`
+  const mode = options?.kind === 'watch' ? 'new' : recoveryMode(content, options?.steer)
+  const priorTask = turnRecovery(session.messages, mode)
+  const { recoveryMessage, recovery, changedGoal, checkpoint } = priorTask
+  const assistantId = options?.assistantId || `assistant-${crypto.randomUUID()}`
   const assistantMessage: AgentChatMessage = {
     id: assistantId,
-    run: { ...newRun(assistantId, Date.now(), recovery), goalMessageId: recovery?.goalMessageId || userMessage.id },
+    run: { ...newRun(assistantId, Date.now(), checkpoint), usedBrowser: false, goalMessageId: recovery?.goalMessageId || userMessage.id },
     todos: recoveryMessage?.todos?.map(todo => ({ ...todo })),
     role: 'assistant',
     content: '',
@@ -158,6 +168,7 @@ export const sendChatMessage = async (
         || titleText
     }
     live.updatedAt = Date.now()
+    if (changedGoal) live.todos = undefined
     if (attachments?.length) {
       live.attachments = [
         ...attachments.filter((item) => !isImageAttachment(item)),
@@ -177,6 +188,9 @@ export const sendChatMessage = async (
 
   try {
     await prepareTurn(abort.signal, () => chatStoreReady)
+    if (attachments?.some(isFileAttachment) && options?.kind !== 'watch') {
+      await prepareTurn(abort.signal, () => grantAttachments(sessionId, attachments, abort.signal))
+    }
     const safeContent = await prepareTurn(abort.signal, () => redactNative(content, { unboundSiteCredentials: options?.kind !== 'watch' }))
     if (quizOptionQuotes?.length) {
       const quotes = quizOptionQuotes
@@ -203,48 +217,28 @@ export const sendChatMessage = async (
     const compacted = splitCompactedHistory(sessions.value.find((item) => item.id === sessionId))
     const history = buildModelHistory(
       compacted.kept.filter((message) => message.id !== assistantId && message.id !== userMessage.id),
-      (message) => toMultimodalUserContent(`【消息ID：${message.id}】\n${message.modelContent || message.content}`, message.attachments),
+      current.skipHistoryImages,
     )
     const browserId = String(sessions.value.find((item) => item.id === sessionId)?.browserId || '').trim()
     const isBrowserChat = Boolean(browserId)
     const profile = getActiveAgentProfile()
     const skillCatalog = getEnabledSkillCatalog()
-    const baseSystemPrompt = buildAgentSystemPrompt({ catalog: skillCatalog })
+    const promptBody = modelText()
+    const topics = promptTopics(promptBody, current, attachments, recovery?.goalMessageId)
     const overlay = String(profile.systemOverlay || '').trim()
     const [studyPrefix, browserPrefix] = await prepareTurn(abort.signal, () => Promise.all([
       studyStatePrefix(sessionId), isBrowserChat ? browserStatePrefix(sessionId) : Promise.resolve(''),
       websiteRepositoryHosts().catch(() => undefined),
     ]))
     const envBlock = [studyPrefix, browserPrefix].filter(Boolean).join('\n').trim()
-    const promptFolders = (() => {
-      const seen = new Set<number>()
-      const folders: AgentChatAttachment[] = []
-      for (const item of [...(attachments || []), ...sessionFolders(sessionId)]) {
-        if (!isFolderAttachment(item) || item.folderId == null || seen.has(item.folderId)) continue
-        seen.add(item.folderId)
-        folders.push(item)
-      }
-      return folders
-    })()
     const { modelConfigManager } = await import('../model/config')
     await prepareTurn(abort.signal, () => modelConfigManager.ready)
-    const providerIndex = modelConfigManager.getSettings().platforms.map(platform => ({ id: platform.id, name: platform.name }))
-    const originalGoal = recovery?.goalMessageId ? liveSession(sessionId)?.messages.find(message => message.id === recovery.goalMessageId)?.content || '' : ''
-    const turnSystemPrompt = composePrompt([
-      { id: 'core', priority: 0, trust: 'system', text: baseSystemPrompt },
-      { id: 'browser-workflow', priority: 1, trust: 'system', text: isBrowserChat ? browserWorkflowInstructions : '' },
-      { id: 'profile', priority: 10, trust: 'system', text: overlay ? `【附加规则】\n${overlay}` : '' },
-      { id: 'providers', priority: 20, trust: 'context', text: `【API Key 服务索引】provider_id：search/exa=Exa 搜索，search/deepseek=DeepSeek 搜索；模型平台 ${JSON.stringify(providerIndex)}。这里只包含配置标识，不含密钥。` },
-      { id: 'summary', priority: 30, trust: 'context', text: contextSummaryPrompt(compacted.summary) },
-      { id: 'recovery', priority: 40, trust: 'context', text: [runRecoveryContext(recovery), originalGoal ? `原任务目标（当前用户消息优先）：${originalGoal}` : ''].filter(Boolean).join('\n') },
-      { id: 'environment', priority: 50, trust: 'context', text: envBlock },
-    ])
-    const currentFiles = attachments?.length ? attachments.filter(isFileAttachment)
-      : (liveSession(sessionId)?.attachments || []).filter(isFileAttachment)
-    const rememberedFile = !attachments?.length ? sessionAttachment(sessionId) : null
-    const fileContext = currentFiles.length ? currentFiles : rememberedFile ? [rememberedFile] : []
-    const promptBody = modelText()
-    const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, [...promptFolders, ...fileContext])}`
+    const turnSystemPrompt = turnSystemContext({
+      topics, catalog: skillCatalog, overlay, platforms: modelConfigManager.getSettings().platforms,
+      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, current.messages, compacted.kept),
+      environment: envBlock,
+    })
+    const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, turnAttachments(current, attachments))}`
     const images = (attachments || []).filter((item) => isImageAttachment(item) && item.imageUrl)
     const userContent = images.length
       ? [
@@ -267,6 +261,8 @@ export const sendChatMessage = async (
       assistantId,
       abort,
       modelPrompt,
+      taskText: promptBody,
+      browserPrefixTokens: estimateTextTokens(browserPrefix),
       userContent,
       history,
       systemPrompt: turnSystemPrompt,
@@ -276,19 +272,26 @@ export const sendChatMessage = async (
       liveContext: async () => {
         const current = sessions.value.find(item => item.id === sessionId)
         const id = liveBrowserId()
-        if (!id) return ''
+        const assistant = current?.messages.find(message => message.id === assistantId)
+        const steps = assistant?.steps || []
+        const extra = topicInstructions(additionalTopics(topics, steps, !!id))
+        if (!id) return extra
         const url = peekAppBrowserUrl(id) || ''
-        const refs = await loadLiveExploreRefs(id, url)
-        return (isBrowserChat ? '' : browserWorkflowInstructions + '\n') + formatBrowserLiveContext({
+        const workflow = browserWorkflowForTurn(currentTools(), steps)
+        const preferSiteTools = workflow === siteToolWorkflowInstructions
+        const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
+        return [extra, workflow, formatBrowserLiveContext({
           url,
           sessionId,
-          todos: current?.todos || [],
+          todos: assistant?.todos ?? current?.todos ?? [],
+          todosInTaskContext: Boolean(assistant?.todos?.length),
           panel: packAgentPanel(id),
           browserId: id,
           role: 'parent',
           refs,
+          preferSiteTools,
           liveChapter: browserChapterContext(sessionId, id, url),
-        })
+        })].filter(Boolean).join('\n')
       },
       maxRounds: 80,
       timeoutMs: 15 * 60 * 1000,
@@ -337,7 +340,7 @@ export const sendChatMessage = async (
     const finished = sessions.value
       .find((item) => item.id === sessionId)
       ?.messages.find((message) => message.id === assistantId)
-    if (finished && loop.taskOutcome !== 'blocked') {
+    if (finished && (!loop.taskOutcome || loop.taskOutcome === 'completed')) {
       const auto = shouldAutoEvalStudy(sessionId, finished)
       if (auto.yes) {
         scheduleStudyProgressEval({
@@ -374,10 +377,28 @@ export const sendChatMessage = async (
     if (drawingGraph || studyGraphStream.value?.streaming) {
       if (liveId == null || id == null || liveId === id) finishStudyGraphStream(id)
     }
-    if (chatAborts.get(sessionId) === abort) chatAborts.delete(sessionId)
-    flushAllWatchAfterTurn(sessionId)
+    const owner = chatAborts.get(sessionId) === abort
+    if (owner) chatAborts.delete(sessionId)
     persistSoon(true)
+    if (owner) {
+      const reply = liveSession(sessionId)?.messages.find(row => row.id === assistantId)
+      const done = reply?.status === 'done' && reply.run?.status === 'completed'
+        && (!reply.taskOutcome || reply.taskOutcome === 'completed')
+      const entry = reply && nextQueuedTurn(sessionId, done)
+      if (entry) void dispatchQueuedTurn(sessionId, entry)
+      else flushAllWatchAfterTurn(sessionId)
+    }
   }
+}
+
+const dispatchQueuedTurn = (sessionId: string, entry: PendingTurn): Promise<void> =>
+  sendChatMessage(entry.text, entry.files, { sessionId, steer: entry.steer, quizOptionQuotes: entry.quotes })
+
+export const resumeQueuedTurn = async (sessionId: string) => {
+  const session = liveSession(sessionId)
+  if (!session || sessionIsStreaming(session) || chatAborts.has(sessionId)) return
+  const entry = nextQueuedTurn(sessionId, false, true)
+  if (entry) await dispatchQueuedTurn(sessionId, entry)
 }
 
 const bindChatWatch = () => bindAllWatchAgents({

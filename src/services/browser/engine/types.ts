@@ -88,6 +88,7 @@ export type ActResult = {
   domChanged?: boolean
   focusChanged?: boolean
   hint?: string
+  input?: 'native' | 'dom_events'
   title?: string
   snapshot?: string
   frameId?: string
@@ -98,7 +99,7 @@ export type ActResult = {
   requiresRefresh?: boolean
 }
 
-export type ActOp = 'click' | 'fill' | 'ready' | 'dblclick' | 'rightclick'
+export type ActOp = 'click' | 'fill' | 'ready' | 'dblclick' | 'rightclick' | 'hover'
 
 /** 先轮询 locate，可点后再 CDP 真鼠标。not_found/hidden/covered/unstable 重试；ambiguous/disabled 立刻失败。 */
 export const ACT_TIMEOUT_MS = 8000

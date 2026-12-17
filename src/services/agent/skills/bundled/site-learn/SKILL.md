@@ -16,7 +16,12 @@ metadata:
 
 自建网站图标：从当前网页的 `link[rel~="icon"]`、`apple-touch-icon` 或真实品牌 logo 读取图片地址，用 `new URL(href, document.baseURI).href` 转为完整地址，再调用 `set_website_icon(icon_url=完整地址)` 保存。同一网站的各个域名共用图标。在线网站使用仓库提供的图标。
 
-写法见 [references/workflow.md](references/workflow.md)。
+优先使用本站已验证的流程。缺少步骤时，用 `read_agent_skill_file` 传入 `skill_id="site-learn"` 和对应的 `path`，按需读取。
+
+- [登录和退出](references/login.md) — 安全表单、协议确认、头像菜单。
+- [视频排障](references/video.md) — 播放停滞、刷新条件和监控恢复。
+- [导航与表单](references/navigation.md) — 入口定位、身份核对、控件失效和提交核验。
+- [记录经验](references/workflow.md) — 快捷入口、写入范围和版本校验。
 
 ## 快捷入口
 

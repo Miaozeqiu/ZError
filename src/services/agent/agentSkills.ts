@@ -1,3 +1,4 @@
+import { getAgentPolicy } from './agentPolicy'
 import { createSkillGitHubInstaller } from './skills/skillGitHubInstaller'
 import { createSkillConfigStorage } from './skills/skillConfigStorage'
 import { redactNative } from '../security/secureStore'
@@ -43,12 +44,14 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
     editable: true,
     name: '学习通',
     description: CHAOXING_SKILL_DESCRIPTION,
+    catalogHint: '登录、视频和作业',
     triggerHint: '用户要登录、刷课、播视频、做学习通作业或章节测验时，先 read_agent_skill(chaoxing)。',
     defaultEnabled: true,
     scope: 'browser',
   },
   'campus-bank': {
     name: '校园题库',
+    catalogHint: '课程、试卷和上传',
     description: '查看、搜索、上传与编辑校园题库试卷和题目。',
     triggerHint: '用户问校园题、学校课、试卷，或要上传/改校园题库时，先 read_agent_skill(campus-bank)。',
     defaultEnabled: true,
@@ -56,6 +59,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'question-import': {
     name: '题库导入',
+    catalogHint: '文件识题',
     description: '从附带文件或导入任务识别题目并写入本地/校园题库。',
     triggerHint: '用户要求导入、识别、收录或从文件提取题目时，先 read_agent_skill(question-import)。',
     defaultEnabled: true,
@@ -63,6 +67,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'knowledge-graph': {
     name: '知识图谱',
+    catalogHint: '绘制和定位',
     description: '查看、绘制、补改、聚焦或打开学习页的科目知识图谱。',
     triggerHint: '用户要画图、补章/节、聚焦或打开图谱时，先 read_agent_skill(knowledge-graph)。',
     defaultEnabled: true,
@@ -70,6 +75,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'quiz-practice': {
     name: '练习与讲评',
+    catalogHint: '出题和订正',
     description: '出练习题、讲评作答、复习错题，以及查看练习记录。',
     triggerHint: '用户要出题、练习、订正或讲评时，先 read_agent_skill(quiz-practice)。',
     defaultEnabled: true,
@@ -77,6 +83,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'folder-admin': {
     name: '题库文件夹',
+    catalogHint: '整理和移动',
     description: '查看、新建、重命名、移动或删除题库文件夹，以及移动题目、改指标、挂知识点。',
     triggerHint: '用户要整理文件夹、挪题或改题目指标时，先 read_agent_skill(folder-admin)。',
     defaultEnabled: true,
@@ -85,6 +92,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   'site-graph': {
     editable: true,
     name: '网站图谱',
+    catalogHint: '节点和跳转',
     description: '改正网站节点、边、网址规则。用图谱工具一条条改，会自动保存。',
     triggerHint: '用户要改网站图谱，或任务中网址对不上节点、缺边、新站点没图时，先 read_agent_skill(site-graph)。',
     defaultEnabled: true,
@@ -93,6 +101,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   'site-learn': {
     editable: true,
     name: '网站经验',
+    catalogHint: '流程和入口',
     description: '查找和保存各网站的导航步骤、页面结构和本地快捷入口。站点文件位于 sites/<主网站域名>/SKILL.md。',
     triggerHint: '需要查找或记录快捷入口，或在网站中摸索及更新流程时，使用 site-learn。',
     defaultEnabled: true,
@@ -100,6 +109,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'skill-edit': {
     name: '编辑 Skill',
+    catalogHint: '读写和恢复',
     description: '列出、阅读、改写或恢复 Agent Skill 文件。先读这个 Skill，写文件细则在 references/edit.md。',
     triggerHint: '用户要改 Skill、问失败原因或要优化流程时，先 read_agent_skill(skill-edit)。',
     defaultEnabled: true,
@@ -517,7 +527,8 @@ export const getEnabledSkillCatalog = (scope?: AgentKindScope, allowedIds?: stri
   getEnabledSkillItems(scope, allowedIds).map((item) => ({
     id: item.id,
     name: item.name,
-    description: item.description,
+    description: item.builtin && !item.customized
+      ? BUILTIN_SKILLS[item.id]?.catalogHint ?? item.description : item.description,
   }))
 )
 
@@ -677,14 +688,17 @@ export const readAgentSkillFileContent = async (id: string, relativePath: string
     }
     return content == null ? null : { id, path, content, write_scope: 'website_files' as const, hint: nextSkillFileHint(id, path, [path]) }
   }
-  const files = await listSkillFiles(id)
+  // 通用参考文件随应用提供，读取时无需枚举所有网站仓库。保留本地覆盖优先级。
+  const bundledReference = id === 'site-learn' && path.startsWith('references/')
+    ? readBuiltinSkillFileRaw(id, path) : null
+  const files = bundledReference != null ? [path] : await listSkillFiles(id)
   if (!files.includes(path)) return null
   let content: string | null = null
   if (path === SKILL_MAIN_FILE) {
     content = await readSkillMarkdownRaw(id)
   } else if (item.builtin) {
     content = await readOverrideSkillFile(id, path)
-    if (content == null) content = readBuiltinSkillFileRaw(id, path)
+    if (content == null) content = bundledReference ?? readBuiltinSkillFileRaw(id, path)
   } else {
     content = await readInstalledSkillFile(id, path)
   }
@@ -850,6 +864,7 @@ export const saveSkillFileContent = async (id: string, relativePath: string, con
   if (isParserScriptPath(path)) throw new Error('不要写解析脚本。把步骤写进 sites/<主网站域名>/SKILL.md。')
   const text = String(await redactNative(redactObject(String(content ?? ''))))
   const repository = await resolveWebsiteRepositoryTarget(id, path)
+  if (options?.agentWrite && getAgentPolicy().writeSkills === 'deny') throw new Error('当前策略禁止修改 Skill 文件')
   if (repository && options?.agentWrite) {
     if (repository.path !== SKILL_MAIN_FILE) throw new Error(WEBSITE_REPOSITORY_READ_ONLY)
     if (!options.repositoryVersion) throw new Error('请先读取本站 SKILL.md，并将 repository_version 填入 base_version。')
@@ -981,6 +996,7 @@ export const resetSkillFileContent = async (id: string, relativePath: string, op
   const writeError = skillFileWriteError(id, relativePath || SKILL_MAIN_FILE)
   if (writeError) throw new Error(writeError)
   const repository = await resolveWebsiteRepositoryTarget(id, path)
+  if (options?.agentWrite && getAgentPolicy().writeSkills === 'deny') throw new Error('当前策略禁止修改 Skill 文件')
   if (repository && options?.agentWrite) throw new Error(WEBSITE_REPOSITORY_READ_ONLY)
   if (repository && id !== 'chaoxing') {
     await repositoryForHost(repository.host).reset(repository.path)

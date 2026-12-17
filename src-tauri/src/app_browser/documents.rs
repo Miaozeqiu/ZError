@@ -310,6 +310,19 @@ impl Engine {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn cdp_frame_url(frame: &Value) -> String {
+    let url = frame["url"].as_str().unwrap_or_default();
+    // CDP reports the fragment separately. Preserve the exact URL so hash
+    // navigation invalidates scoped document references as expected.
+    match frame["urlFragment"].as_str() {
+        Some(fragment) if fragment.starts_with('#') && !url.is_empty() && !url.contains('#') => {
+            format!("{url}{fragment}")
+        }
+        _ => url.to_owned(),
+    }
+}
+
 #[cfg(any(windows, test))]
 fn flatten(tree: &Value, rows: &mut Vec<Document>, depth: usize) -> Result<(), String> {
     if depth > 16 || rows.len() >= 128 {
@@ -323,7 +336,7 @@ fn flatten(tree: &Value, rows: &mut Vec<Document>, depth: usize) -> Result<(), S
     rows.push(Document {
         frame_id: text("id"),
         loader_id: text("loaderId"),
-        url: text("url"),
+        url: cdp_frame_url(frame),
         session: None,
     });
     for child in tree["childFrames"].as_array().into_iter().flatten() {
@@ -521,7 +534,7 @@ pub(super) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
     };
     if matches!(
         action,
-        "query" | "glyphs" | "value" | "image" | "compare" | "media_read" | "media_wait"
+        "query" | "glyphs" | "value" | "image" | "compare" | "media_read" | "media_wait" | "media_sources"
     ) {
         let fresh = if let Some(engine) = &engine {
             engine.documents().await?
@@ -555,6 +568,7 @@ fn validate_action(args: &Value) -> Result<(), String> {
                 | "fill"
                 | "fill_secret"
                 | "media_read"
+                | "media_sources"
                 | "media_play"
                 | "media_pause"
                 | "media_mute"
@@ -582,6 +596,19 @@ fn validate_action(args: &Value) -> Result<(), String> {
             .is_some_and(|n| (1..=40).contains(&n))
     {
         return Err("读取数量无效".into());
+    }
+    if args.get("textLimit").is_some_and(|value| {
+        args["action"] != "query" || args["limit"] != 1
+            || !value.as_u64().is_some_and(|limit| (1..=12_000).contains(&limit))
+    }) {
+        return Err("文档文本长度无效".into());
+    }
+    if args["action"] == "media_sources" && !args["sources"].as_array().is_some_and(|sources| {
+        (1..=13).contains(&sources.len()) && sources.iter().all(|source| {
+            source.as_str().is_some_and(|value| !value.is_empty() && value.len() <= 2048)
+        })
+    }) {
+        return Err("音频列表无效".into());
     }
     if matches!(args["action"].as_str(), Some("fill" | "compare"))
         && !args["text"].as_str().is_some_and(|s| s.len() <= 8192)
@@ -749,8 +776,10 @@ mod tests {
     fn frame_tree_is_bounded_and_keeps_loader_identity() {
         let mut rows = Vec::new();
         flatten(&json!({"frame":{"id":"root","loaderId":"one","url":"https://academy.example/"},
-            "childFrames":[{"frame":{"id":"child","loaderId":"two","url":"https://academy.example/lesson"}}]}), &mut rows, 0).unwrap();
+            "childFrames":[{"frame":{"id":"child","loaderId":"two","url":"https://academy.example/lesson","urlFragment":"#unit-1"}}]}), &mut rows, 0).unwrap();
         assert_eq!(rows[1].loader_id, "two");
+        assert_eq!(rows[1].url, "https://academy.example/lesson#unit-1");
+        assert!(select(&rows, &json!({"document":{"frameId":"child","loaderId":"two","url":"https://academy.example/lesson#unit-2"}}), "academy.example").is_err());
         assert!(flatten(&json!({"frame":{"id":"bad"}}), &mut rows, 0).is_err());
     }
 }

@@ -1,4 +1,5 @@
 import { fileImportToolHandlers } from './toolHandlers/fileImport'
+import { synthesizeSpeech } from './toolHandlers/speech'
 import { SUBAGENTS_ENABLED, SUBAGENT_DISABLED_HINT } from './subagent/enabled'
 import { protectCredentials } from './credentialTools'
 import { redactObject } from '../security/secretRedaction'
@@ -18,6 +19,12 @@ import { getAgentPolicy } from './agentPolicy'
 import { campusWriteDenial } from './campusPolicy'
 import { requestAgentApproval } from './agentApproval'
 import { noteFailAttempt, shouldBlockRepeatFail } from './failGate'
+import { priorActionReceipts } from './taskCompletion'
+import { accountControl, hasLogoutControl, observeAccountPage, webOrigin } from './logoutObservation'
+import { logoutGoal } from './taskGoals'
+import { stepReceipt } from './core/receipt'
+import { listCachedPageRefs } from '../browser/engine/refs'
+import { cachedPageSnap } from '../browser/engine/pageSnap'
 import { collectFinishEvidence, judgeFinish } from './finishGate'
 import { intentFromTodoItems, setBrowserTaskIntent } from './browserTask'
 import { withBrowserAutomation } from '../browser/control'
@@ -28,39 +35,40 @@ import { canonicalSkillToolName } from './skillToolNames'
 import { WEBSITE_REPOSITORY_READ_ONLY, websiteRepositoryTarget } from './websiteRepositoryTarget'
 import { experienceHostForPage, websiteRepositoryHosts } from './websiteRepository'
 
-const ensureApproved = async (
+const approveSkillChange = async (
   ctx: ChatToolContext,
-  kind: 'submit' | 'write_skill',
   title: string,
   detail: string,
 ) => {
   const policy = getAgentPolicy()
-  const mode = kind === 'submit' ? policy.submit : policy.writeSkills
+  const mode = policy.writeSkills
   if (mode === 'allow') return { ok: true as const }
   if (mode === 'deny') {
     return {
       ok: false as const,
       result: JSON.stringify({
-        error: kind === 'submit' ? '当前策略禁止提交作业' : '当前策略禁止写入 Skill 文件',
+        ok: false, error: '当前策略禁止写入 Skill 文件',
         denied: true,
       }),
     }
   }
   const allow = await requestAgentApproval({
-    sessionId: ctx.sessionId,
-    kind,
+    sessionId: ctx.parentSessionId || ctx.sessionId,
+    kind: 'write_skill',
     title,
     detail,
     signal: ctx.abort,
   })
-  if (allow) return { ok: true as const }
+  ctx.abort.throwIfAborted()
+  if (allow && getAgentPolicy().writeSkills !== 'deny') return { ok: true as const }
   return {
     ok: false as const,
-    result: JSON.stringify({ error: '用户拒绝了这次操作', denied: true }),
+    result: JSON.stringify({ ok:false, error: '用户拒绝了这次操作', denied: true }),
   }
 }
 
 const CHAT_TOOL_HANDLERS: Record<string, ChatToolHandler> = {
+  synthesize_speech: synthesizeSpeech,
   ...folderToolHandlers,
   ...fileImportToolHandlers,
   ...campusToolHandlers,
@@ -181,7 +189,7 @@ export const executeChatTool = async (input: {
     const id = target.skillId
     let path = target.path
     if (id === 'site-learn') {
-      const host = await siteLearnHost(ctx)
+      const host = path.startsWith('references/') ? '' : await siteLearnHost(ctx)
       const placed = placeSiteLearnPath(path, host)
       if (placed.error) return JSON.stringify({ error: placed.error, path: placed.path })
       path = placed.path
@@ -255,9 +263,8 @@ export const executeChatTool = async (input: {
     }
     if (repository && !String(args.base_version || '').trim()) return JSON.stringify({ ok: false, id, path,
       error: '请读取本站 SKILL.md 的 local_experience，并将 repository_version 填入 base_version；现有经验已保留。' })
-    const approved = await ensureApproved(
+    const approved = await approveSkillChange(
       ctx,
-      'write_skill',
       repository ? '保存网站本地经验' : '写入 Skill 文件',
       `${id} / ${path || 'SKILL.md'}`,
     )
@@ -272,20 +279,37 @@ export const executeChatTool = async (input: {
   }
 
   if (call.name === 'reset_agent_skill_file') {
-    const { resetAgentSkillFile } = await import('./agentSkills')
-    return JSON.stringify(await resetAgentSkillFile(
-      String(args.skill_id || '').trim(),
-      String(args.path || '').trim() || undefined,
-    ))
+    const { resetAgentSkillFile, isSkillEditable } = await import('./agentSkills')
+    const {skillId, path} = resolveWebsiteSkillTarget(String(args.skill_id || '').trim(), String(args.path || '').trim() || 'SKILL.md')
+    await websiteRepositoryHosts()
+    if (websiteRepositoryTarget(skillId, path)) return JSON.stringify({ ok: false, error: WEBSITE_REPOSITORY_READ_ONLY })
+    if (!isSkillEditable(skillId)) return JSON.stringify({ ok: false, error: '此 Skill 为只读或不存在，不能恢复' })
+    const approved = await approveSkillChange(ctx, '重置 Skill 文件', skillId + ' / ' + path + '，将清除本地修改。')
+    if (!approved.ok) return approved.result
+    return JSON.stringify(await resetAgentSkillFile(skillId, path))
   }
 
   if (browserId && call.name === 'browser_site_graph') {
-    const { applySiteGraphPatch } = await import('../browser/siteGraphCore')
+    const { applySiteGraphPatch, findLiveSite } = await import('../browser/siteGraphCore')
     const { isOnlineSiteGraph, persistSiteGraph, presentSiteGraphPatch } = await import('../browser/siteGraphSave')
     await websiteRepositoryHosts()
     const state = await import('../browser/appBrowser').then((mod) => mod.getBrowserState(browserId).catch(() => null))
     const url = String(state?.url || '')
     const action = String(args.action || '').trim()
+    if (!['get','list'].includes(action)) {
+      const siteId = String(args.siteId || '').trim()
+      const site = findLiveSite(siteId, url)
+      const host = String(args.host || (action === 'upsert_site' && siteId) || site?.host || websitePrimaryHost(url))
+      if ((site && (action !== 'upsert_site' || siteId) && isOnlineSiteGraph(site)) || isOnlineSiteGraph({id: siteId, host})) {
+        return JSON.stringify({ok: false, error: '在线仓库或自定义 HTTP 接口中的图谱为只读'})
+      }
+      const previous = JSON.stringify(site)
+      const approved = await approveSkillChange(ctx, '修改网站图谱', [host, action, args.id || args.label].filter(Boolean).join(' / '))
+      if (!approved.ok) return approved.result
+      if (ctx.browserId() !== browserId || JSON.stringify(findLiveSite(siteId, url)) !== previous) {
+        return JSON.stringify({ok: false, denied: true, error: '确认期间站点或图谱已变化，请重新读取'})
+      }
+    }
     const result = applySiteGraphPatch(args, { url, readonlySite: isOnlineSiteGraph })
     let saved: { skillId: string; path: string } | undefined
     let saveError = ''
@@ -331,21 +355,23 @@ export const executeChatTool = async (input: {
   if (browserId && call.name.startsWith('browser_')) {
     try {
       const gateSession = ctx.parentSessionId || ctx.sessionId
+      const { liveSession } = await import('./chatStore')
+      const session = liveSession(ctx.sessionId)
+      const current = session?.messages.find(message => message.id === ctx.assistantId)
+      const currentSteps = current?.steps || []
+      const goal = session?.messages.find(message => message.role === 'user' && message.id === current?.run?.goalMessageId)
+      const logout = logoutGoal(goal?.content)
       noteToolRoundForTodo(
         gateSession,
         Boolean((ctx.getTodos?.() || []).length),
         call.name === 'browser_todo',
       )
       if (call.name === 'browser_finish') {
-        const { liveSession } = await import('./chatStore')
-        const session = liveSession(ctx.sessionId)
-        const current = session?.messages.find(message => message.id === ctx.assistantId)
-        const currentSteps = current?.steps || []
-        const goal = session?.messages.find(message => message.role === 'user' && message.id === current?.run?.goalMessageId)
         const evidence = await collectFinishEvidence(browserId, gateSession, {
           todos: ctx.getTodos?.() || [],
           role: ctx.role || 'parent',
           steps: currentSteps,
+          prior: priorActionReceipts(session, ctx.assistantId),
           completion: args.completion,
           goalText: goal?.content,
         })
@@ -368,6 +394,21 @@ export const executeChatTool = async (input: {
       if (blocked.block) {
         return JSON.stringify({ ok: false, error: blocked.hint, failGate: true })
       }
+      const click = call.name === 'browser_click' || call.name === 'browser_click_text'
+      const hover = call.name === 'browser_hover'
+      const refs = logout && (click || hover) ? listCachedPageRefs(browserId) : []
+      const control = refs.length ? accountControl(call.name, args, refs) : undefined
+      const origin = control ? webOrigin(cachedPageSnap(browserId)?.url) : ''
+      if (click && control?.menu && !control.logout && !hasLogoutControl(refs)
+        && !currentSteps.some(step => {
+          const hit = stepReceipt(step).accountAction
+          return step.name === 'browser_hover' && step.status === 'done' && hit?.kind === 'account_hover'
+            && hit.browserId === browserId && hit.origin === origin && hit.locator === control.locator
+        })) {
+        return JSON.stringify({ ok: false, reason: 'verification_required', dispatched: false,
+          error: '先悬停账户入口，检查是否出现退出菜单。点击这个入口可能会跳转到个人资料。',
+          nextTool: 'browser_hover', ref: control.ref })
+      }
       const execute = () => executeBrowserTool({
         name: call.name,
         args,
@@ -376,6 +417,7 @@ export const executeChatTool = async (input: {
         signal: ctx.abort,
         wait: waitWithAbort(ctx.abort),
         onNavigation: ctx.onBrowserNavigation,
+        currentBrowser: ctx.browserId,
         role: ctx.role,
         jobId: ctx.jobId,
       })
@@ -385,8 +427,17 @@ export const executeChatTool = async (input: {
       }
       let ok = true
       try {
-        const parsed = JSON.parse(raw) as { ok?: boolean; error?: unknown }
+        const parsed = JSON.parse(raw) as Record<string, unknown>
         ok = parsed.ok !== false && !parsed.error
+        if (logout && call.name === 'browser_get_page' && ok && !parsed.empty && !parsed.snapshotStale && typeof parsed.snapshot === 'string' && parsed.snapshot.trim()) {
+          const accountOrigin = webOrigin(parsed.url)
+          if (accountOrigin) raw = JSON.stringify({ ...parsed, accountOrigin, accountPage: observeAccountPage(parsed.snapshot) })
+        }
+        if (ok && origin && (hover && control?.menu || click && control?.logout && args.button !== 'right')) {
+          raw = JSON.stringify({ ...parsed, accountAction: hover
+            ? { kind: 'account_hover', origin, browserId, locator: control?.locator }
+            : { kind: 'logout', origin, browserId } })
+        }
       } catch {
         ok = !/^\s*\{/.test(raw)
       }

@@ -30,6 +30,7 @@ zerror models select --json '{"id":"模型ID","role":"agent"}'
 zerror accounts list
 zerror websites list
 zerror websites install --json '{"url":"https://网站域名/"}'
+zerror websites install --json '{"host":"example.com","url":"http://127.0.0.1:8819/experience.json"}'
 zerror server start
 zerror folders list
 zerror questions search --json '{"keyword":"商业伦理","page":1,"pageSize":20}'
@@ -39,7 +40,10 @@ zerror agent status 对话ID
 zerror agent stop 对话ID
 zerror browser list
 zerror browser open https://example.com
+'{"sessionId":"对话ID","id":"当前标签ID"}' | zerror call browser.show --json -
 ```
+
+指定 `host` 时，`websites install` 使用提供的经验 JSON 地址。软件会先校验网站域名与运行包，再保存这个网站的经验来源。
 
 `config set` 支持主题、语言、保存开关、题目显示、模型超时与重试次数、网络端口与局域网开关，以及搜索供应商和密钥等常用设置。窗口布局、账号、模型和仓库等有独立数据结构的设置通过各自命令管理。设置成功返回前会等待安全存储写入完成，桌面界面同步更新。界面自动保存和 CLI 共用文档写入队列；写入期间发生的其他修改会保留，同字段的较晚界面修改优先，并在回执前持久化。
 
@@ -72,13 +76,67 @@ zerror browser open https://example.com
 ```sh
 zerror tools list --json '{"url":"https://网站域名/"}'
 zerror tools run --json '{"name":"list_folders","args":{}}' --wait
+zerror tools run --json '{"name":"get_file_info","file":"/absolute/path/题库.docx","args":{}}' --wait
+zerror agent run "查看附件的题型和数量" --json '{"file":"/absolute/path/题库.docx"}' --wait
 zerror tools run --json '{"sessionId":"浏览器所属对话ID","name":"browser_get_page","args":{}}' --wait
 zerror tools result 对话ID
 ```
 
+`agent run` 和文档类 `tools run` 使用顶层 `file` 附加文件。继续读取时使用同一 `sessionId` 和回执的 `args.file_id`，模型参数不接受 `args.path`。切换会话、重启软件或授权过期后需要重新附加文件。
+
+通过 `tools run` 删除目录或学习科目时，必须显式传入顶层 `confirm=true` 和对应的 `args.folder_id` 或 `args.subject_id`。删除前请核对目标及影响范围。
+
 `tools run` 直接执行指定工具，不需要模型先决定调用。它仍创建对话内任务，并复用工具 schema 校验、策略、凭据隔离、用户接管、执行预算和操作回执。网站业务能力由已安装的 Open 编译包提供；内部 `browser_package_read/act` 不对 CLI 开放。需提交审批、登录输入或验证码处理的任务会在软件中继续，`agent status` 返回相应等待状态。
 
+用户已授权单次网站提交时，核对 `agent status` 返回的 `submission.title` 和 `submission.detail`，再用 `agent.confirm_submission` 传入当前对话的 `id`、`messageId`、`approvalId` 和 `confirm=true`。每张卡只可确认一次。网站处理结果仍需查看原任务回执。
+
 `browser open` 返回标签 ID 和所属对话 ID，后续工具调用传入该 `sessionId`。先读取页面，再使用快照中的 ref 或已观察到的目标进行操作；写入结果须重新读取核对，异常回执不得直接重试。`agent status` 为有限长度的近期消息预览；完整快照或截图使用 `tools result` 获取，超过接口大小限制时会明确报错。
+
+### 切换已保存流程的版本
+
+热更新只影响新任务，恢复流程默认使用原版本。开发时先确认两个版本对检查点状态的解释一致，再在原标签空闲时执行以下命令。使用 `browser_workflows` 的 `list` 回执获取原版本，用 `websites refresh` 的回执获取目标版本。
+
+```powershell
+'{"id":"对话ID","workflowId":"检查点ID","revision":"原版本","targetRevision":"已安装版本"}' | zerror call agent.workflow_upgrade --json -
+```
+
+命令保留原参数和检查点状态，不运行网页操作。仅支持同来源、同站点、同工具、参数兼容且宿主能力未扩大的版本。切换后原有提交授权失效，需要按新版本重新设置。不要在提交结果还未核对时切换。
+
+用户明确允许时，可在升级请求中用 `enableOptions` 列出要开启的新增可选布尔参数，例如 `["skip_surveys"]`。原版本已有的参数、非布尔参数和未声明的名称都会被拒绝。
+
+### 已保存流程的自动提交
+
+用户已授权整个流程自动提交时，可在对话空闲时用 `browser_workflows` 的 `list` 回执定位检查点，再用 CLI 设置按钮文字。以下示例只配置该检查点，保持任务暂停。
+
+```powershell
+'{"id":"对话ID","workflowId":"检查点ID","revision":"检查点版本","labels":["提交","确定","发布"]}' | zerror call agent.workflow_submissions --json -
+```
+
+`labels` 传空数组可撤销。授权只在原对话、标签页、站点、账号配置和绑定版本的前台主流程中生效。工具必须声明提交操作，宿主会检查按钮文字和当前主文档。协议、批量填写和严格模式不使用这项授权。流程完成或被删除后授权一同移除。该命令不启动或恢复任务。
+
+### Windows 本地语音合成
+
+Agent 可按需加载 `synthesize_speech`。每段文本对应一个 WAV 文件，文件顺序与 `texts` 一致。以下 PowerShell 命令使用本机英文音色生成两段示范音频。
+
+```powershell
+'{"name":"synthesize_speech","args":{"language":"en-US","texts":["Classic of Tea","tea ceremony"]}}' | zerror tools run --json - --wait
+```
+
+支持 `en-US` 和 `zh-CN`，系统需有对应的桌面音色。每批 1 至 16 段，每段最多 300 字符，共不超过 1600 字符。`rate` 的取值为 -5 至 5，默认 0。`play=true` 会在本机依次试听，整批最多 240 字符。回执用 `directory` 和 `clips[].file` 标出缓存位置，`duration_ms` 为时长，`played` 为成功试听的段数。工具不读取麦克风，也不会上传音频。
+
+### Windows 网页合成语音输入
+
+主 Agent 按需加载 `browser_speech_input`。仅在用户要求且目标接受合成音频时使用。页面可能在按录音键后立即上传，先确认用途。当前支持安全上下文的主页面、点击时调用的纯音频 `getUserMedia`。不切换系统麦克风，不影响其他标签。严格模式下不可准备输入。
+
+在本地提供 `testdata/browser/fixtures/speech-input.html`，用 ZError 打开该测试页，再将以下示例的来源和会话替换为实际值。测试页禁用真实麦克风，只在本机录制和回放。
+
+```powershell
+'{"sessionId":"会话ID","name":"browser_speech_input","args":{"action":"arm","origin":"http://127.0.0.1:18937","selector":"#record","text":"Classic of Tea","language":"en-US"}}' | zerror tools run --json - --wait
+```
+
+- `armed` 后 30 秒内点击指定录音按钮，网页需在点击后 4 秒内请求音频。多个匹配项用 `nth` 指定，按 DOM 顺序从 1 开始。每句最多 300 字符，合成 WAV 的 Base64 最多 2160000 字符。长音频在同一文档分段传输，收到整段后才准备录音。
+- 同一会话传 `action="status"` 或 `action="cancel"` 及原 `origin` 查看或取消。网页会显示合成提示。录完、取消、超时或离开页面时释放资源。
+- `ended` 仅表示合成流播放结束。核对网页的录音时长、回放和提交回执。合成输入不能作为本人朗读的证明。
 
 ## 数据与删除
 

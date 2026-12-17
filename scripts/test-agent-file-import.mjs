@@ -45,8 +45,8 @@ const cli = (args, input) => new Promise((resolve, reject) => {
 });
 const call = (method, params = {}) => cli(['call', method, '--json', '-'], params);
 let sessionId;
-const tool = async (name, args) => {
-  const task = await cli(['tools', 'run', '--wait', '--timeout', '90', '--json', '-'], { ...(sessionId ? { sessionId } : {}), name, args });
+const tool = async (name, args, file) => {
+  const task = await cli(['tools', 'run', '--wait', '--timeout', '90', '--json', '-'], { ...(sessionId ? { sessionId } : {}), name, args, file });
   sessionId = task.id; sessions.add(sessionId);
   const receipt = await call('tools.result', { id: task.id, messageId: task.messageId });
   assert.equal(receipt.status, 'done', receipt.error);
@@ -57,11 +57,12 @@ try {
   await call('config.set',{key:'questionImport.saveMode',value:'ask'});
   const tools = await call('tools.list');
   assert.ok(tools.some(tool => tool.function.name === 'run_file_script'));
-  const info = await tool('get_file_info', { path: fixture });
+  const info = await tool('get_file_info', {}, fixture);
+  assert.ok(info.file_id && info.file_id !== fixture, '必须返回当前会话的文件 ID');
   assert.equal(info.type, 'Word');
-  const sample = await tool('read_range', { path: fixture, start:0, end:45 });
+  const sample = await tool('read_range', { file_id: info.file_id, start:0, end:45 });
   assert.ok(sample.content.length > 0); checks.push('原生 DOCX 读取与分页');
-  const parsed = await tool('run_file_script', { path: fixture, code: script });
+  const parsed = await tool('run_file_script', { file_id: info.file_id, code: script });
   assert.equal(parsed.count, expected); assert.equal(parsed.saved, 0); assert.equal(parsed.missing_answers, 0);
   assert.ok(JSON.stringify(parsed).length < 2500); checks.push(`脚本解析 ${expected} 道题，返回小体积结果引用`);
   const folderId = (await call('folders.add', { name:`文件导入回归 ${Date.now()}` })).id; folders.add(folderId);
@@ -110,9 +111,9 @@ try {
       let name, args;
       if (saved) { /* 有真实保存回执后才结束模型回合。 */ }
       else if (parsed) { name='save_questions'; args={result_id:parsed.result_id,folder_id:third}; }
-      else if (results.some(result => result.content && result.unit)) { name='run_file_script'; args={path:fixture,code:script}; }
-      else if (results.some(result => result.type === 'Word')) { name='read_range'; args={path:fixture,start:0,end:45}; }
-      else if (results.some(result => Array.isArray(result.loaded))) { name='get_file_info'; args={path:fixture}; }
+      else if (results.some(result => result.content && result.unit)) { name='run_file_script'; args={code:script}; }
+      else if (results.some(result => result.type === 'Word')) { name='read_range'; args={start:0,end:45}; }
+      else if (results.some(result => Array.isArray(result.loaded))) { name='get_file_info'; args={}; }
       else { name='load_agent_tools'; args={names:['get_file_info','read_range','run_file_script','save_questions']}; }
       assert.ok(!name || input.tools.some(tool => tool.function.name === name), '必须先发现工具才能调用');
       const delta = name ? { role:'assistant',tool_calls:[{index:0,id:`import-call-${requests}`,type:'function',function:{name,arguments:JSON.stringify(args)}}] }
@@ -129,7 +130,9 @@ try {
   const platform = settings.platforms.find(item => !models.platforms.some(old => old.id === item.id));
   platformId=platform.id;
   await call('models.select',{id:platform.models[0].id,role:'agent'});
-  const agent = await cli(['agent','run',`导入测试：从 ${fixture} 导入原文题目到 folder_id=${third}`,'--wait','--timeout','90']);
+  const agent = await cli(['agent','run','--json','-','--wait','--timeout','90'], {
+    text: `请把附件中的原文题目导入 folder_id=${third}`, file: fixture,
+  });
   sessions.add(agent.id);
   assert.ok(agent.messages.some(message => message.content.includes(`IMPORT_AGENT_OK ${expected}`)));
   assert.equal(requests,6);

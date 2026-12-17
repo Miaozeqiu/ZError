@@ -1,5 +1,6 @@
 import type { ModelToolCall } from '../model/runner'
 import type { ChatToolContext } from './toolContext'
+import { isFileAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
 
 type ContextInput = Pick<ChatToolContext, 'sessionId' | 'assistantId' | 'abort' | 'browserEpoch' | 'role' | 'parentSessionId' | 'parentAssistantId' | 'parentStepId' | 'jobId' | 'onBrowserNavigation' | 'invokeHostTool'> & {
@@ -31,6 +32,40 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
     },
     browserId: () => store.liveSession(target)?.browserId || store.liveSession(input.sessionId)?.browserId || '',
     attachment: () => store.sessionAttachment(target), folders: () => store.sessionFolders(target),
+    importGoalId: store.liveSession(target)?.messages.find(row => row.id === messageId)?.run?.goalMessageId || messageId,
+    checkpointImport: async progress => {
+      // 停止时界面先终止流，已落库的回执仍须写回原步骤，供后续核对。
+      const step = store.liveSession(target)?.messages.find(row => row.id === messageId)?.steps.find(row => row.id === input.call.id)
+      if (!step) return
+      store.patchStep(target, messageId, input.call.id, {
+        receipt: progress, result: JSON.stringify(progress),
+        ...(input.abort.aborted ? {detail: `已停止，已保存 ${progress.total_saved}/${progress.total} 道题`} : {}),
+      })
+      await store.flushChatCheckpoint()
+    },
+    attachedFiles: includeHistory => {
+      const session = store.liveSession(target)
+      if (!session) return []
+      const files = session.attachments?.filter(isFileAttachment) ?? []
+      if (includeHistory) return files
+      // 继续任务时若用户重新选择了文件，优先使用新附件，不能隐式复用原目标里的旧授权。
+      const index = session.messages.findIndex(message => message.id === messageId)
+      const current = session.messages[index]
+      const previous = session.messages[index - 1]
+      const latest = previous?.role === 'user' ? previous.attachments?.filter(isFileAttachment) : undefined
+      if (latest?.length) return latest
+      const selected = session.messages.find(message => message.id === current?.run?.goalMessageId)?.attachments?.filter(isFileAttachment)
+      if (selected?.length) return selected.filter(item => files.some(file => file.fileId === item.fileId))
+      return files
+    },
+    currentFileRanges: () => {
+      const steps = store.liveSession(target)?.messages.find(row => row.id === messageId)?.steps || []
+      return steps.flatMap(step => {
+        if (step.kind !== 'tool' || step.name !== 'read_range' || step.status !== 'done' || !step.result) return []
+        const result = parseToolArgs(step.result)
+        return !result.error && typeof result.content === 'string' ? [result.content] : []
+      })
+    },
     studySubjectId: () => { const id = Number(store.liveSession(target)?.studySubjectId); return Number.isFinite(id) && id > 0 ? id : undefined },
     setStudySubject: id => store.setChatStudySubject(id, target),
     markDrawingGraph: () => input.onDrawingGraph?.(),

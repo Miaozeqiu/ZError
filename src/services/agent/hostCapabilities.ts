@@ -33,6 +33,8 @@ export const missingHostNeeds = (_url: string) => [] as string[]
 export const executeToolNamesFor = (caps: HostCapabilities) => {
   const names: string[] = [
     'browser_select_tab',
+    'browser_open_tab',
+    'browser_close_tab',
     'browser_run_status',
     'browser_workflows',
     'browser_verify_operation',
@@ -42,6 +44,12 @@ export const executeToolNamesFor = (caps: HostCapabilities) => {
     'browser_click',
     'browser_set_checked',
     'browser_click_text',
+    'browser_hover',
+    'browser_select_option',
+    'browser_drag',
+    'browser_downloads',
+    'browser_upload',
+    'browser_dialog',
     'browser_type',
     'browser_press',
     'browser_navigate',

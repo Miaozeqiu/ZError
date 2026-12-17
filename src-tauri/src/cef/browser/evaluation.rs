@@ -232,3 +232,87 @@ pub async fn eval_script_frames(_app: AppHandle, id: String, script: String) -> 
   }
   Ok(report)
 }
+pub async fn fixed_node_action(id: &str, args: &Value) -> Result<Value, String> {
+  let action = args["action"].as_str().unwrap_or("");
+  if !matches!(action, "select" | "scroll" | "drag" | "file_probe" | "file_upload") { return Err("不支持的元素操作".into()); }
+  let node = &args["node"];
+  let stale = |error: String| json!({"ok":false,"reason":"invalid","requiresRefresh":true,"error":error});
+  if let Err(error) = crate::cef::frames::verify_action_node(id, node).await { return Ok(stale(error)); }
+  let other = &args["other"];
+  if action == "drag" {
+    if ["frameId", "loaderId", "session"].iter().any(|key| node[key] != other[key]) {
+      return Ok(json!({"ok":false,"reason":"invalid","error":"不支持跨文档拖放"}));
+    }
+    if let Err(error) = crate::cef::frames::verify_action_node(id, other).await { return Ok(stale(error)); }
+  }
+  let page = crate::cef::bind_page(id).await?;
+  let session = node["session"].as_str().filter(|s| !s.is_empty()).or(page.session.as_deref());
+  if action == "drag" && args["params"]["mode"] == "pointer" {
+    return super::interaction::drag_nodes(&page, session, node["backend"].as_i64().unwrap_or(0), other["backend"].as_i64().unwrap_or(0)).await;
+  }
+  let isolated = if matches!(action, "file_probe" | "file_upload") {
+    let world = page.conn.call("Page.createIsolatedWorld",json!({"frameId":node["frameId"],"worldName":"zerror-file-input"}),session).await?;
+    Some(world["executionContextId"].as_i64().ok_or("文件控件文档尚未就绪")?)
+  } else { None };
+  let resolve = |target: &Value| match isolated {
+    Some(context) => json!({"backendNodeId":target["backend"],"executionContextId":context}),
+    None => json!({"backendNodeId":target["backend"]}),
+  };
+  let remote = page.conn.call("DOM.resolveNode", resolve(node), session).await?;
+  let object = remote.pointer("/object/objectId").and_then(Value::as_str).ok_or("目标节点已失效")?;
+  let result = async {
+    if matches!(action, "file_probe" | "file_upload") {
+      let native = |phase: &str| json!({"objectId":object,"functionDeclaration":include_str!("../../browser_element_action.js"),
+        "arguments":[{"value":phase},{"value":{"token":args["params"]["token"]}}],"returnByValue":true});
+      let response = page.conn.call("Runtime.callFunctionOn", native(if action == "file_probe" { action } else { "file_validate" }), session).await?;
+      if action == "file_probe" || response.pointer("/result/value/ok") != Some(&Value::Bool(true)) { return Ok(response); }
+      crate::cef::frames::verify_action_node(id, node).await?;
+      let path = args["params"]["path"].as_str().ok_or("未选择文件")?;
+      if !std::path::Path::new(path).is_absolute() { return Err("文件路径无效".into()); }
+      page.conn.call("DOM.setFileInputFiles", json!({"objectId":object,"files":[path]}), session).await.map_err(|_| "无法把所选文件交给网页控件")?;
+      return page.conn.call("Runtime.callFunctionOn", native("file_result"), session).await;
+    }
+    let mut arguments = vec![json!({"value":action}), json!({"value":args["params"]})];
+    let remote = if action == "drag" { Some(page.conn.call("DOM.resolveNode", resolve(other), session).await?) } else { None };
+    let other_object = remote.as_ref().and_then(|row| row.pointer("/object/objectId")).and_then(Value::as_str);
+    if let Some(other_object) = other_object { arguments.push(json!({"objectId":other_object})); }
+    let result = page.conn.call("Runtime.callFunctionOn", json!({"objectId":object,
+      "functionDeclaration":include_str!("../../browser_element_action.js"), "arguments":arguments, "returnByValue":true }), session).await;
+    if let Some(other_object) = other_object { let _ = page.conn.call("Runtime.releaseObject",json!({"objectId":other_object}),session).await; }
+    result
+  }.await;
+  let _ = page.conn.call("Runtime.releaseObject",json!({"objectId":object}),session).await;
+  result?.pointer("/result/value").cloned().ok_or_else(|| "页面未返回元素操作回执".into())
+}
+
+pub async fn find_file_input(id: &str, locator: &Value) -> Result<Value, String> {
+  let page = crate::cef::bind_page(id).await?;
+  let frames = crate::cef::frames::contexts(&page).await?;
+  let selector = locator["value"].as_str().unwrap_or("");
+  if let Some(backend) = locator["backend"].as_i64().filter(|value| *value > 0) {
+    let frame = crate::cef::frames::select(&frames, locator)?.ok_or("文件控件缺少文档身份")?;
+    return Ok(json!({"ok":true,"node":{"backend":backend,"frameId":frame.id,"loaderId":frame.loader_id,"session":frame.session}}));
+  }
+  if locator["by"] != "css" || selector.is_empty() || selector.len() > 4096 { return Err("请提供文件控件的 ref 或 CSS selector".into()); }
+  let mut found = None;
+  for frame in frames.iter().take(crate::cef::frames::MAX_FRAMES) {
+    if let Some(path) = locator["framePath"].as_str().filter(|s| !s.is_empty()) {
+      if frame.path != path { continue; }
+    }
+    if let Some(hint) = locator["frame"].as_str().filter(|s| !s.is_empty()) {
+      if !crate::cef::frames::hint_matches(&page, &frames, frame, hint).await { continue; }
+    }
+    let world = page.conn.call("Page.createIsolatedWorld",json!({"frameId":frame.id,"worldName":"zerror-file-input"}),frame.session.as_deref()).await?;
+    let expression = format!("(()=>{{const hits=Array.from(document.querySelectorAll({})).filter(el=>el.matches('input[type=file]'));return hits.length>1?'ambiguous':hits[0]||null;}})()", json!(selector));
+    let remote = page.conn.call("Runtime.evaluate",json!({"expression":expression,"contextId":world["executionContextId"],"returnByValue":false}),frame.session.as_deref()).await?;
+    if remote.get("exceptionDetails").is_some() { return Err("文件控件选择器无效".into()); }
+    if remote.pointer("/result/value").and_then(Value::as_str) == Some("ambiguous") { return Err("匹配到多个文件输入框".into()); }
+    let Some(object) = remote.pointer("/result/objectId").and_then(Value::as_str) else { continue; };
+    let response = page.conn.call("DOM.describeNode",json!({"objectId":object}),frame.session.as_deref()).await;
+    let _ = page.conn.call("Runtime.releaseObject",json!({"objectId":object}),frame.session.as_deref()).await;
+    if found.is_some() { return Err("多个框中存在文件输入框，请指定 iframe".into()); }
+    let backend = response?.pointer("/node/backendNodeId").and_then(Value::as_i64).ok_or("文件控件已移除")?;
+    found = Some(json!({"backend":backend,"frameId":frame.id,"loaderId":frame.loader_id,"session":frame.session}));
+  }
+  found.map(|node| json!({"ok":true,"node":node})).ok_or_else(|| "没有找到文件输入框".into())
+}

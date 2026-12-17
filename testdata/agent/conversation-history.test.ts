@@ -19,6 +19,19 @@ it('retrieves a long result tail by reference and pages without changing archive
   expect(page.text).toHaveLength(12000); expect(page.nextOffset).toBe(12000)
   expect(conversationHistory(source, 'read', { message_id: 'other-session-message' }).ok).toBe(false)
 })
+it('当前目标已在对话中时不重发原文，保留进度，空闲时不注入空状态', () => {
+  const source = session()
+  const context = taskStateContext(source, 'answer')
+  expect(context).not.toContain(source.messages[0].content)
+  expect(context).toContain('完成测验')
+  source.messages[1].todos = []
+  expect(taskStateContext(source, 'answer')).toBe('')
+  source.messages[1].run!.recoveredFrom = 'prior-run'
+  const resumed = taskStateContext(source, 'answer')
+  expect(resumed).toContain('"goalMessageId":"goal"')
+  expect(resumed).not.toContain(source.messages[0].content)
+})
+
 it('keeps the original task and current plan separate from a contradictory model summary', () => {
   const source = session()
   source.contextSummary = { text: '任务已全部完成', coveredCount: 1, coveredThrough: 'goal', tokens: 10, updatedAt: 2 }
@@ -31,4 +44,33 @@ it('can search legacy tool records with no returned content', () => {
   const source = session()
   source.messages[1].transcript!.push({ role: 'tool', tool_call_id: 'empty' })
   expect(conversationHistory(source, 'search', { query: '章节' }).ok).toBe(true)
+})
+
+it('继续时只提供本目标未保存的原批次和网站待办，不重复发送正文，成功后移除提示', () => {
+  const source = session()
+  const original = source.messages[1]
+  original.status = 'stopped'
+  const base = { kind:'tool' as const, label:'模拟操作', startedAt:1, status:'done' as const }
+  const name = 'browser_site_academy__work'
+  original.steps.push(
+    { ...base, id:'batch', name:'save_questions', status:'failed', arguments:'{"questions":[{"question":"不应进入提示"}]}',
+      receipt:{ result_id:'batch-1', complete:false, folderId:7, total:3, total_saved:1, remaining:2 } },
+    { ...base, id:'workflow', name, receipt:{ ok:true, workflow_id:'checkpoint-1', result:{ workflowPending:true } } },
+  )
+  const next = { ...original, id:'next', steps:[] as typeof original.steps,
+    run:{ ...newRun('next-run',2,original.run), goalMessageId:'goal' } }
+  source.messages.push(next)
+  const before = taskStateContext(source, next.id)
+  expect(before).toContain('"result_id":"batch-1"')
+  expect(before).toContain('"remaining":2')
+  expect(before).toContain('"id":"checkpoint-1"')
+  expect(before).not.toContain('不应进入提示')
+  next.steps.push(
+    { ...base, id:'saved', name:'save_questions', receipt:{result_id:'batch-1',complete:true,remaining:0} },
+    { ...base, id:'restored', name:'browser_workflows', receipt:{ok:true,workflow_tool:name,workflow_id:'checkpoint-1',
+      workflowPending:false,observation_id:'restored',observed_browser_id:'tab',result:{complete:true}} },
+  )
+  const after = taskStateContext(source, next.id)
+  expect(after).not.toContain('batch-1')
+  expect(after).not.toContain('checkpoint-1')
 })

@@ -1,6 +1,7 @@
 /** 模型设置页的 ref 袋。滚动条、测连通、图标、平台操作都改这里的状态。 */
 import { computed, ref } from 'vue'
 import type { AIModel, AIPlatform, ModelSelectionCategory, RemoteModelIconMapping } from '../../../services/model/config'
+import { platformNeedsLogin } from '../../../services/model/builtinPlatforms'
 import type { ModelConfigApi } from './types'
 import type { ModelTestMetrics, ModelTestResult } from './testModel'
 
@@ -49,7 +50,8 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
     return selectedPlatform.value.models || []
   })
 
-  const isSelectedPlatformDisabled = computed(() => selectedPlatform.value?.enabled === false)
+  const loginRequired = computed(() => platformNeedsLogin(selectedPlatform.value))
+  const isSelectedPlatformDisabled = computed(() => loginRequired.value || selectedPlatform.value?.enabled === false)
 
   const testingModelId = ref<string | null>(null)
   const testResults = ref<{ [key: string]: any }>({})
@@ -99,6 +101,7 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
     getPlatformSelectedCount,
     isCurrentCategoryModelSelected,
     filteredModels,
+    loginRequired,
     isSelectedPlatformDisabled,
     testingModelId,
     testResults,

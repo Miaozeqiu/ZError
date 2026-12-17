@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { generateExportData } from '../../src/utils/question/exporter'
 import { parseSoftwareExportedFile } from '../../src/utils/question/importer'
 import { gradeQuiz, nextMastery, parseQuizCards } from '../../src/utils/question/quizPractice'
-import { classifyQuestionStats } from '../../src/utils/study/studyDataStats'
+import { classifyQuestionStats, studySessions } from '../../src/utils/study/studyDataStats'
 import type { AIResponse } from '../../src/services/app/database/types'
 const files=vi.hoisted(()=>new Map<string,Uint8Array>())
 vi.mock('@tauri-apps/plugin-fs',()=>({readFile:vi.fn(async(path:string)=>{const bytes=files.get(path);if(!bytes)throw new Error('Not found');return bytes})}))
@@ -33,6 +33,14 @@ describe('user data round trip and practice outcomes',()=>{
     expect(gradeQuiz(['A'],'AC','多选题','A. 甲\nB. 乙\nC. 丙')).toBe(false)
     expect(gradeQuiz(['A'],'','单选题','A. 甲\nB. 乙')).toBe(false)
     expect(nextMastery(3,false)).toBe(1);expect(nextMastery(1,true)).toBe(2)
+  })
+  it('keeps overnight study time but excludes multi-day summary gaps from timed sessions', () => {
+    const summary = {
+      id: 1, subject_id: 1, text: '复习', activity_count: 2, covered_through_id: 2,
+      start_time: '2026-07-22T23:55:00Z', end_time: '2026-07-23T00:05:00Z', create_time: '2026-07-23T00:06:00Z',
+    }
+    const sessions = studySessions([summary, { ...summary, id: 2, end_time: '2026-08-23T00:05:00Z' }])
+    expect(sessions.map(item => item.minutes)).toEqual([10, null])
   })
   it('keeps question identity in practice cards and distinguishes corrected questions from always correct ones',()=>{
     expect(parseQuizCards([{question_id:42,question:'题目',answer:'A',options:'A. 甲\nB. 乙'}])[0].question_id).toBe(42)

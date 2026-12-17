@@ -31,6 +31,8 @@ export interface ImportTaskStep {
   arguments?: string
   /** 工具返回正文，跨轮回放 role=tool 用 */
   result?: string
+  /** 独立于展示摘要的状态与来源，供任务结束和恢复核对使用。 */
+  receipt?: import('../agent/core/receipt').ToolReceipt
   /** 工具开始时助手正文长度，用于对话里按时间线插入，而不是全部堆在顶部 */
   atContentLength?: number
   jobId?: string

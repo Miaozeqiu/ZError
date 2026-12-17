@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
+import { nativeCollector } from './nativeCollector'
 
-const rust = readFileSync('src-tauri/src/cef/browser.rs', 'utf8')
-const collector = rust.split('const COLLECT_DOM: &str = r#"')[1].split('"#;')[0]
+const collector = nativeCollector('COLLECT_DOM')
 
 describe('实际 DOM 补充快照', () => {
   it('同名控件保留不同身份，排除隐藏控件和只有 title 的静态文本', () => {

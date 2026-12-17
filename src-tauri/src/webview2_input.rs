@@ -60,54 +60,108 @@ const PROBE: &str = r#"function(){
     checkable:this.matches('input[type=checkbox],input[type=radio]')};
 }"#;
 
+// 仅重试设置焦点模拟和对同一 DOM 对象的落点检查。不得重放输入、填写或提交。
+async fn preflight<F, Fut>(mut inspect: F) -> Result<Value, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    match inspect().await {
+        Err(error) if error.ends_with("[Runtime.callFunctionOn: timeout]")
+            || error.ends_with("[Emulation.setFocusEmulationEnabled: timeout]") => inspect().await,
+        result => result,
+    }
+}
+
+async fn enable_focus(view: &Webview) -> Result<(), String> {
+    preflight(|| cdp(view, "Emulation.setFocusEmulationEnabled", json!({"enabled": true}))).await?;
+    Ok(())
+}
+
 async fn probe(view: &Webview, object: &str) -> Result<Value, String> {
-    let raw = cdp(
+    let raw = preflight(|| cdp(
         view,
         "Runtime.callFunctionOn",
         json!({"objectId":object,"functionDeclaration":PROBE,"returnByValue":true}),
-    )
-    .await?;
+    )).await?;
     Ok(raw["result"]["value"].clone())
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retries_only_one_timed_out_preflight_check() {
+        let timeout = "Windows CDP 输入操作失败 [Runtime.callFunctionOn: timeout]";
+        for (error, expected) in [
+            (timeout, 2),
+            ("[Emulation.setFocusEmulationEnabled: timeout]", 2),
+            ("[Input.dispatchMouseEvent: timeout]", 1),
+            ("[Runtime.callFunctionOn: TypeError]", 1),
+            (STALE, 1),
+        ] {
+            let mut calls = 0;
+            let result = preflight(|| {
+                calls += 1;
+                std::future::ready(Err(error.to_string()))
+            }).await;
+            assert_eq!(calls, expected);
+            assert_eq!(result.unwrap_err(), error);
+        }
+        let mut results = [
+            Err(timeout.to_string()),
+            Ok(json!({"result":{"value":{"ok":false,"reason":"not_found"}}})),
+        ].into_iter();
+        let result = preflight(|| std::future::ready(results.next().unwrap())).await.unwrap();
+        assert_eq!(result["result"]["value"]["reason"], "not_found");
+    }
 }
 
 async fn key(
     view: &Webview,
     name: &str,
     code: &str,
-    vk: u32,
+    vk: i64,
     modifiers: u32,
 ) -> Result<(), String> {
     // 按下事件超时也可能已生效，始终尝试释放；保留原始操作错误。
-    let pressed = cdp(view,"Input.dispatchKeyEvent",json!({"type":"keyDown","key":name,"code":code,"windowsVirtualKeyCode":vk,"modifiers":modifiers,"text":if name=="Enter" {"\r"} else if name==" " {" "} else {""}})).await;
+    let text = if modifiers & 7 != 0 { "" } else if name == "Enter" { "\r" } else if name.len() == 1 { name } else { "" };
+    let pressed = cdp(view,"Input.dispatchKeyEvent",json!({"type":"keyDown","key":name,"code":code,"windowsVirtualKeyCode":vk,"modifiers":modifiers,"text":text})).await;
     let released = cdp(view,"Input.dispatchKeyEvent",json!({"type":"keyUp","key":name,"code":code,"windowsVirtualKeyCode":vk,"modifiers":modifiers})).await;
     pressed?;
     released?;
     Ok(())
 }
 
-pub(crate) async fn press(app: &AppHandle, id: &str, name: &str) -> Result<Value, String> {
+pub(crate) async fn press(app: &AppHandle, id: &str, name: &str, modifiers: u32) -> Result<Value, String> {
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
-    cdp(&view,"Emulation.setFocusEmulationEnabled",json!({"enabled":true})).await?;
-    let (key_name, code, vk) = match name {
-        "Enter" | "Return" => ("Enter", "Enter", 13),
-        "Tab" => ("Tab", "Tab", 9),
-        "Escape" | "Esc" => ("Escape", "Escape", 27),
-        "Backspace" => ("Backspace", "Backspace", 8),
-        "Delete" => ("Delete", "Delete", 46),
-        "Space" | " " => (" ", "Space", 32),
-        "ArrowLeft" | "Left" => ("ArrowLeft", "ArrowLeft", 37),
-        "ArrowUp" | "Up" => ("ArrowUp", "ArrowUp", 38),
-        "ArrowRight" | "Right" => ("ArrowRight", "ArrowRight", 39),
-        "ArrowDown" | "Down" => ("ArrowDown", "ArrowDown", 40),
-        "Home" => ("Home", "Home", 36),
-        "End" => ("End", "End", 35),
-        "PageUp" => ("PageUp", "PageUp", 33),
-        "PageDown" => ("PageDown", "PageDown", 34),
-        _ => return Err("不支持的按键".into()),
-    };
-    key(&view, key_name, code, vk, 0).await?;
+    enable_focus(&view).await?;
+    let spec = crate::browser_keys::resolve(name, modifiers)?;
+    key(&view, &spec.name, &spec.code, spec.vk, spec.modifiers).await?;
     Ok(json!({"ok":true,"dispatched":true}))
+}
+
+pub(crate) async fn hover_at(app: &AppHandle, id: &str, args: &Value) -> Result<Value, String> {
+    let _lock = crate::webview2_secrets::lock(id).await;
+    let view = crate::app_browser::find_browser(app, id)?;
+    let live = cdp(&view, "Runtime.evaluate", json!({
+        "expression": crate::browser_pointer::VIEWPORT, "returnByValue": true,
+    })).await?;
+    let (x, y) = match crate::browser_pointer::viewport_point(args, &live["result"]["value"]) {
+        Ok(point) => point,
+        Err(error) => return Ok(json!({"ok":false,"dispatched":false,"reason":"stale","error":error})),
+    };
+    move_mouse(&view, x, y).await?;
+    Ok(json!({"ok":true,"dispatched":true,"input":"native"}))
+}
+
+async fn move_mouse(view: &Webview, x: f64, y: f64) -> Result<(), String> {
+    crate::webview2::call_ms(view, "Input.dispatchMouseEvent",
+        Zeroizing::new(crate::browser_pointer::mouse_move(x, y).to_string()), "Windows 鼠标移动失败", 2500).await?;
+    crate::browser_cursor::show_webview_cursor(view, "move", x, y);
+    Ok(())
 }
 
 async fn click(
@@ -131,6 +185,7 @@ async fn click(
         {
             return Err("点击落点已变化，请重新读取页面".into());
         }
+        if count == 1 { crate::browser_cursor::show_webview_cursor(view, "click", x, y); }
         let pressed=cdp(view,"Input.dispatchMouseEvent",json!({"type":"mousePressed","x":x,"y":y,"button":button,"buttons":buttons,"clickCount":count})).await;
         let released=cdp(view,"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":count})).await;
         pressed?;
@@ -165,6 +220,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         "dblclick",
         "rightclick",
         "hover",
+        "element_action",
         "fill",
         "ready",
         "check",
@@ -180,8 +236,8 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
     }
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
-    cdp(&view,"Emulation.setFocusEmulationEnabled",json!({"enabled":true})).await?;
-    if op == "fill" {
+    enable_focus(&view).await?;
+    if op == "fill" || op == "element_action" {
         crate::secret_browser::guard(app, id).await?;
     }
     let doc = frame(&view).await?;
@@ -208,7 +264,9 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         {
             return Err("定位条件无效".into());
         }
-        let raw = cdp(&view,"Runtime.evaluate",json!({"contextId":context,"expression":format!("({LOCATE})({loc})"),"returnByValue":false})).await?;
+        let mut locator = loc.clone();
+        if matches!(args["action"].as_str(), Some("file_probe" | "file_upload")) { locator["fileInput"] = json!(true); }
+        let raw = cdp(&view,"Runtime.evaluate",json!({"contextId":context,"expression":format!("({LOCATE})({locator})"),"returnByValue":false})).await?;
         let Some(object) = raw["result"]["objectId"].as_str() else {
             return Err("无法定位当前元素".into());
         };
@@ -228,7 +286,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
 
 // The caller holds the tab operation lock and has already checked its scoped document.
 pub(crate) async fn click_object(view: &Webview, object: &str) -> Result<Value, String> {
-    cdp(view, "Emulation.setFocusEmulationEnabled", json!({"enabled":true})).await?;
+    enable_focus(view).await?;
     let allowed = cdp(view, "Runtime.callFunctionOn", json!({
         "objectId": object,
         "functionDeclaration": "function(){return this.isConnected && this.ownerDocument===document && this.matches('a,button,[role=button],input[type=submit],input[type=button]');}",
@@ -248,6 +306,66 @@ async fn act(
     op: &str,
     args: &Value,
 ) -> Result<Value, String> {
+    if op == "element_action" {
+        let action = args["action"].as_str().unwrap_or("");
+        if matches!(action, "file_probe" | "file_upload") {
+            let native = |phase: &str| json!({ "objectId":object,"functionDeclaration":include_str!("browser_element_action.js"),
+                "arguments":[{"value":phase},{"value":{"token":args["params"]["token"]}}],"returnByValue":true });
+            verify(view, doc).await?;
+            let result = cdp(view, "Runtime.callFunctionOn", native(if action == "file_probe" { action } else { "file_validate" })).await?;
+            let result = result.pointer("/result/value").cloned().ok_or("文件控件未返回回执")?;
+            if action == "file_probe" || result["ok"] != true { return Ok(result); }
+            verify(view, doc).await?;
+            let path = args["params"]["path"].as_str().ok_or("未选择文件")?;
+            if !std::path::Path::new(path).is_absolute() { return Err("文件路径无效".into()); }
+            cdp(view,"DOM.setFileInputFiles",json!({"objectId":object,"files":[path]})).await?;
+            let report = cdp(view,"Runtime.callFunctionOn",native("file_result")).await?;
+            return report.pointer("/result/value").cloned().ok_or_else(|| "网页未返回上传回执".into());
+        }
+        if !matches!(action, "select" | "scroll" | "drag") { return Err("不支持的元素操作".into()); }
+        let mut arguments = vec![json!({"value": action}), json!({"value":args["params"]})];
+        let mut other = None;
+        if action == "drag" {
+            let locator = &args["other"];
+            if locator.get("backend").is_some_and(|row| !row.is_null())
+                || locator.get("frameId").is_some_and(|row| row != &doc["id"])
+                || locator.get("loaderId").is_some_and(|row| row != &doc["loaderId"]) { return Err(STALE.into()); }
+            let value = cdp(view, "Runtime.callFunctionOn", json!({"objectId":object,
+                "functionDeclaration":format!("function(loc){{return ({LOCATE})(loc);}}"),
+                "arguments":[{"value":locator}],"returnByValue":false })).await?;
+            other = value.pointer("/result/objectId").and_then(Value::as_str).map(str::to_owned);
+            if let Some(id) = &other { arguments.push(json!({"objectId":id})); }
+        }
+        let result = async {
+            verify(view, doc).await?;
+            if action == "drag" && args["params"]["mode"] == "pointer" {
+                let target = other.as_deref().ok_or("拖放终点已移除")?;
+                let destination = probe(view, target).await?;
+                let source = probe(view, object).await?;
+                if source["ok"] != true || destination["ok"] != true || object == target {
+                    return Ok(json!({"result":{"value":{"ok":false,"reason":"invalid","error":"拖放起点和终点必须可见且不同"}}}));
+                }
+                verify(view,doc).await?;
+                let xy = |value: &Value| value["x"].as_f64().zip(value["y"].as_f64()).ok_or("拖放坐标已失效");
+                let from = xy(&source)?;
+                let to = xy(&destination)?;
+                crate::browser_cursor::show_webview_cursor(view, "click", from.0, from.1);
+                for event in crate::browser_pointer::drag_events(from, to) {
+                    if let Err(error) = cdp(view,"Input.dispatchMouseEvent",event).await {
+                        let _ = cdp(view,"Input.dispatchMouseEvent",crate::browser_pointer::release_outside()).await;
+                        return Err(error);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                }
+                crate::browser_cursor::show_webview_cursor(view, "move", to.0, to.1);
+                return Ok(json!({"result":{"value":{"ok":true,"dispatched":true}}}));
+            }
+            cdp(view, "Runtime.callFunctionOn", json!({"objectId":object,
+                "functionDeclaration":include_str!("browser_element_action.js"),"arguments":arguments,"returnByValue":true})).await
+        }.await;
+        if let Some(id) = other { let _ = cdp(view, "Runtime.releaseObject", json!({"objectId":id})).await; }
+        return result?.pointer("/result/value").cloned().ok_or_else(|| "页面未返回元素操作回执".into());
+    }
     let first = probe(view, object).await?;
     if first["ok"] != true {
         return Ok(first);
@@ -285,6 +403,7 @@ async fn act(
             return Err("目标不可编辑".into());
         }
         let text = args["text"].as_str().ok_or("缺少填写内容")?;
+        crate::browser_cursor::show_webview_cursor(view, "type", x, y);
         cdp(
             view,
             "Runtime.callFunctionOn",
@@ -306,12 +425,8 @@ async fn act(
         );
     }
     if op == "hover" {
-        cdp(
-            view,
-            "Input.dispatchMouseEvent",
-            json!({"type":"mouseMoved","x":x,"y":y,"button":"none"}),
-        )
-        .await?;
+        move_mouse(view, x, y).await?;
+        return Ok(json!({"ok":true,"dispatched":true,"input":"native"}));
     } else {
         click(view, doc, object, x, y, op).await?;
     }

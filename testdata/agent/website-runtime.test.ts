@@ -32,6 +32,23 @@ describe('网站运行包 API 2',()=>{
     expect(await executeWebsitePackage(runtimeBinding(runtime),{},io)).toMatchObject({ok:true,repository:{id:'academy'},result:{title:'示例课程'}})
     expect(io.invoke).toHaveBeenCalledExactlyOnceWith('browser_get_page',{})
   })
+  it('连续回执只作为 JSON 数据传入，脚本异常与执行超时分别报告', async () => {
+    const io = host()
+    const text = '中文 "引号"\\换行\n' + 'a'.repeat(48000)
+    io.invoke = vi.fn(async () => ({ ok: true, snapshot: text }))
+    const long = runtimeFixture(code(`
+      for (let i = 0; i < 40; i++) {
+        const r = yield {op:'browser.observe', args:{}};
+        if (!r.snapshot.startsWith('中文') || r.snapshot.length !== ${text.length}) throw Error('bad receipt');
+      }
+      return {title:'done'};
+    `))
+    long.tools[0].commands = ['browser.observe']
+    await expect(executeWebsitePackage(runtimeBinding(long), {}, io)).resolves.toMatchObject({ result: { title: 'done' } })
+    const broken = runtimeFixture(code("yield {op:'browser.observe',args:{}};throw Error('private text');"))
+    broken.tools[0].commands = ['browser.observe']
+    await expect(executeWebsitePackage(runtimeBinding(broken), {}, io)).rejects.toThrow(/^网站脚本第 2 步执行失败。$/)
+  })
   it('隔离编译脚本，限制 CPU 并验证产物哈希',async()=>{
     const runtime = runtimeFixture(code('while(true) {}'))
     await expect(executeWebsitePackage(runtimeBinding(runtime),{},host())).rejects.toThrow(/超时/)

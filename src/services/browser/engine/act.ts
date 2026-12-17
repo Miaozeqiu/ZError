@@ -29,7 +29,7 @@ const REASON_TEXT: Record<ActReason, string> = {
 
 const asResult = (raw: unknown): ActResult => {
   const row = asObject(raw)
-  const stale = /Node with given id does not belong to the document|No node with given id|Could not find node with given|Cannot find context with specified id|目标 frame .*已(更换|移除)|快照节点已移除/i.test(String(row.error || ''))
+  const stale = /Node with given id does not belong to the document|No node with given id|Could not find node with given|Cannot find context with specified id|目标 frame .*已(更换|移除)|快照节点已移除|页面文档已变化/i.test(String(row.error || ''))
   if (!row.ok && stale) return {
     ok: false, reason: 'invalid', retry: false, requiresRefresh: true,
     error: '快照节点与当前文档不匹配（文档已更换或节点已失效），旧 ref 不再可用。请根据新快照重新定位后继续。',
@@ -56,6 +56,8 @@ const asResult = (raw: unknown): ActResult => {
     password: row.password === true,
     filled: row.filled == null ? undefined : Boolean(row.filled),
     length: row.length == null ? undefined : Number(row.length) || 0,
+    ...(row.hint ? { hint: String(row.hint) } : {}),
+    ...(row.input === 'native' || row.input === 'dom_events' ? { input: row.input } : {}),
     requiresRefresh: row.requiresRefresh === true,
   }
 }
@@ -70,6 +72,8 @@ const finish = (result: ActResult, locator: BrowserLocator): ActResult => {
       password: result.password,
       filled: result.filled,
       length: result.length,
+      ...(result.hint ? { hint: result.hint } : {}),
+      ...(result.input ? { input: result.input } : {}),
     }
   }
   const reason = result.reason || 'not_found'
@@ -114,6 +118,14 @@ const locateOnce = async (id: string, locators: BrowserLocator[]) => {
   }
 }
 
+export const findPinnedNode = async (id: string, locator: BrowserLocator) => {
+  const { ready, found, result } = await locateOnce(id, [locator])
+  if (ready && Number(found.backend) > 0 && found.frameId && found.loaderId) {
+    return { node: { backend: found.backend, frameId: found.frameId, loaderId: found.loaderId, session: found.session } }
+  }
+  return { error: result.ok ? { ok: false, reason: 'invalid', error: '元素缺少文档身份，请重新读取页面' } : finish(result, locator) }
+}
+
 const FIND_WAIT_MISSING = /browser_cdp_find_wait|不是 Chromium/i
 
 const packHit = (found: Record<string, unknown>) => {
@@ -133,8 +145,17 @@ const fireBox = async (id: string, op: ActOp, found: Record<string, unknown>, te
   const x = Number(found.x)
   const y = Number(found.y)
   const session = found.session ? String(found.session) : undefined
+  const backend = Number(found.backend)
+  if (op === 'hover') {
+    if (!(backend > 0) || !found.frameId || !found.loaderId) {
+      return { ok: false, reason: 'invalid', retry: false, requiresRefresh: true, error: '悬停目标缺少节点或文档身份，请重新读取页面' }
+    }
+    // 保留 frame 与文档身份，悬停投递失败后不使用旧坐标补发。
+    return asObject(await callProtocol(id, 'hover_node', {
+      backend, session, frameId: found.frameId, loaderId: found.loaderId,
+    }).catch(error => ({ ok: false, retry: false, error: String(error) })))
+  }
   if (op === 'fill') {
-    const backend = Number(found.backend)
     if (Number.isFinite(backend) && backend > 0) {
       return asObject(await callProtocol(id, 'fill_node', { backend, session, text: text ?? '',
         ...(found.frameId && found.loaderId ? { frameId: found.frameId, loaderId: found.loaderId } : {}) }))
@@ -147,7 +168,6 @@ const fireBox = async (id: string, op: ActOp, found: Record<string, unknown>, te
     : op === 'rightclick'
       ? { button: 'right', clickCount: 1 }
       : { button: 'left', clickCount: 1 }
-  const backend = Number(found.backend)
   if (Number.isFinite(backend) && backend > 0) {
     const hit = asObject(await callProtocol(id, 'click_node', { backend, session,
       ...(found.frameId ? { frameId: found.frameId, loaderId: found.loaderId } : {}),
@@ -184,6 +204,7 @@ const fireReady = async (
       password: cdp.password === true,
       filled: op === 'fill' ? true : undefined,
       length: cdp.length == null ? undefined : Number(cdp.length) || 0,
+      ...(op === 'hover' ? { input: 'native' } : {}),
     }, { by: 'css', value: fallback })
   }
   return asResult({
@@ -238,11 +259,27 @@ export const actOnBrowser = async (
   const locator = tried[0] || normalizeLocator({ by: 'css', value: '' })
   if (!tried.length) return { ok: false, reason: 'invalid', error: '缺少定位条件' }
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? ACT_TIMEOUT_MS))
-  if ((await browserCapabilities()).cdpInput) {
+  const caps = await browserCapabilities()
+  if (caps.cdpInput) {
     return finish(asResult(await callProtocol(id, 'native_input', { op: input.op, locators: tried, text: input.text, timeout }).catch(error => ({ ok: false, retry: false, error: String(error) }))), locator)
   }
   try {
-    if ((await browserCapabilities()).pageScriptActions) {
+    if (caps.nativeAppKitHover && input.op === 'hover') {
+      const viewport = await callProtocol(id, 'pointer_viewport')
+      const pos = await pageScriptAction(id, 'ready', tried, undefined, timeout)
+      if (!pos.ok || pos.space !== 'page') return finish(asResult({ ...pos, ok: false }), locator)
+      const result = await callProtocol(id, 'hover_at', {
+        x: Number(pos.x) * 1000 / Number(viewport.width), y: Number(pos.y) * 1000 / Number(viewport.height), viewport,
+      })
+      return finish(asResult({ ...result, text: pos.text }), locator)
+    }
+    if (caps.nativeGtkInput && ['hover', 'dblclick', 'rightclick'].includes(input.op)) {
+      const pos = await pageScriptAction(id, 'ready', tried, undefined, timeout)
+      if (!pos.ok || pos.space !== 'page') return finish(asResult({ ...pos, ok: false }), locator)
+      const inputResult = await callProtocol(id, 'linux_pointer', { op: input.op, x: pos.x, y: pos.y })
+      return finish(asResult({ ...inputResult, text: pos.text, input: inputResult.ok ? 'native' : undefined }), locator)
+    }
+    if (caps.pageScriptActions) {
       return finish(asResult(await pageScriptAction(id, input.op, tried, input.text, timeout)), locator)
     }
     // 先扫一遍：完全没有就短等；别为一开始就不存在的文案空等满 8 秒

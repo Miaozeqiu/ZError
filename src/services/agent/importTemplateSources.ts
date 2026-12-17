@@ -3,12 +3,13 @@ import { getImportTemplate } from './importTemplates'
 import type { ImportTemplateSource } from './importTemplateTypes'
 import { questionImportResult } from './questionImport'
 import { parseToolArgs } from './toolArgs'
+import { isFileAttachment } from './folderTokens'
 
 /** 只从实际成功的解析检查点或宿主保存的工具记录恢复算法，不接受模型新传的未验证代码。 */
 export async function verifiedImportTemplateSource(sessionId: string, resultId: string): Promise<{source: ImportTemplateSource; count: number}> {
   try {
     const staged = questionImportResult(sessionId, resultId)
-    if (staged.source) return { source: staged.source, count: staged.questions.length }
+    if (staged.source) return { source: staged.source, count: staged.total }
   } catch { /* 重启后的检查点从当前对话的成功执行记录恢复。 */ }
   const { liveSession } = await import('./chatStore')
   const session = liveSession(sessionId)
@@ -28,11 +29,14 @@ export async function verifiedImportTemplateSource(sessionId: string, resultId: 
     const args = parseToolArgs(call.function.arguments)
     if (args.template_id) return { source: await getImportTemplate(String(args.template_id)), count }
     if (typeof args.code !== 'string' || !args.code.trim()) break
-    const attachment = messages.slice(0, index + 1).reverse().flatMap(item => item.attachments || [])
-      .find(item => item.kind === 'file') || session?.attachments?.find(item => item.kind === 'file')
-    const path = typeof args.path === 'string' ? args.path : attachment?.filePath
-    if (!path) break
-    const fileName = path.split(/[/\\]/).pop() || ''
+    // 新回执记录实际读取的附件；旧回执仅支持唯一匹配的原附件，禁止猜测同名文件。
+    if (args.file_id && result.file_id && args.file_id !== result.file_id) break
+    const fileId = result.file_id || args.file_id
+    const history = messages.slice(0, index + 1).reverse().flatMap(item => item.attachments || [])
+    const files = [...history, ...(session?.attachments || [])].filter(isFileAttachment)
+    const matches = files.filter(item => (!fileId || item.fileId === fileId) && (!args.path || item.filePath === args.path))
+    if (new Set(matches.map(item => item.filePath)).size !== 1) break
+    const fileName = matches[0]!.fileName || matches[0]!.filePath.split(/[/\\]/).pop() || ''
     const extension = fileExtOf(fileName)
     if (!extension) break
     return {source: {

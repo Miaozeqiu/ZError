@@ -1,11 +1,15 @@
 import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
+import { documentRecord } from '../documents'
+import { callProtocol } from '../protocol'
 import { rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
+import menuTriggers from './menuTriggers.inject.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
 export const SNAPSHOT_SCRIPT = `(function(){
 ${SAME_ORIGIN_FRAMES}
+${menuTriggers}
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -122,11 +126,11 @@ function __zeRole(el){
   if (/^h[1-4]$/.test(tag)) return 'heading';
   return '';
 }
-function __zePath(el){
+function __zePath(el, maxDepth = 5){
   if (el.id) return '#' + __zeEsc(el.id);
   var parts = [];
   var n = el;
-  while (n && n.nodeType === 1 && parts.length < 5 && n.tagName !== 'HTML') {
+  while (n && n.nodeType === 1 && parts.length < maxDepth && n.tagName !== 'HTML') {
     var name = String(n.tagName || '').toLowerCase();
     if (n.id) { parts.unshift('#' + __zeEsc(n.id)); break; }
     var parent = n.parentElement;
@@ -233,6 +237,15 @@ function __zeScanFrame(win, path){
   try { frameHint = __zeFrameHint(win); } catch (eFrameHint) {}
   var seen = {};
   var refs = [];
+  for (const trigger of __zeMenuTriggers(doc, el => {
+    seen[__zePath(el)] = 1;
+    return { by: 'css', value: __zePath(el, Infinity) };
+  })) {
+    const { locator, name, role } = trigger;
+    if (path) locator.framePath = path;
+    if (frameHint) locator.frame = frameHint;
+    refs.push({ id: 'e' + (refs.length + 1), role, name, locator, framePath: path, frameLabel: frameHint });
+  }
   var cap = ${SNAPSHOT_LIMIT};
   var nodes = [];
   try {
@@ -242,6 +255,7 @@ function __zeScanFrame(win, path){
     var el = nodes[i];
     var tag = String(el.tagName || '').toLowerCase();
     var role = __zeRole(el);
+    var inferredRole = false;
     var name = '';
     if (tag === 'label') {
       var forId = el.getAttribute('for') || '';
@@ -261,6 +275,7 @@ function __zeScanFrame(win, path){
         name = __zeChromeWord(name) || chromeName || name;
         if (!name || name.length > 40) continue;
         role = tag === 'a' ? 'link' : (chromeName ? 'button' : 'listitem');
+        inferredRole = true;
       } else {
         name = __zeLabel(el) || chromeName;
       }
@@ -270,7 +285,12 @@ function __zeScanFrame(win, path){
     if (seen[cssPath]) continue;
     seen[cssPath] = 1;
     var id = 'e' + (refs.length + 1);
-    var locator = __zeLocator(el, role, name);
+    var locator = inferredRole ? { by: 'css', value: cssPath } : __zeLocator(el, role, name);
+    if (inferredRole) {
+      var labelAttr = el.getAttribute('aria-label') ? 'aria-label' : 'title';
+      var attrLabel = el.getAttribute(labelAttr);
+      if (attrLabel && attrLabel === name) locator.value += '[' + labelAttr + '=' + JSON.stringify(attrLabel) + ']';
+    }
     if (path) locator.framePath = path;
     if (frameHint) locator.frame = frameHint;
     var checked = null;
@@ -449,10 +469,82 @@ export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = []
   return lines.join('\n')
 }
 
+const loginControls = [
+  'input:not([type=hidden])', 'button', 'select', 'textarea', 'a[href]', 'label',
+  'h1', 'h2', 'h3', '[role=button]', '[role=checkbox]', '[role=radio]', '[role=tab]',
+  '[role=dialog]', '[role=alert]', '[role=status]', '[aria-live]',
+  '[class*="message-error"]', '[class*="message-warning"]',
+].join(',')
+
+const loginRole = (tag: string, type: string) => {
+  if (tag === 'input') {
+    if (type === 'checkbox' || type === 'radio') return type
+    return /^(?:submit|button|image|reset)$/.test(type) ? 'button' : 'textbox'
+  }
+  if (tag === 'textarea') return 'textbox'
+  if (tag === 'select') return 'combobox'
+  if (tag === 'a') return 'link'
+  if (/^h[1-3]$/.test(tag)) return 'heading'
+  return tag === 'button' ? 'button' : 'text'
+}
+
+async function readProtectedSnapshot(browserId: string, control?: { expectedEpoch: number }) {
+  // Use the native top-document identity and the host's redacted query, never a page-supplied script.
+  const state = await callProtocol(browserId, 'snapshot', {}, control)
+  const main = Array.isArray(state.frames) ? state.frames.find(frame => asObject(frame).framePath === '') : undefined
+  const document = documentRecord(main)
+  const host = new URL(document.url).hostname
+  const refs: PageRef[] = []
+  let captcha = false
+  const limit = 40
+  for (let offset = 0; offset < 120; offset += limit) {
+    const result = await callProtocol(browserId, 'website_document', {
+      host, document, action: 'query', selector: loginControls, limit, offset,
+    }, control)
+    if (result.ok !== true || !Array.isArray(result.nodes)) throw new Error(String(result.error || '登录页脱敏快照读取失败'))
+    for (const entry of result.nodes) {
+      const row = asObject(entry)
+      const attrs = asObject(row.attributes)
+      if (!row.visible || typeof row.selector !== 'string' || !row.selector) continue
+      const tag = String(row.tag || '')
+      const type = String(attrs.type || '')
+      const role = String(attrs.role || loginRole(tag, type))
+      const editable = /^(?:textbox|combobox|searchbox)$/.test(role)
+      const name = String(attrs['aria-label'] || (editable ? attrs.placeholder || attrs.name : row.text)
+        || attrs.title || attrs.alt || (type === 'password' ? '密码' : '')).replace(/\s+/g, ' ').trim().slice(0, 120)
+      if (!name && !editable) continue
+      captcha ||= /验证码|captcha|geetest/i.test(name)
+      refs.push({
+        id: `e${refs.length + 1}`, role, name: name || role,
+        ...(editable && row.hasValue === true ? { value: '已填写' } : {}),
+        ...(role === 'checkbox' || role === 'radio' ? { checked: row.checked === true || attrs['aria-checked'] === 'true' } : {}),
+        ...(row.disabled === true || attrs['aria-disabled'] === 'true' ? { disabled: true } : {}),
+        locator: { by: 'css', value: row.selector, name, frameId: document.frameId, loaderId: document.loaderId },
+      })
+    }
+    if (result.truncated !== true) break
+  }
+  return { url: document.url, title: '', captcha, iframes: [], refs, snapshot: formatAriaSnapshot(refs), protectedSnapshot: true }
+}
+
+const isProtectedDocumentError = (error: unknown) =>
+  String(error instanceof Error ? error.message : error).includes('当前登录文档已填写敏感凭据')
+
 export const readPageSnapshot = async (browserId: string, options: { gen?: number; controlEpoch?: number } = {}) => {
   const generation = options.gen ?? beginPageSnap(browserId)
-  const raw = asObject(await evalBrowserView(browserId, SNAPSHOT_SCRIPT,
-    options.controlEpoch == null ? undefined : { expectedEpoch: options.controlEpoch }))
+  const control = options.controlEpoch == null ? undefined : { expectedEpoch: options.controlEpoch }
+  let raw: Record<string, unknown>
+  try {
+    raw = asObject(await evalBrowserView(browserId, SNAPSHOT_SCRIPT, control))
+  } catch (error) {
+    if (!isProtectedDocumentError(error)) throw error
+    const page = await readProtectedSnapshot(browserId, control)
+    if (!rememberPageSnap(browserId, page, generation)) {
+      return { ...page, refs: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
+    }
+    rememberPageRefs(browserId, page.refs)
+    return page
+  }
   const refs = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
     const row = asObject(item)
     const locator = asObject(row.locator)

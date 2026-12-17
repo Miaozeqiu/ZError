@@ -14,6 +14,8 @@ pub mod types;
 pub use conn::{file_exists, get_username};
 pub use practice::*;
 pub use questions::*;
+mod folder_deletion;
+pub use folder_deletion::*;
 pub use question_search::{search_questions_fuzzy, search_questions_page};
 pub use request_logs::*;
 pub use schema::init_database_schema;

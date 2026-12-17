@@ -1,191 +1,170 @@
 ﻿<template>
-  <div v-if="show" class="dialog-overlay" @click="handleOverlayClick">
-    <div class="dialog-content" @click.stop>
-      <div class="dialog-header">
-        <button class="btn-back" @click="$emit('close')" title="返回">
-          <svg t="1774357412434" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-            <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-          </svg>
-        </button>
-        <h3 class="dialog-title">{{ isEditing ? '编辑平台' : '添加平台' }}</h3>
-        <button class="btn-confirm" @click="handleSubmit">完成</button>
-      </div>
-
-      <div class="dialog-body">
-        <!-- 平台图标显示区域 - 顶部居中 -->
-        <div class="icon-display-section">
-          <div class="icon-preview-large" ref="iconPreviewRef" @click="toggleIconPicker">
-            <img 
-              v-if="formData.icon && !iconLoadError && isImageIcon(formData.icon)"
-              :src="getIconUrl(formData.icon)"
-              :alt="formData.name"
-              @error="handleIconLoadError"
-              class="icon-image-large"
-            />
-            <div 
-              v-else-if="formData.icon && !isImageIcon(formData.icon)"
-              class="icon-emoji-large"
-            >
-              {{ formData.icon }}
-            </div>
-            <div 
-              v-else
-              class="icon-fallback-large"
-            >
-              {{ getInitials(formData.name) }}
-            </div>
-            <!-- 右下角展开箭头 -->
-            <div class="icon-expand-badge">
-              <svg
-                class="toggle-arrow"
-                :class="{ 'rotated': showIconPicker }"
-                width="10"
-                height="10"
-                viewBox="0 0 1024 1024"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path d="M512 714.666667c-8.533333 0-17.066667-2.133333-23.466667-8.533334L146.133333 362.666667c-12.8-12.8-12.8-32 0-44.8s32-12.8 44.8 0L512 640l321.066667-322.133333c12.8-12.8 32-12.8 44.8 0s12.8 32 0 44.8L535.466667 706.133333c-6.4 6.4-14.933333 8.533333-23.466667 8.533334z" fill="currentColor"/>
-              </svg>
-            </div>
-          </div>
-          
-  
-          
-          <!-- 图标选择器内容 -->
-          <Teleport to="body">
-            <div v-if="showIconPicker" ref="iconPickerRef" class="icon-picker-content settings-popup" :style="pickerStyle">
-              <div v-if="iconError" class="icon-error">
-                {{ iconError }}
-              </div>
-              <div class="icon-picker">
-                <div class="icon-category">
-                  <h5>预设图标</h5>
-                  <div class="icon-grid">
-                    <div 
-                      v-for="icon in availableIcons" 
-                      :key="icon"
-                      class="icon-option"
-                      :class="{ active: formData.icon === icon }"
-                      @click="selectIcon(icon)"
-                    >
-                      <img 
-                        :src="iconUrls[icon] || getIconUrl(icon)"
-                        :alt="icon"
-                        @error="handleIconError(icon)"
-                        class="icon-option-image"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div class="icon-category">
-                  <h5>Emoji图标</h5>
-                  <div class="icon-grid">
-                    <div 
-                      v-for="emoji in emojiOptions" 
-                      :key="emoji"
-                      class="icon-option emoji-option"
-                      :class="{ active: formData.icon === emoji }"
-                      @click="selectIcon(emoji)"
-                    >
-                      {{ emoji }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </Teleport>
-        </div>
-
-        <form @submit.prevent="handleSubmit">
-          <div class="form-group">
-            <label class="form-label">平台名称</label>
-            <input 
-              v-model="formData.name" 
-              type="text" 
-              class="form-input" 
-              placeholder="例如：自定义平台"
-              required
-            >
-          </div>
-
-          <div class="form-group">
-            <label class="form-label">API 基础URL</label>
-            <div class="base-url-row">
-              <input
-                v-model="formData.baseUrl"
-                type="url"
-                class="form-input"
-                placeholder="例如：https://api.openai.com/v1"
-                required
-              >
-              <div class="protocol-select-wrap">
+  <Transition name="dialog-fade" :duration="180">
+    <div v-if="show" class="dialog-overlay dialog-overlay--vue" @click="handleOverlayClick">
+      <ConfigDialogPanel
+        :form-id="formId"
+        :title="isEditing ? '编辑平台' : '添加平台'"
+        compact
+        :editing="isEditing"
+        :valid="isFormValid"
+        @close="$emit('close')"
+      >
+        <div class="dialog-body" @scroll="closeMenus">
+          <form :id="formId" class="platform-fields" novalidate @submit.prevent="handleSubmit">
+            <div class="form-group platform-name-row">
+              <div>
+                <label class="form-label" :for="`${formId}-icon`">平台图标</label>
                 <button
-                  ref="protocolTriggerRef"
-                  type="button"
-                  class="protocol-select-trigger"
-                  :class="{ open: showProtocolDropdown }"
-                  aria-haspopup="listbox"
-                  :aria-expanded="showProtocolDropdown"
-                  @click="toggleProtocolDropdown"
+                  :id="`${formId}-icon`"
+                  ref="iconPreviewRef" type="button" class="platform-icon-trigger"
+                  aria-label="选择平台图标" title="选择平台图标" :aria-expanded="showIconPicker"
+                  @click="toggleIconPicker"
                 >
-                  <span class="protocol-select-path">{{ currentProtocolPath }}</span>
-                  <svg class="protocol-select-arrow" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-                    <path d="M4.2 6.2a.75.75 0 0 1 1.06 0L8 8.94l2.74-2.74a.75.75 0 1 1 1.06 1.06l-3.27 3.27a.75.75 0 0 1-1.06 0L4.2 7.26a.75.75 0 0 1 0-1.06z" fill="currentColor"/>
-                  </svg>
+                  <img v-if="formData.icon && !iconLoadError && isImageIcon(formData.icon)"
+                    :src="getIconUrl(formData.icon)" alt="" @error="handleIconLoadError">
+                  <span v-else-if="formData.icon && !isImageIcon(formData.icon)">{{ formData.icon }}</span>
+                  <span v-else-if="getInitials(formData.name)" class="platform-initials">{{ getInitials(formData.name) }}</span>
+                  <Icon v-else icon="lucide:globe" width="18" height="18" />
+                  <Icon icon="lucide:chevron-down" width="14" height="14" class="protocol-select-arrow" />
                 </button>
-                <Teleport to="body">
-                  <Transition name="dropdown-pop">
-                    <div
-                      v-if="showProtocolDropdown"
-                      ref="protocolDropdownRef"
-                      class="protocol-dropdown settings-popup"
-                      :style="protocolDropdownStyle"
-                      role="listbox"
-                      aria-label="API 协议"
-                    >
-                      <button
-                        v-for="opt in protocolOptions"
-                        :key="opt.value"
-                        type="button"
-                        class="protocol-dropdown-item"
-                        :class="{ active: formData.apiProtocol === opt.value }"
-                        role="option"
-                        :aria-selected="formData.apiProtocol === opt.value"
-                        @click="selectProtocol(opt.value)"
-                      >
-                        <span class="protocol-dropdown-path">{{ opt.endpoint }}</span>
-                        <span class="protocol-dropdown-meta">{{ opt.label }}</span>
-                      </button>
-                    </div>
-                  </Transition>
-                </Teleport>
+              </div>
+              <div>
+                <label class="form-label" :for="`${formId}-name`">平台名称</label>
+                <input
+                  :id="`${formId}-name`"
+                  v-model="formData.name"
+                  type="text"
+                  class="form-input"
+                  placeholder="例如：自定义平台"
+                  required
+                >
               </div>
             </div>
-          </div>
 
-          <div class="form-group">
-            <label class="form-label" for="platform-dialog-api-key">API Key</label>
-            <SecureSecretInput
-              id="platform-dialog-api-key"
-              v-model="formData.apiKey"
-              kind="api"
-              label="API Key"
-              placeholder="输入您的API密钥"
-            />
-          </div>
+            <!-- 图标选择器内容 -->
+            <Teleport to="body">
+              <div v-if="showIconPicker" ref="iconPickerRef" class="icon-picker-content settings-popup" :style="pickerStyle">
+                <div v-if="iconError" class="icon-error">
+                  {{ iconError }}
+                </div>
+                <div class="icon-picker">
+                  <div class="icon-category">
+                    <h5>预设图标</h5>
+                    <div class="icon-grid">
+                      <div
+                        v-for="icon in availableIcons"
+                        :key="icon"
+                        class="icon-option"
+                        :class="{ active: formData.icon === icon }"
+                        @click="selectIcon(icon)"
+                      >
+                        <img
+                          :src="iconUrls[icon] || getIconUrl(icon)"
+                          :alt="icon"
+                          @error="handleIconError(icon)"
+                          class="icon-option-image"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="icon-category">
+                    <h5>Emoji图标</h5>
+                    <div class="icon-grid">
+                      <div
+                        v-for="emoji in emojiOptions"
+                        :key="emoji"
+                        class="icon-option emoji-option"
+                        :class="{ active: formData.icon === emoji }"
+                        @click="selectIcon(emoji)"
+                      >
+                        {{ emoji }}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </Teleport>
 
-        </form>
-      </div>
+            <div v-if="!isZEPlatform(platform)" class="form-group">
+              <label class="form-label" :for="`${formId}-url`">API 基础 URL</label>
+              <div class="base-url-row">
+                <input
+                  :id="`${formId}-url`"
+                  v-model="formData.baseUrl"
+                  type="url"
+                  class="form-input"
+                  placeholder="例如：https://api.openai.com/v1"
+                  required
+                >
+                <div class="protocol-select-wrap">
+                  <button
+                    ref="protocolTriggerRef"
+                    type="button"
+                    class="protocol-select-trigger"
+                    :class="{ open: showProtocolDropdown }"
+                    aria-haspopup="listbox"
+                    :aria-expanded="showProtocolDropdown"
+                    @click="toggleProtocolDropdown"
+                  >
+                    <span class="protocol-select-path">{{ currentProtocolPath }}</span>
+                    <Icon icon="lucide:chevron-down" width="14" height="14" class="protocol-select-arrow" />
+                  </button>
+                  <Teleport to="body">
+                    <Transition name="dropdown-pop">
+                      <div
+                        v-if="showProtocolDropdown"
+                        ref="protocolDropdownRef"
+                        class="protocol-dropdown settings-popup"
+                        :style="protocolDropdownStyle"
+                        role="listbox"
+                        aria-label="API 协议"
+                      >
+                        <button
+                          v-for="opt in protocolOptions"
+                          :key="opt.value"
+                          type="button"
+                          class="protocol-dropdown-item"
+                          :class="{ active: formData.apiProtocol === opt.value }"
+                          role="option"
+                          :aria-selected="formData.apiProtocol === opt.value"
+                          @click="selectProtocol(opt.value)"
+                        >
+                          <span class="protocol-dropdown-path">{{ opt.endpoint }}</span>
+                          <span class="protocol-dropdown-meta">{{ opt.label }}</span>
+                        </button>
+                      </div>
+                    </Transition>
+                  </Teleport>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!isZEPlatform(platform)" class="form-group">
+              <label class="form-label" :for="`${formId}-api-key`">API Key</label>
+              <SecureSecretInput
+                :id="`${formId}-api-key`"
+                v-model="formData.apiKey"
+                kind="api"
+                label="API Key"
+                placeholder="输入您的API密钥"
+              />
+            </div>
+          </form>
+        </div>
+      </ConfigDialogPanel>
     </div>
-  </div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
-import { ref, watch, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import ConfigDialogPanel from './ConfigDialogPanel.vue'
+import { ref, watch, computed, nextTick, onMounted, onUnmounted, useId } from 'vue'
+import { Icon } from '@iconify/vue/offline'
 import { fetchRemoteModelsCatalog, modelConfigManager, type AIPlatform, type ApiProtocol } from '../../../services/model/config'
 import SecureSecretInput from '../../../components/ui/SecureSecretInput.vue'
 import { getPlatformIconDisplayUrl, isImageIconValue, resolvePlatformIconUrl } from '../../../services/app/iconCache'
 import { useExclusiveMenu } from '../../../composables/useExclusiveMenu'
+import { isZEPlatform } from '../../../services/model/builtinPlatforms'
 
 interface Props {
   show: boolean
@@ -201,6 +180,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<Emits>()
 let initialApiKey = ''
 
+const formId = useId()
 const isEditing = computed(() => !!props.platform)
 
 const protocolOptions: { value: ApiProtocol; label: string; endpoint: string }[] = [
@@ -254,21 +234,6 @@ const selectProtocol = (protocol: ApiProtocol) => {
   closeProtocolDropdown()
 }
 
-const handleProtocolOutsideClick = (event: Event) => {
-  if (!showProtocolDropdown.value) return
-  const target = event.target as Node | null
-  if (
-    target &&
-    (
-      protocolTriggerRef.value?.contains(target) ||
-      protocolDropdownRef.value?.contains(target)
-    )
-  ) {
-    return
-  }
-  closeProtocolDropdown()
-}
-
 const formData = ref({
   name: '',
   baseUrl: '',
@@ -276,6 +241,8 @@ const formData = ref({
   icon: '',
   apiProtocol: 'openai-chat' as ApiProtocol,
 })
+
+const isFormValid = computed(() => Boolean(formData.value.name.trim() && formData.value.baseUrl.trim()))
 
 // 图标相关状态
 const iconLoadError = ref(false)
@@ -289,18 +256,12 @@ const pickerStyle = ref<Record<string, string>>({})
 const updatePickerPosition = () => {
   if (!iconPreviewRef.value) return
   const previewRect = iconPreviewRef.value.getBoundingClientRect()
-  // 用实际渲染宽度，fallback 到 CSS 计算值
-  const pickerWidth = iconPickerRef.value
-    ? iconPickerRef.value.getBoundingClientRect().width
-    : Math.min(520, window.innerWidth * 0.8)
-  const centerX = previewRect.left + previewRect.width / 2
-  let left = centerX - pickerWidth / 2
-  if (left + pickerWidth > window.innerWidth - 8) left = window.innerWidth - pickerWidth - 8
-  if (left < 8) left = 8
-  console.log('[picker] previewRect:', previewRect, 'centerX:', centerX, 'pickerWidth:', pickerWidth, 'left:', left)
+  const pickerWidth = iconPickerRef.value?.offsetWidth ?? 0
+  const top = previewRect.bottom + 8
   pickerStyle.value = {
-    top: `${previewRect.bottom + 8}px`,
-    left: `${left}px`,
+    top: `${top}px`,
+    left: `${Math.max(8, Math.min(previewRect.left, window.innerWidth - pickerWidth - 8))}px`,
+    maxHeight: `min(50vh, ${window.innerHeight - top - 8}px)`,
   }
 }
 
@@ -308,7 +269,6 @@ const toggleIconPicker = async () => {
   showIconPicker.value = !showIconPicker.value
   if (showIconPicker.value) {
     await nextTick()
-    await nextTick() // 第二次确保 picker DOM 完全渲染
     updatePickerPosition()
   }
 }
@@ -418,35 +378,39 @@ watch(() => props.platform, (platform) => {
   }
 }, { immediate: true })
 
-// 打开时：加载图标列表
-watch(() => props.show, (show) => {
-  if (show) {
-    loadAvailableIcons()
+const closeMenus = () => {
+  showIconPicker.value = false
+  closeProtocolDropdown()
+}
+
+const handleOutsideClick = (event: MouseEvent) => {
+  if (!showIconPicker.value && !showProtocolDropdown.value) return
+  const target = event.target as Node
+  if (!iconPreviewRef.value?.contains(target) && !iconPickerRef.value?.contains(target)) {
     showIconPicker.value = false
-  } else {
+  }
+  if (!protocolTriggerRef.value?.contains(target) && !protocolDropdownRef.value?.contains(target)) {
     closeProtocolDropdown()
   }
+}
+
+watch(() => props.show, (show) => {
+  if (show) loadAvailableIcons()
+  else closeMenus()
 })
 
 onMounted(() => {
-  document.addEventListener('click', handleProtocolOutsideClick)
-  window.addEventListener('resize', closeProtocolDropdown)
+  document.addEventListener('click', handleOutsideClick, true)
+  window.addEventListener('resize', closeMenus)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleProtocolOutsideClick)
-  window.removeEventListener('resize', closeProtocolDropdown)
+  document.removeEventListener('click', handleOutsideClick, true)
+  window.removeEventListener('resize', closeMenus)
 })
 
 const handleSubmit = () => {
-  if (!formData.value.name.trim()) {
-    alert('请填写平台名称')
-    return
-  }
-  if (!formData.value.baseUrl.trim()) {
-    alert('请填写 API 基础URL')
-    return
-  }
+  if (!isFormValid.value) return
   const platformData: any = {
     name: formData.value.name,
     displayName: formData.value.name,
@@ -500,29 +464,25 @@ const handleOverlayClick = (event: MouseEvent) => {
 </style>
 
 <style scoped>
-/* 组件私有样式：dialog-content 尺寸覆盖 */
-.dialog-content {
-  background: var(--platform-config-dialog-bg);
-  border: 1px solid var(--platform-config-dialog-border);
-  border-radius: 16px;
-  width: 90%;
-  max-width: 600px;
-  max-height: 90vh;
-  overflow: clip;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-  transform-origin: center center;
-  backface-visibility: hidden;
-  animation: popup-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+.platform-fields {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 0 4px 8px 0;
 }
 
-.btn-secondary:hover {
-  background: var(--platform-config-btn-secondary-hover-bg);
-  color: var(--platform-config-btn-secondary-hover-text);
+.platform-name-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+}
+
+.platform-name-row > div {
+  display: flex;
+  flex-direction: column;
 }
 
 .base-url-row {
   display: flex;
-  align-items: stretch;
   gap: 8px;
 }
 
@@ -531,37 +491,78 @@ const handleOverlayClick = (event: MouseEvent) => {
   min-width: 0;
 }
 
-.protocol-select-wrap {
-  position: relative;
-  flex: 0 0 auto;
+.platform-icon-trigger {
+  min-width: 64px;
+  flex: 1;
+  padding: 0 8px;
+  color: var(--text-secondary);
+  font-size: 20px;
 }
 
+.platform-icon-trigger img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  border-radius: 5px;
+}
+
+.platform-initials {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.protocol-select-wrap {
+  min-width: 180px;
+}
+
+.protocol-select-trigger {
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  color: var(--text-primary);
+  font: inherit;
+  line-height: normal;
+}
+
+@media (max-width: 540px) {
+  .base-url-row {
+    flex-direction: column;
+  }
+
+  .base-url-row .form-input {
+    flex: none;
+  }
+
+  .protocol-select-wrap {
+    min-width: 0;
+  }
+}
+
+.platform-icon-trigger,
 .protocol-select-trigger {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-width: 220px;
-  height: 100%;
-  min-height: 42px;
-  padding: 0 12px;
+  min-height: 39px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: var(--form-input-bg, #F7F7F7);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 14px;
   cursor: pointer;
   transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.12s ease;
 }
 
+.platform-icon-trigger:hover,
+.platform-icon-trigger[aria-expanded="true"],
 .protocol-select-trigger:hover,
 .protocol-select-trigger.open {
   background: var(--form-input-hover-bg, #f0f0f0);
   border-color: var(--form-input-hover-border, transparent);
 }
 
+.platform-icon-trigger:focus-visible,
 .protocol-select-trigger:focus {
   outline: none;
   border-color: var(--form-input-focus-border, #3182ce);
@@ -584,6 +585,7 @@ const handleOverlayClick = (event: MouseEvent) => {
   transition: transform 0.16s ease;
 }
 
+.platform-icon-trigger[aria-expanded="true"] .protocol-select-arrow,
 .protocol-select-trigger.open .protocol-select-arrow {
   transform: rotate(180deg);
 }

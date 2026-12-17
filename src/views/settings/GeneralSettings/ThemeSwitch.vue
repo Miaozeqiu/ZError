@@ -48,12 +48,17 @@ export default {
 </script>
 
 <style scoped>
+.radio-inputs,
+.radio .name,
+.slider {
+  border-radius: 999px;
+}
+
 .radio-inputs {
   --n: 3;
   --pad: 3px;
   position: relative;
   display: flex;
-  border-radius: 0.5rem;
   background-color: var(--platform-toggle-bg);
   padding: var(--pad);
   font-size: 14px;
@@ -74,7 +79,6 @@ export default {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  border-radius: 0.4rem;
   padding: 0.2rem 0.6rem;
   color: var(--text-secondary);
   transition: color 0.15s ease;
@@ -93,7 +97,6 @@ export default {
   left: var(--pad);
   height: calc(100% - var(--pad) * 2);
   width: calc((100% - var(--pad) * 2) / var(--n));
-  border-radius: 0.4rem;
   background-color: var(--platform-toggle-slider);
   transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 1;

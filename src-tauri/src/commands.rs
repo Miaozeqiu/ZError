@@ -1,5 +1,7 @@
 mod images;
 pub use images::*;
+mod agent_documents;
+pub use agent_documents::*;
 mod documents;
 pub use documents::*;
 mod fonts;
@@ -351,7 +353,7 @@ pub async fn read_config(webview: tauri::Webview) -> Result<String,String> {
 pub async fn write_config(webview: tauri::Webview, content:String) -> Result<(),String> {
     crate::secret_vault::trusted_webview(&webview)?;
     let data=if content.trim().is_empty() {serde_json::json!({})} else {serde_json::from_str(&content).map_err(|_|"配置格式错误")?};
-    crate::secret_vault::secure_document_write(webview,"app_settings".into(),data).await.map(|_|())
+    crate::secret_vault::secure_document_write(webview,"app_settings".into(),data,None).await.map(|_|())
 }
 
 /// 读取模型配置文件
@@ -367,7 +369,7 @@ pub async fn read_model_config(webview: tauri::Webview) -> Result<String,String>
 pub async fn write_model_config(webview: tauri::Webview, content:String) -> Result<(),String> {
     crate::secret_vault::trusted_webview(&webview)?;
     let data=if content.trim().is_empty() {serde_json::json!({})} else {serde_json::from_str(&content).map_err(|_|"配置格式错误")?};
-    crate::secret_vault::secure_document_write(webview,"model_settings".into(),data).await.map(|_|())
+    crate::secret_vault::secure_document_write(webview,"model_settings".into(),data,None).await.map(|_|())
 }
 
 /// 读取登录会话（用户数据目录 auth.json）
@@ -383,7 +385,7 @@ pub async fn read_auth(webview: tauri::Webview) -> Result<String,String> {
 pub async fn write_auth(webview: tauri::Webview, content:String) -> Result<(),String> {
     crate::secret_vault::trusted_webview(&webview)?;
     let data=if content.trim().is_empty() {serde_json::json!({})} else {serde_json::from_str(&content).map_err(|_|"配置格式错误")?};
-    crate::secret_vault::secure_document_write(webview,"auth".into(),data).await.map(|_|())
+    crate::secret_vault::secure_document_write(webview,"auth".into(),data,None).await.map(|_|())
 }
 
 

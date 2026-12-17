@@ -1,4 +1,5 @@
 import { usesSharedDeepSeekKey } from './configKeyPolicy'
+import { normalizeZEPlatform, isZEPlatform } from './builtinPlatforms'
 
 
 import { DEFAULT_MODEL_OUTPUT_TOKENS } from './contextBudget'
@@ -73,6 +74,7 @@ export async function synchronizeRemoteCatalog(context: RemoteCatalogContext): P
     }
 
     await context.ready
+    remotePlatforms = remotePlatforms.filter(platform => !isZEPlatform(platform) || !(settings.deletedPredefinedPlatforms || []).includes(platform.id))
     const remotePlatformIds = new Set(remotePlatforms.map(p => p.id))
     const existingPlatformsById = settings.platforms.reduce<Map<string, AIPlatform[]>>((map, platform) => {
       const existingPlatforms = map.get(platform.id)
@@ -236,6 +238,7 @@ export async function synchronizeRemoteCatalog(context: RemoteCatalogContext): P
       [...newRemotePlatforms, ...settings.platforms],
       remotePlatforms
     )
+    settings.platforms = settings.platforms.map(normalizeZEPlatform)
     context.normalizeSelectedModels()
     return true
   }

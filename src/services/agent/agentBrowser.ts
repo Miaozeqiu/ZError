@@ -76,6 +76,19 @@ export const closeAgentBrowser = async (id: string) => {
   }
 }
 
+export const discardChatBrowser = async (sessionId: string, id: string) => {
+  if (!browserIdsForChat(liveSession(sessionId)).includes(id)) throw new Error('该标签不属于当前对话')
+  await closeAgentBrowser(id)
+  patchSession(sessionId, current => {
+    const ids = browserIdsForChat(current).filter(item => item !== id)
+    return { ...current, browserIds: ids, browserId: current.browserId === id ? ids.at(-1) : current.browserId }
+  })
+  if (!sessions.value.some(session => browserIdsForChat(session).includes(id))) removeAppBrowser(id)
+  setSelectedBrowserId(activeChat.value?.browserId || '')
+  refreshAgentBrowsers()
+  return liveSession(sessionId)?.browserId
+}
+
 /** 释放原生网页，保留会话里的标签和地址供下次按需恢复。 */
 export const suspendAgentBrowsers = (workspaceDismissed: () => boolean) => {
   const shouldClose = () => workspaceDismissed() && !agentBrowserHasTasks.value
@@ -156,8 +169,12 @@ export const startAgentBrowserWorkspace = () => {
       return owner ? [{ browserId: tab.id, sessionId: owner.id, url: tab.url }] : []
     })))
     unlisteners.push(await listenBrowserState(state => {
-      if (!listAppBrowsers().some(tab => tab.id === state.id)) return
-      patchAppBrowser(state.id, { ...(state.url ? { url: state.url } : {}), ...(state.title ? { title: state.title } : {}) })
+      const tab = listAppBrowsers().find(item => item.id === state.id)
+      if (!tab) return
+      const url = state.url || tab.url
+      const title = state.title?.trim() ?? tab.title
+      if (url === tab.url && title === tab.title) return
+      patchAppBrowser(tab.id, { url, title })
       refreshAgentBrowsers()
     }))
     unlisteners.push(await listenBrowserControl())

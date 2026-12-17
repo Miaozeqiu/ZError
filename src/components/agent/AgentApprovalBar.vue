@@ -1,54 +1,29 @@
 <template>
-  <div v-if="pending && pending.sessionId === sessionId" class="approval-bar" role="alertdialog">
+  <div class="approval-bar" :class="{ 'is-agreement': agreement }" role="alertdialog" :aria-label="request.title">
     <div class="approval-copy">
-      <div class="approval-title">{{ pending.title }}</div>
-      <p v-if="pending.detail" class="approval-detail">{{ pending.detail }}</p>
+      <div class="approval-title">{{ request.title }}</div>
+      <p v-if="request.detail" class="approval-detail">{{ request.detail }}</p>
     </div>
     <div class="approval-actions">
-      <button type="button" class="approval-btn" @click="resolveAgentApproval(pending.id, false)">拒绝</button>
-      <button type="button" class="approval-btn is-allow" @click="resolveAgentApproval(pending.id, true)">{{ allowLabel }}</button>
+      <template v-if="agreement">
+        <button type="button" class="approval-btn is-allow" @click="respond(true)">同意并继续</button>
+        <button type="button" class="approval-btn" @click="respond(false)">取消</button>
+      </template>
+      <template v-else>
+        <button type="button" class="approval-btn" @click="respond(false)">拒绝</button>
+        <button type="button" class="approval-btn is-allow" @click="respond(true)">允许</button>
+      </template>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
-import { agentApprovalState, resolveAgentApproval } from '../../services/agent/agentApproval'
+import { computed } from 'vue'
+import { resolveAgentApproval, type AgentApprovalRequest } from '../../services/agent/agentApproval'
 
-defineProps<{
-  sessionId?: string
-}>()
-
-const pending = computed(() => agentApprovalState.pending)
-const left = ref(0)
-let tick = 0
-const stopTick = () => {
-  if (!tick) return
-  window.clearInterval(tick)
-  tick = 0
-}
-watch(
-  () => pending.value?.id,
-  () => {
-    stopTick()
-    const item = pending.value
-    if (!item?.autoAllowAt) {
-      left.value = 0
-      return
-    }
-    const update = () => {
-      left.value = Math.max(0, Math.ceil((item.autoAllowAt! - Date.now()) / 1000))
-      if (left.value <= 0) stopTick()
-    }
-    update()
-    tick = window.setInterval(update, 200)
-  },
-  { immediate: true },
-)
-onUnmounted(stopTick)
-const allowLabel = computed(() => (
-  pending.value?.kind === 'write_skill' && left.value > 0 ? `允许 ${left.value}s` : '允许'
-))
+const props = defineProps<{ request: AgentApprovalRequest }>()
+const agreement = computed(() => props.request.kind === 'agreement')
+const respond = (allow: boolean) => resolveAgentApproval(props.request.sessionId, props.request.id, allow)
 </script>
 
 <style scoped>
@@ -103,5 +78,25 @@ const allowLabel = computed(() => (
 .approval-btn.is-allow {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+.approval-bar.is-agreement {
+  display: grid;
+}
+
+.is-agreement .approval-actions {
+  display: grid;
+  gap: 4px;
+}
+
+.is-agreement .approval-btn {
+  padding: 8px 10px;
+  text-align: left;
+}
+
+.is-agreement .approval-btn.is-allow,
+.is-agreement .approval-btn:hover,
+.is-agreement .approval-btn:focus-visible {
+  background: var(--bg-secondary, rgba(128, 128, 128, 0.12));
 }
 </style>

@@ -109,3 +109,43 @@ describe('task list integrity', () => {
     expect(checked.todos.map(item => item.status)).toEqual(['done', 'pending'])
   })
 })
+
+it('续传成功只解除相同解析批次的失败，其他工具的成功不能覆盖', () => {
+  const state = { todos: [], steps: [step('save_questions', { result_id: 'a', remaining: 2, complete: false })] }
+  const check = createTaskCompletionCheck(() => state)
+  state.steps.push(step('save_questions', { result_id: 'b', remaining: 0, complete: true }), finish())
+  check.beforeComplete(10)
+  expect(check.outcome).toBe('incomplete')
+  state.steps.push(step('save_questions', { result_id: 'a', remaining: 0, complete: true }))
+  check.beforeComplete(10)
+  expect(check.outcome).toBe('completed')
+})
+
+it('另一个网站的登录成功不能覆盖本站的失败，同站重试成功后才允许结束', () => {
+  const login = (site: string, loggedIn: boolean) =>
+    step('browser_site_' + site + '__login', { ok: true, repository: { id: site }, result: { loggedIn } })
+  const state = { todos: [], steps: [login('school', false), login('other', true)] }
+  expect(canReviewFinalReply(state)).toBe(false)
+  state.steps.push(login('school', true))
+  expect(canReviewFinalReply(state)).toBe(true)
+})
+
+it('只在用户明确替换目标时解除旧批次，补充方式、否定放弃均保留上下文', async () => {
+  const { recoveryMode } = await import('../../src/services/agent/taskGoals')
+  expect(recoveryMode('继续')).toBe('resume')
+  expect(recoveryMode('改用逐题识别', true)).toBe('resume')
+  expect(recoveryMode('继续，不要放弃第一份')).toBe('resume')
+  expect(recoveryMode('继续，不要跳过任何章节')).toBe('resume')
+  expect(recoveryMode('继续，不要只做第二个')).toBe('resume')
+  expect(recoveryMode('继续，但第一份剩余题不用导入了，只导入第二份。')).toBe('replace')
+  expect(recoveryMode('只做第二个', true)).toBe('replace')
+  expect(recoveryMode('换个任务')).toBe('replace')
+  expect(recoveryMode('你好')).toBe('new')
+})
+
+it('普通进度查询可如实回答尚未完成', async () => {
+  const { requestsWorkflowCompletion } = await import('../../src/services/agent/taskGoals')
+  expect(requestsWorkflowCompletion('当前完成了多少任务？')).toBe(false)
+  expect(requestsWorkflowCompletion('看一下已经完成哪些章节')).toBe(false)
+  expect(requestsWorkflowCompletion('帮我完成剩余章节')).toBe(true)
+})

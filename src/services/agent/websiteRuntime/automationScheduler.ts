@@ -6,7 +6,7 @@ type Job = {
 }
 /** One passive job per browser; every tool has its own retry budget and cursor. */
 export function createWebsiteAutomationScheduler(input: {
-  resolve: (url: string) => Promise<string[]>
+  resolve: (page: AutomaticPage, signal: AbortSignal) => Promise<string[]>
   run: (page: AutomaticPage, name: string, signal: AbortSignal, args: Record<string, unknown>) => Promise<Record<string, any>>
 }) {
   const jobs = new Map<string, Job>()
@@ -20,7 +20,7 @@ export function createWebsiteAutomationScheduler(input: {
     if (!current()) return
     let retry = 0
     try {
-      const tools = await input.resolve(job.page.url)
+      const tools = await input.resolve(job.page, job.controller.signal)
       if (!current()) return
       job.failures = 0
       for (const name of tools) {

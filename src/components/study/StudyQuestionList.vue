@@ -1,25 +1,41 @@
 <template>
-  <div class="study-qbank-page">
-    <input
-      :value="query"
-      class="study-qbank-search"
-      type="search"
-      :placeholder="nodeId ? '搜索题库并关联到当前知识点' : '搜索题库'"
-      @input="$emit('update:query', ($event.target as HTMLInputElement).value)"
-    />
-    <div v-if="query && !nodeId" class="study-qbank-hint">先在图谱里点一个知识点，再关联题目</div>
+  <div ref="list" class="study-qbank-list-pane">
+    <div class="list-tools">
+      <input
+        v-if="searching"
+        ref="searchInput"
+        :value="query"
+        class="study-qbank-search"
+        type="search"
+        :placeholder="nodeId ? '搜索题库并关联到当前知识点' : '搜索题库'"
+        @input="$emit('update:query', ($event.target as HTMLInputElement).value)"
+        @keydown.esc="toggleSearch"
+      />
+      <span v-else>相关题目 · {{ total }}</span>
+      <button type="button" :aria-label="searching ? '关闭搜索' : '搜索题库'" @click="toggleSearch">
+        <Icon :icon="searching ? 'lucide:x' : 'lucide:search'" width="16" />
+      </button>
+    </div>
+    <div v-if="query && !nodeId" class="study-qbank-hint">选择章节或知识点后即可关联题目</div>
     <div v-if="!rows.length" class="study-qbank-empty">{{ emptyText }}</div>
     <div v-else class="study-qbank-list">
-      <div v-for="item in rows" :key="item.id" class="study-qbank-item">
-        <div class="study-qbank-marks" :title="markTitle(item.id)" aria-hidden="true">
-          <i
-            v-for="(mark, index) in marksOf(item.id)"
-            :key="`${item.id}-${index}`"
-            class="study-qbank-mark"
-            :class="`is-${mark}`"
-          />
-        </div>
-        <button type="button" class="study-qbank-copy" :title="previewOf(item.question)" @click="$emit('open-detail', item)">{{ previewOf(item.question) }}</button>
+      <button v-if="offset" class="page" type="button" :disabled="loading" @click="emit('go-to', offset - 1)">上一页</button>
+      <div v-for="item in rows" :key="item.id" class="study-qbank-item" :class="{ active: selectedId === item.id }">
+        <button
+          type="button"
+          class="study-qbank-copy"
+          :aria-current="selectedId === item.id ? 'true' : undefined"
+          :title="previewOf(item.question)"
+          @click="$emit('open-detail', item)"
+        >
+          <span class="meta">
+            <span>{{ [item.question_type, item.topic || item.folder_name].filter(Boolean).join(' · ') }}</span>
+            <span v-if="practiceMarks[item.id]?.some(m => m !== 'empty')" class="study-qbank-marks" :title="markTitle(item.id)">
+              <i v-for="(mark, i) in marksOf(item.id)" :key="i" class="study-qbank-mark" :class="`is-${mark}`" />
+            </span>
+          </span>
+          <span class="preview">{{ previewOf(item.question) }}</span>
+        </button>
         <button
           v-if="query.trim() && nodeId && !item.linked"
           type="button"
@@ -34,33 +50,57 @@
           @click="$emit('unlink', item.id)"
         >×</button>
       </div>
+      <button v-if="offset + rows.length < total" class="page" type="button" :disabled="loading" @click="emit('go-to', offset + rows.length)">下一页</button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
+import { Icon } from '@iconify/vue/offline'
 import type { AIResponse } from '../../services/app/database'
 import { splitQuestionImageParts } from '../../utils/question/questionImage'
 
 export type PracticeMark = 'ok' | 'bad' | 'empty'
 
-export type StudyQuestionRow = AIResponse & { linked: boolean }
+export type StudyQuestionRow = AIResponse & { linked: boolean; topic?: string }
 
 const props = defineProps<{
   query: string
   nodeId: number
+  selectedId?: number
   emptyText: string
   rows: StudyQuestionRow[]
+  total: number
+  offset: number
+  loading: boolean
   directIds: Set<number>
   practiceMarks: Record<number, PracticeMark[]>
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   'update:query': [value: string]
   'open-detail': [item: StudyQuestionRow]
+  'go-to': [index: number]
   link: [id: number]
   unlink: [id: number]
 }>()
+
+const list = ref<HTMLElement | null>(null)
+const searching = ref(false)
+const searchInput = ref<HTMLInputElement | null>(null)
+
+const toggleSearch = () => {
+  searching.value = !searching.value
+  if (!searching.value) emit('update:query', '')
+  else void nextTick(() => searchInput.value?.focus())
+}
+
+watch(() => props.selectedId, () => {
+  list.value?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
+
+watch(() => props.nodeId, () => { searching.value = false })
 
 const emptyMarks = (): PracticeMark[] => ['empty', 'empty', 'empty', 'empty', 'empty']
 
@@ -88,60 +128,114 @@ const previewOf = (text: string) => {
 </script>
 
 <style scoped>
-.study-qbank-page {
-  position: absolute;
-  inset: 0;
+.study-qbank-list-pane {
+  flex: 0 0 42%;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--study-line);
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 
-.study-qbank-search {
+.study-qbank-list-pane:only-child { flex: 1; border-right: none; }
+
+@container review (max-width: 605px) {
+  .study-qbank-list-pane { flex: 1; border-right: none; }
+}
+
+.list-tools {
+  height: 56px;
   flex-shrink: 0;
-  margin: 0 10px 8px;
-  padding: 6px 8px;
-  border: none;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 6%, transparent);
-  color: inherit;
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 0 20px 0 26px;
+  font-size: 13px;
+  color: var(--text-tertiary);
 }
 
-.study-qbank-hint,
-.study-qbank-empty {
-  padding: 8px 14px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary, #94a3b8);
+.list-tools button {
+  display: flex;
+  padding: 6px;
+  color: inherit;
+  background: transparent;
+  border: none;
+}
+
+.list-tools button:hover { background: var(--hover-bg); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--border-focus); }
+.study-qbank-search {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--nav-item-bg-active);
+  color: var(--text-primary);
+}
+
+.study-qbank-hint, .study-qbank-empty {
+  text-align: center;
+  padding: 10px 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 .study-qbank-list {
   flex: 1;
-  min-height: 0;
   overflow: auto;
-  padding: 0 8px 10px;
+  padding: 0 15px 14px;
 }
 
 .study-qbank-item {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 1px 2px;
-  border-radius: 8px;
+  border-radius: 9px;
+  margin-bottom: 5px;
 }
 
-.study-qbank-item:hover {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 5%, transparent);
+.study-qbank-item:hover { background: var(--hover-bg); }
+.study-qbank-item.active { background: var(--nav-item-bg-active); }
+.page {
+  width: 100%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  border: none;
+}
+.page:hover { background: var(--hover-bg); }
+.study-qbank-copy {
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 400;
+  text-align: left;
+  line-height: 1.6;
 }
 
-.study-qbank-marks {
-  flex-shrink: 0;
+.meta {
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 16px;
-  margin-top: 7px;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  margin-bottom: 5px;
 }
+
+.meta > span:first-child { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.meta:empty { display: none; }
+.preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.study-qbank-marks { display: flex; gap: 2px; }
 
 .study-qbank-mark {
   display: block;
@@ -159,32 +253,10 @@ const previewOf = (text: string) => {
   background: #d15a5a;
 }
 
-.study-qbank-copy {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 6px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-primary, #2d3748);
-  font-size: 12px;
-  line-height: 1.45;
-  text-align: left;
-  cursor: pointer;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.study-qbank-copy:active {
-  transform: scale(0.99);
-}
-
 .study-qbank-link,
 .study-qbank-unlink {
   flex-shrink: 0;
-  margin-top: 4px;
+  margin: 10px 6px 0 0;
   padding: 2px 6px;
   border: none;
   border-radius: 6px;

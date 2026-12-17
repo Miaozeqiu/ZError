@@ -18,6 +18,7 @@ mod interaction;
 pub use interaction::*;
 mod snapshot;
 pub use snapshot::*;
+mod events;
 
 use crate::app_browser::{
   emit_load, emit_opened, emit_state, format_eval_error_near, new_browser_id, popup_should_drop, prepare_eval_script, remember_url,
@@ -453,24 +454,26 @@ wrap_load_handler! {
       frame: Option<&mut Frame>,
       _transition_type: TransitionType,
     ) {
-      let main = frame.as_ref().map(|item| item.is_main() == 1).unwrap_or(false);
-      if main {
-        if let Some(browser) = browser.as_ref() {
-          let bid = browser.identifier();
-          let tab = registry().lock().ok().and_then(|reg| {
-            let id = reg.by_browser.get(&bid)?;
-            Some((id.clone(), reg.tabs.get(id)?.audio_muted))
-          });
-          if let Some((id, muted)) = tab {
-            // The main document has committed. Apply the tab's preference to
-            // its attached WebContents before page scripts start media.
-            if let Some(host) = browser.host() {
-              host.set_audio_muted(i32::from(muted));
-            }
-            forget_target(&id);
-          }
-        }
-        emit_tab_load(browser, "started");
+      let (Some(browser), Some(frame)) = (browser, frame) else { return };
+      if frame.is_main() != 1 { return; }
+      let tab = registry().lock().ok().and_then(|mut reg| {
+        let id = reg.by_browser.get(&browser.identifier())?.clone();
+        let tab = reg.tabs.get_mut(&id)?;
+        tab.title.clear();
+        Some((id, tab.audio_muted))
+      });
+      let Some((id, muted)) = tab else { return };
+      // The main document has committed. Apply the tab's preference to
+      // its attached WebContents before page scripts start media.
+      if let Some(host) = browser.host() {
+        host.set_audio_muted(i32::from(muted));
+      }
+      forget_target(&id);
+      let url = CefString::from(&frame.url()).to_string();
+      let app = app_handle().lock().ok().and_then(|handle| handle.clone());
+      if let Some(app) = app {
+        emit_load(&app, &id, "started", url.clone());
+        emit_state(&app, &id, url, Some(String::new()));
       }
     }
 
@@ -485,10 +488,16 @@ wrap_load_handler! {
           let url = CefString::from(&frame.url()).to_string();
           if let Some(browser) = browser {
             let bid = browser.identifier();
+            // 历史导航可能复用同一个标题，加载结束时也从原生导航项同步一次。
+            let title = browser.host().and_then(|host| host.visible_navigation_entry())
+              .filter(|entry| CefString::from(&entry.url()).to_string() == url)
+              .map(|entry| CefString::from(&entry.title()).to_string())
+              .filter(|value| !value.trim().is_empty());
             if let Ok(mut reg) = registry().lock() {
               if let Some(id) = reg.by_browser.get(&bid).cloned() {
                 let (zoom, wrapper) = if let Some(tab) = reg.tabs.get_mut(&id) {
                   tab.url = url.clone();
+                  if let Some(title) = &title { tab.title.clone_from(title); }
                   (tab.zoom, tab.wrapper)
                 } else {
                   (1.0, ViewPtr(std::ptr::null_mut()))
@@ -500,7 +509,7 @@ wrap_load_handler! {
                 if let Ok(h) = app_handle().lock() {
                   if let Some(app) = h.as_ref() {
                     emit_load(app, &id, "finished", url.clone());
-                    emit_state(app, &id, url, String::new());
+                    emit_state(app, &id, url, title);
                   }
                 }
               }
@@ -512,20 +521,24 @@ wrap_load_handler! {
   }
 }
 
-fn emit_tab_load(browser: Option<&mut Browser>, phase: &str) {
-  let Some(browser) = browser else { return };
-  let bid = browser.identifier();
-  let url = browser
-    .main_frame()
-    .map(|f| CefString::from(&f.url()).to_string())
-    .unwrap_or_default();
-  if let Ok(reg) = registry().lock() {
-    if let Some(id) = reg.by_browser.get(&bid) {
-      if let Ok(h) = app_handle().lock() {
-        if let Some(app) = h.as_ref() {
-          emit_load(app, id, phase, url);
-        }
-      }
+wrap_display_handler! {
+  struct ZeDisplay;
+
+  impl DisplayHandler {
+    fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+      let (Some(browser), Some(title)) = (browser, title) else { return };
+      let title = title.to_string();
+      let id = registry().lock().ok().and_then(|mut reg| {
+        let id = reg.by_browser.get(&browser.identifier())?.clone();
+        reg.tabs.get_mut(&id)?.title.clone_from(&title);
+        Some(id)
+      });
+      let app = app_handle().lock().ok().and_then(|handle| handle.clone());
+      let (Some(id), Some(app)) = (id, app) else { return };
+      let url = browser.main_frame()
+        .map(|frame| CefString::from(&frame.url()).to_string())
+        .unwrap_or_default();
+      emit_state(&app, &id, url, Some(title));
     }
   }
 }
@@ -547,7 +560,10 @@ wrap_client! {
   pub struct ZeClient {
     life: LifeSpanHandler,
     load: LoadHandler,
+    display: DisplayHandler,
     drag: DragHandler,
+    downloads: DownloadHandler,
+    dialogs: JsdialogHandler,
   }
 
   impl Client {
@@ -557,12 +573,16 @@ wrap_client! {
     fn load_handler(&self) -> Option<LoadHandler> {
       Some(self.load.clone())
     }
+    fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
     fn drag_handler(&self) -> Option<DragHandler> { Some(self.drag.clone()) }
+    fn download_handler(&self) -> Option<DownloadHandler> { Some(self.downloads.clone()) }
+    fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.dialogs.clone()) }
   }
 }
 
 fn make_client(tab_id: &str) -> Client {
-  ZeClient::new(ZeLifeSpan::new(tab_id.to_string()), ZeLoad::new(), ZeDragHandler::new(tab_id.to_string()))
+  ZeClient::new(ZeLifeSpan::new(tab_id.to_string()), ZeLoad::new(), ZeDisplay::new(), ZeDragHandler::new(tab_id.to_string()),
+    events::ZeDownload::new(tab_id.to_string()), events::ZeDialog::new(tab_id.to_string()))
 }
 
 fn clear_focus_in_hole(hole: &ZeCefHoleView) {
@@ -588,6 +608,26 @@ pub fn clear_user_focus(app: &AppHandle, session: &str) -> Result<(), String> {
     }
     Ok(())
   })?
+}
+
+pub(crate) fn hide_agent_cursor(app: &AppHandle, session: &str) {
+  let session = session.to_owned();
+  let _ = app.run_on_main_thread(move || {
+    let tabs = registry().lock().ok().map(|reg| reg.tabs.values()
+      .filter(|tab| crate::browser_control::session_owns_tab(&session, &tab.id)
+        && crate::browser_control::user_input_allowed(&tab.id))
+      .map(|tab| tab.browser_id).collect::<Vec<_>>()).unwrap_or_default();
+    let script = CefString::from(crate::browser_cursor::HIDE_CURSOR);
+    for browser in tabs.into_iter().filter_map(browser_by_id) {
+      let mut frames = CefStringList::new();
+      browser.frame_identifiers(Some(&mut frames));
+      for id in frames {
+        if let Some(frame) = browser.frame_by_identifier(Some(&CefString::from(id.as_str()))) {
+          frame.execute_java_script(Some(&script), None, 0);
+        }
+      }
+    }
+  });
 }
 
 pub fn parent_window_nsview(app: &AppHandle) -> Result<*mut c_void, String> {
@@ -906,7 +946,8 @@ const FIND_SEL: &str = r#"(function(){
   return { x: x, y: y, space: reached ? 'page' : 'frame', text: label };
 })()"#;
 
-const COLLECT_DOM: &str = r#"(function(){
+const COLLECT_DOM: &str = concat!(r#"(function(){
+"#, include_str!("../../../src/services/browser/engine/menuTriggers.inject.js"), r#"
   var out = [];
   var seen = {};
 
@@ -1083,6 +1124,10 @@ const COLLECT_DOM: &str = r#"(function(){
   }
   function scan(doc){
     if (!doc) return;
+    for (const trigger of __zeMenuTriggers(doc, locatorOf)) {
+      seen[trigger.locator.value] = 1;
+      out.push(trigger);
+    }
     var nodes = [];
     try { nodes = doc.querySelectorAll('a, button, input, select, textarea, [role="tab"], [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="treeitem"], [role="listitem"], [role="option"], [title], [aria-label], [onclick], [data-url], [coursetype], .tab-item, [class*="tab"], [class*="Tab"], .el-tree-node__content'); } catch (e) { return; }
     var primary = [];
@@ -1127,10 +1172,11 @@ const COLLECT_DOM: &str = r#"(function(){
   }
   scan(document);
   return out;
-})()"#;
+})()"#);
 
 /// 同进程 iframe 不是独立 target。从主文档 pierce，按序号链把每一框的可点节点分开。
-const COLLECT_FRAMES: &str = r#"(function(){
+const COLLECT_FRAMES: &str = concat!(r#"(function(){
+"#, include_str!("../../../src/services/browser/engine/menuTriggers.inject.js"), r#"
 
   function locatorOf(el){
     var parts=[];
@@ -1151,7 +1197,8 @@ const COLLECT_FRAMES: &str = r#"(function(){
     } catch (e) { return false; }
   }
   function scan(doc){
-    var out = [];
+    var out = __zeMenuTriggers(doc, locatorOf);
+    var menuLocators = new Set(out.map(row => row.locator.value));
     var seen = {};
     var nodes = [];
     var videoNth = 0;
@@ -1187,6 +1234,7 @@ const COLLECT_FRAMES: &str = r#"(function(){
       if (!name && role === 'audio') name = '音频';
       if (!name || name.length > 96) continue;
       var row = { role: role, name: name.slice(0, 96), locator:locatorOf(el), disabled:el.matches(':disabled') || el.getAttribute('aria-disabled')==='true' };
+      if (menuLocators.has(row.locator.value)) continue;
       if(role==='checkbox'||role==='radio') row.checked=el.checked===true || el.getAttribute('aria-checked')==='true';
       if (role === 'video' || role === 'audio') {
         var total = el.duration;
@@ -1287,9 +1335,8 @@ const COLLECT_FRAMES: &str = r#"(function(){
   var out = [];
   walk(window, '', 0, out);
   return out;
-})()"#;
+})()"#);
 
-const VIRTUAL_MOUSE: &str = include_str!("../../../src/services/browser/engine/virtualMouse.inject.js");
 
 
 struct InputField {

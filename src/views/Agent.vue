@@ -16,6 +16,5 @@ const emit = defineEmits<{
 <style scoped>
 .agent-page {
   height: 100%;
-  background: var(--bg-primary, #f5f5f7);
 }
 </style>

@@ -1,9 +1,16 @@
 /** 一次模型回复结束前的任务检查；不发模型请求，也不执行网页操作。 */
-import type { AgentTodoItem } from './chatTypes'
+import type { AgentChatSession, AgentTodoItem } from './chatTypes'
+import { failedToolReceipt, receiptToolName, stepReceipt, type ToolReceipt } from './core/receipt'
+import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
+import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
+import { logoutEvidence } from './logoutObservation'
 
 export type AgentTaskOutcome = 'completed' | 'blocked' | 'incomplete'
-export type CompletionStep = { id: string; name: string; status: string; result?: string }
-type TaskSnapshot = { todos: AgentTodoItem[]; steps: CompletionStep[] }
+export type CompletionStep = { id: string; name: string; status: string; result?: string; arguments?: string; receipt?: ToolReceipt }
+type TaskSnapshot = {
+  prior?: CompletionStep[]; goalText?: string; todos: AgentTodoItem[]; steps: CompletionStep[]
+  browserId?: string; url?: string; reviewRequested?: boolean; reviewObservationId?: string
+}
 
 const object = (raw?: string): Record<string, unknown> => {
   try { return JSON.parse(raw || '{}') || {} } catch { return {} }
@@ -12,10 +19,132 @@ const object = (raw?: string): Record<string, unknown> => {
 const observation = /^(browser_select_tab|browser_run_status|browser_verify_operation|browser_get_state|browser_get_page|browser_find|browser_screenshot|browser_eval|browser_wait|browser_site_graph)$/
 const needsReceipt = (step: CompletionStep) => step.name.startsWith('browser_') && !observation.test(step.name)
 
+// 明确只问当前登录状态时，观察到“未登录”也可以回答。不能把登录操作失败解释为查询成功。
+const loginStatusOnly = (goal = '') => /(?:是否|有没有|是不是)(?:已经|已)?登录|登录(?:了[吗没]|状态)|登上了吗/.test(goal)
+  && !/(?:然后|之后|再帮|并且|并帮|如果|就帮|尝试登录|重新登录|帮我登录|自动登录|完成登录)/.test(goal)
+
+const fileTool = (name: string) => name === 'get_file_info' || name === 'read_range' || name === 'run_file_script'
+const siteTool = (name: string) => name === 'browser_workflows' || isWebsiteRuntimeToolName(name)
+
+// 继续同一目标时只沿用业务结果，不复用旧标签、页面观察或 browser_finish。
+export function priorActionReceipts(session: AgentChatSession | undefined, assistantId: string) {
+  const index = session?.messages.findIndex(message => message.id === assistantId) ?? -1
+  if (!session || index < 1) return []
+  const run = session.messages[index].run
+  if (!run?.recoveredFrom || !run.goalMessageId) return []
+  return session.messages.slice(0, index).flatMap(row =>
+    row.role === 'assistant' && row.run?.goalMessageId === run.goalMessageId
+      ? row.steps.filter(step => fileTool(step.name) || step.name === 'save_questions' || siteTool(step.name))
+      : [])
+}
+
+type GoalSnapshot = Pick<TaskSnapshot, 'steps' | 'prior' | 'goalText' | 'browserId'>
+type PendingWorkflow = { id?: string; requiresCompletion: boolean }
+type PendingImport = Pick<ToolReceipt, 'result_id' | 'folderId' | 'total' | 'total_saved' | 'remaining'>
+
+/** 用同一套回执生成结束判定与恢复提示。旧回执能保留待办，不能替代本轮网页观察。 */
+function pendingActions({ steps, goalText, prior = [], browserId }: GoalSnapshot) {
+  const saves = new Map<string, PendingImport>()
+  const logins = new Set<string>()
+  const workflows = new Map<string, PendingWorkflow>()
+  const requiresCompletion = requestsWorkflowCompletion(goalText)
+  const requestsSignOut = Boolean(logoutGoal(goalText))
+  let rejectedSave = false
+  let fileToolUsed = false
+  let saved = false
+  for (const step of prior.length ? [...prior, ...steps] : steps) {
+    if (fileTool(step.name)) {
+      fileToolUsed = true
+      if (step.name === 'run_file_script' && step.status === 'failed') saved = false
+    }
+    if (step.name === 'save_questions') {
+      const receipt = stepReceipt(step)
+      const { result_id, folderId, total, total_saved, remaining } = receipt
+      const id = result_id || object(step.arguments).result_id
+      // 主动停止可能先把步骤标为失败，后到的宿主写入回执仍能证明整批已落库。
+      const committed = receipt.complete === true && result_id && total && total === total_saved && remaining === 0
+      const failed = (step.status !== 'done' && !committed) || failedToolReceipt(step.name, receipt) || Boolean(object(step.result).error)
+      if (failed) {
+        // 参数错误可由修正后的请求消除。真实批次只由同一 ID 的完整回执解除。
+        if (typeof id === 'string' && id) {
+          if (result_id) saves.set(id, { result_id, folderId, total, total_saved, remaining })
+          else if (!saves.has(id)) saves.set(id, {})
+        } else if (total_saved || remaining) saves.set(step.id, {})
+        else rejectedSave = true
+      } else if (receipt.complete === true) {
+        saved = true
+        rejectedSave = false
+        if (typeof id === 'string') saves.delete(id)
+      }
+      continue
+    }
+    if (!siteTool(step.name) || step.status === 'running') continue
+    const host = stepReceipt(step)
+    const name = receiptToolName(step.name, host)
+    if (!name) continue
+    const result = host.result
+    const site = host.repository?.id || name.split('__')[0]
+    if (!requestsSignOut && host.ok && (result?.loggedIn === false || result?.loginRequired || result?.challenge)) {
+      if (!(loginStatusOnly(goalText) && host.read_only && host.observed && !result.challenge)) logins.add(site)
+    } else if (host.ok && result?.loggedIn === true && step.status === 'done' && result.ok !== false) {
+      logins.delete(site)
+    }
+
+    // 同一仓库工具的待办跨轮保留。其他工具、普通快照和缺字段的空回执均不能消除。
+    if (browserId && host.observed_browser_id && host.observed_browser_id !== browserId) continue
+    if (host.observation_id && host.observation_id !== step.id) continue
+    const previous = workflows.get(name)
+    if (previous?.id && previous.id !== host.workflow_id) continue
+    const incomplete = requiresCompletion && result?.complete === false
+    const open = host.workflowPending || result?.workflowPending
+    if (open || incomplete) {
+      workflows.set(name, { id: open ? host.workflow_id : undefined, requiresCompletion: incomplete || !!previous?.requiresCompletion })
+      continue
+    }
+    if (!previous || step.status !== 'done' || !host.ok || result?.ok === false
+      || host.observation_id !== step.id || !host.observed_browser_id) continue
+    const closed = host.workflowPending === false || result?.workflowPending === false
+    if (result?.complete === true || (closed && !previous.requiresCompletion)) workflows.delete(name)
+  }
+  const missingSave = rejectedSave || (!saved && requestsLocalImport(goalText || '', fileToolUsed))
+  return { saves, logins, workflows, missingSave }
+}
+
+export function pendingActionContext(state: GoalSnapshot) {
+  const { saves, logins, workflows, missingSave } = pendingActions(state)
+  if (!saves.size && !workflows.size && !logins.size && !missingSave) return
+  // 只提供宿主回执中的引用和计数，不把模型参数、题目或网页正文放进系统上下文。
+  const imports = [...saves.values()].filter(row => row.result_id).slice(0, 16)
+  return {
+    imports: imports.length ? imports : undefined,
+    importHint: imports.length ? '只用原 result_id 在原目录续传未入库题，不能重发整批。' : missingSave ? '尚未取得完整的题目入库回执。' : undefined,
+    logins: logins.size ? [...logins].slice(0, 8) : undefined,
+    workflows: workflows.size ? [...workflows].slice(0, 16).map(([tool, { id }]) => ({ tool, id })) : undefined,
+  }
+}
+
+// 无论模型显式收尾、宿主代为收尾，还是直接给出自然语言，都采用同一组证据。
+export function completionRequirements(state: GoalSnapshot) {
+  const { saves, logins, workflows, missingSave } = pendingActions(state)
+  const unresolved: 'incomplete' | 'blocked' | undefined = saves.size || missingSave ? 'incomplete' : logins.size ? 'blocked' : undefined
+  return { unresolved, packagePending: workflows.size > 0 }
+}
+
+function unmetGoal(state: TaskSnapshot) {
+  if (state.steps.some(step => object(step.result).reason === 'agreement_declined')) return 'blocked'
+  if (logoutEvidence(state.goalText, state.steps, state.browserId, state.url)) return 'incomplete'
+  const { unresolved, packagePending } = completionRequirements(state)
+  if (unresolved) return unresolved
+  if ((state.reviewRequested || packagePending) && !state.reviewObservationId) return 'incomplete'
+}
+
 // A plain final reply proposes completion. Only submit it to the normal finish
 // gate after a successful business action; a checklist or a challenge alone is insufficient.
-export function canReviewFinalReply({ steps, todos }: TaskSnapshot) {
+export function canReviewFinalReply(state: TaskSnapshot) {
+  const { steps, todos } = state
+  if (unmetGoal(state)) return false
   if (todos.some(item => item.status === 'pending') || steps.some(step => step.status === 'running')) return false
+  if (logoutGoal(state.goalText)) return true
   const actions = steps.filter(step => needsReceipt(step) && step.name !== 'browser_todo')
   const action = actions.at(-1)
   if (!action || action.name === 'browser_finish') return false
@@ -27,10 +156,12 @@ export function canReviewFinalReply({ steps, todos }: TaskSnapshot) {
   })) return false
   const result = object(action.result)
   return action.status === 'done' && result.ok === true && !result.challenge
+    && !stepReceipt(action).result?.watching
     && result.loggedIn !== false && !result.loginRequired && !result.watching
 }
 
-export const currentTaskFinish = ({ steps, todos }: TaskSnapshot): 'done' | 'blocked' | undefined => {
+export const currentTaskFinish = (state: TaskSnapshot): 'done' | 'blocked' | undefined => {
+  const { steps, todos } = state
   const reverseIndex = [...steps].reverse().findIndex(step => step.name === 'browser_finish')
   if (reverseIndex < 0) return
   const index = steps.length - reverseIndex - 1
@@ -40,7 +171,7 @@ export const currentTaskFinish = ({ steps, todos }: TaskSnapshot): 'done' | 'blo
   // 旧回执不能覆盖之后的新操作、失败、清单修改，或并发执行中的操作。
   if (steps.some((item, at) => item.name.startsWith('browser_') && (at > index || item.status === 'running'))) return
   if (result.status === 'blocked') return 'blocked'
-  if (result.status === 'done' && !todos.some(item => item.status === 'pending')) return 'done'
+  if (result.status === 'done' && !unmetGoal(state) && !todos.some(item => item.status === 'pending')) return 'done'
 }
 
 export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
@@ -49,14 +180,21 @@ export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
   let outcome: AgentTaskOutcome | undefined
   return {
     get outcome() { return outcome },
-    get active() { const state = read(); return Boolean(state.todos.length || state.steps.some(needsReceipt)) },
+    get active() { const state = read(); return Boolean(logoutGoal(state.goalText) || state.todos.length || state.steps.some(needsReceipt)) },
     terminal: () => currentTaskFinish(read()),
     beforeComplete: (remainingRounds: number, continuation?: string): string | undefined => {
       const state = read()
       const finish = currentTaskFinish(state)
       if (finish) { outcome = finish === 'done' ? 'completed' : 'blocked'; return }
       const pending = state.todos.filter(item => item.status === 'pending')
-      if (!continuation && !pending.length && !state.steps.some(needsReceipt)) return
+      const unresolved = unmetGoal(state)
+      const logoutError = logoutEvidence(state.goalText, state.steps, state.browserId, state.url)
+      if (unresolved && !continuation && (unresolved === 'blocked' || (!logoutError && !pending.length))) { outcome = unresolved; return }
+      if (!logoutError && !continuation && !pending.length && !state.steps.some(needsReceipt)) {
+        const calls = state.steps.filter(step => step.name !== 'load_agent_tools' || step.status === 'failed')
+        if (calls.length && calls.every(step => step.status === 'failed')) outcome = 'blocked'
+        return
+      }
 
       outcome = 'incomplete'
       const progress = JSON.stringify([state.todos, state.steps.map(step => [step.id, step.status])])
@@ -65,6 +203,7 @@ export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
       if (remainingRounds <= 0) throw new Error('任务尚未完成：已达到本轮执行次数上限，未完成步骤已保留。')
       if (idleStops >= 3) throw new Error('任务尚未完成：模型连续只输出说明，未继续执行或报告有效阻塞，已停止重试。未完成步骤已保留。')
       if (continuation) return continuation
+      if (logoutError) return `【退出尚未确认】${logoutError} 不要只在回复中宣称退出成功。`
       return pending.length
         ? `【任务仍在进行】还有未完成步骤：${pending.map(item => item.text).join('；')}。刚才的文字仅是进展说明。根据已有工具结果继续下一步，操作失败先修复；实际完成并核对结果后再 check。确实无法继续时 browser_finish(status=blocked, summary=具体阻塞原因)。不要为了结束而批量勾选、清空或取消清单。`
         : '【尚未确认任务结束】网页操作或收尾尝试尚无有效的最终回执。根据已有结果核对目标，成功后 browser_finish(status=done)，确实受阻则 browser_finish(status=blocked)。若之前收尾被拒绝，处理返回原因；不要重复已成功的操作，也不能改成普通文字绕过检查。'

@@ -19,8 +19,8 @@ const threadRef = threadScroll.contentRef
 const threadBarRef = threadScroll.barRef
 const threadThumbRef = threadScroll.thumbRef
 
-const scrollController = createThreadScroll(() => threadRef.value, (following) => {
-  input.pinned.value = following
+const scrollController = createThreadScroll(() => threadRef.value, (pinned) => {
+  input.pinned.value = pinned
 })
 // Snapshot the native selection when opening the menu: clicking a menu item
 // may collapse it before the action runs. Never substitute this for native copy.
@@ -81,15 +81,24 @@ const onSelectionMenuKeydown = (event: KeyboardEvent) => {
   input.onHideComposerMenu()
 }
 
+let selecting = false
 const onThreadPointerDown = (event: PointerEvent) => {
   if (event.button !== 0) return
   // Suspend pending bottom-follow writes before WebKit starts native selection.
   // Do not cancel the event, clear the selection or constrain it to one block.
+  selecting = true
   scrollController.hold()
+}
+
+const onThreadPointerEnd = () => {
+  if (!selecting) return
+  selecting = false
+  if (!selectedChatText()) scrollController.release()
 }
 
 const onThreadSelectionChange = () => {
   if (selectedChatText()) scrollController.hold()
+  else if (!selecting) scrollController.release()
 }
 
 let contentObserver: ResizeObserver | null = null
@@ -132,6 +141,7 @@ const codeHighlighter = createThreadCodeHighlighter(() => threadRef.value)
 const scheduleHighlight = codeHighlighter.schedule
 
 watch(input.chatId, async () => {
+  selecting = false
   input.onReset()
   scrollController.reset()
   input.pinned.value = true
@@ -178,6 +188,8 @@ const observeThreadGrowth = () => {
 }
 
 onMounted(() => {
+  document.addEventListener('pointerup', onThreadPointerEnd, true)
+  document.addEventListener('pointercancel', onThreadPointerEnd, true)
   document.addEventListener('keydown', onThreadNavigationKey, true)
   document.addEventListener('selectionchange', onThreadSelectionChange)
   threadScroll.bind()
@@ -191,6 +203,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  document.removeEventListener('pointerup', onThreadPointerEnd, true)
+  document.removeEventListener('pointercancel', onThreadPointerEnd, true)
   document.removeEventListener('keydown', onThreadNavigationKey, true)
   document.removeEventListener('selectionchange', onThreadSelectionChange)
   contentObserver?.disconnect()

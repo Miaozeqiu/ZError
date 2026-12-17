@@ -55,6 +55,8 @@ export type BrowserPageState = {
   title: string
 }
 
+type BrowserStateUpdate = Omit<BrowserPageState, 'title'> & { title: string | null }
+
 export type BrowserLoadState = {
   id: string
   phase: 'started' | 'finished' | string
@@ -663,8 +665,8 @@ export const setBrowserAbstractionOverlay = (id: string, html: string | null) =>
   })()`).catch(() => null)
 )
 
-export const listenBrowserState = (handler: (state: BrowserPageState) => void): Promise<UnlistenFn> => (
-  listen<BrowserPageState>('app-browser-state', (event) => {
+export const listenBrowserState = (handler: (state: BrowserStateUpdate) => void): Promise<UnlistenFn> => (
+  listen<BrowserStateUpdate>('app-browser-state', (event) => {
     if (event.payload) handler(event.payload)
   })
 )

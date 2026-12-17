@@ -1,15 +1,16 @@
 <template>
   <div class="file-tree">
     <div class="tree-header">
-      <h3 v-if="!props.currentFolderPath?.length || props.currentFolderPath.length <= 1">题目管理器</h3>
-      <div v-else class="breadcrumb-path">
-        <template v-for="(item, index) in props.currentFolderPath.slice(1)" :key="item.id">
+      <div v-if="breadcrumbItems.length" class="breadcrumb-path">
+        <template v-for="(item, index) in breadcrumbItems" :key="item.id">
           <span class="breadcrumb-item">
             <span class="breadcrumb-name">{{ item.name }}</span>
-            <span v-if="index < props.currentFolderPath.length - 2" class="breadcrumb-separator">›</span>
+            <span v-if="index < breadcrumbItems.length - 1" class="breadcrumb-separator">›</span>
           </span>
         </template>
       </div>
+      <span v-else-if="props.hideTitle" class="breadcrumb-name">请选择文件夹</span>
+      <h3 v-else>题目管理器</h3>
     </div>
     <div class="tree-content" @click="hideContextMenu" @contextmenu="handleTreeContentRightClick">
       <template v-if="loading">
@@ -87,10 +88,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import { computed, ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import FileTreeNode from './FileTreeNode.vue';
 
 const props = defineProps<{
+  hideTitle?: boolean
   currentFolderPath?: { id: number, name: string }[] | null
   initialSelectedId?: string | null
   highlightFolderId?: string | null
@@ -116,6 +118,11 @@ interface TreeNode {
 }
 
 const PENDING_CORRECTION_NODE_ID = '-1';
+
+const breadcrumbItems = computed(() => {
+  const path = props.currentFolderPath ?? [];
+  return path.length > 1 && path[0].id === 0 ? path.slice(1) : path;
+});
 
 const emit = defineEmits<{
   'folder-select': [folderId: number, folderName: string];
@@ -852,7 +859,7 @@ defineExpose({
 <style scoped>
 .file-tree {
   height: 100%;
-  background-color: var(--bg-secondary);
+  background-color: var(--file-tree-bg, var(--bg-secondary));
   color: var(--text-primary);
   font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   overflow: hidden;
@@ -868,7 +875,6 @@ defineExpose({
   height: 36px;
   min-height: 36px;
   padding: 0 10px;
-  background-color: var(--bg-secondary);
   display: flex;
   align-items: center;
   box-sizing: border-box;

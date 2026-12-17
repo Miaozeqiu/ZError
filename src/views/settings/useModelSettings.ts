@@ -1,6 +1,7 @@
 /** 模型设置编排。状态 ModelSettings/state.ts；滚动 / 测连通 / 图标 / 平台操作分文件。弹窗逻辑在 useModelConfigDialog.ts。 */
 import { computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useModelConfig, modelHasVision } from '../../services/model/config'
+import { isZEPlatform } from '../../services/model/builtinPlatforms'
 import { bindModelIcons } from './ModelSettings/icons'
 import { bindPlatformOps } from './ModelSettings/platform'
 import { bindSettingsScroll } from './ModelSettings/scroll'
@@ -12,8 +13,9 @@ export function useModelSettings() {
   const { settings: modelConfig } = config
   const state = createModelSettingsState(config)
   const orderedPlatforms = computed(() => [
-    ...modelConfig.platforms.filter(platform => platform.enabled !== false),
-    ...modelConfig.platforms.filter(platform => platform.enabled === false),
+    ...modelConfig.platforms.filter(isZEPlatform),
+    ...modelConfig.platforms.filter(platform => !isZEPlatform(platform) && platform.enabled !== false),
+    ...modelConfig.platforms.filter(platform => !isZEPlatform(platform) && platform.enabled === false),
   ])
 
   const scrollHooks: { onBeforeDetailScroll?: () => void } = {}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildBrowserSystemPrompt, buildLearningSystemPrompt } from '../../src/services/agent/prompts'
+import { BROWSER_EXECUTE_PROMPT, BROWSER_EXPLORE_PROMPT, browserWorkflowInstructions, buildAgentSystemPrompt, buildBrowserSystemPrompt, buildLearningSystemPrompt, siteToolWorkflowInstructions } from '../../src/services/agent/prompts'
+import { estimateTextTokens } from '../../src/services/model/contextBudget'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +8,13 @@ import { fileURLToPath } from 'node:url'
 const bundled = resolve(fileURLToPath(new URL('.', import.meta.url)), '../../src/services/agent/skills/bundled')
 
 describe('agent language', () => {
+  it('内置提示词不带开发改动说明', () => {
+    for (const prompt of [buildAgentSystemPrompt(), buildBrowserSystemPrompt(), buildLearningSystemPrompt(),
+      BROWSER_EXPLORE_PROMPT, BROWSER_EXECUTE_PROMPT, siteToolWorkflowInstructions]) {
+      expect(prompt).not.toMatch(/已(?:经)?(?:删除|精简|移除|优化|简化)|开发者备注|变更说明/)
+    }
+  })
+
   it('浏览器系统提示用中文说怎么做', () => {
     const text = buildBrowserSystemPrompt()
     expect(text).toMatch(/用中文/)
@@ -28,6 +36,34 @@ describe('agent language', () => {
 })
 
 describe('skill 渐进披露', () => {
+  it('常驻浏览器流程保持精简，保留凭据、协议、监控与写入边界', () => {
+    const workflow = browserWorkflowInstructions
+    expect(estimateTextTokens(workflow)).toBeLessThanOrEqual(500)
+    for (const rule of ['effect="accept_terms"', 'browser_finish(watching)', 'browser_finish(blocked)', 'write_scope']) {
+      expect(workflow).toContain(rule)
+    }
+    for (const prompt of [buildAgentSystemPrompt(), buildBrowserSystemPrompt()]) {
+      for (const rule of ['protect_credentials', '已隐藏的网站凭据', 'replace_rejected=true', 'secret_ref', '用户接管立即停止']) {
+        expect(prompt).toContain(rule)
+      }
+      expect(prompt).not.toContain('networkState')
+    }
+  })
+
+  it('浏览器流程中列出的参考文件可单独发现，不把排障细节常驻', async () => {
+    const { readBundledSkillFile } = await import('../../src/services/agent/skills/builtinSkillAssets')
+    const main = readBundledSkillFile('site-learn', 'SKILL.md')
+    for (const [name, detail] of Object.entries({
+      login: 'agreement_declined', navigation: 'website_experience', video: 'networkState', workflow: 'repository_version',
+    })) {
+      const path = `references/${name}.md`
+      expect(browserWorkflowInstructions).toContain(path)
+      expect(main).toContain(path)
+      expect(readBundledSkillFile('site-learn', path)).toContain(detail)
+      expect(browserWorkflowInstructions).not.toContain(detail)
+    }
+  })
+
   it('旧配置中启用的 parser 也不再注入 Agent Skill 索引', async () => {
     const { agentSkillsState, getEnabledSkillCatalog } = await import('../../src/services/agent/agentSkills')
     const prev = agentSkillsState.items

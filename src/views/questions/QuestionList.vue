@@ -117,7 +117,7 @@
       <transition v-else :name="listTransitionName" mode="out-in">
         <div v-if="!hasLoaded" key="boot" class="list-placeholder"></div>
         <div v-else-if="questions.length === 0" key="empty" class="empty-state" @contextmenu.prevent="handleListRightClick">
-          <div class="empty-icon">📝</div>
+          <img class="empty-illustration" src="../../assets/questions-empty.png" width="104" height="104" alt="" draggable="false" />
           <div class="empty-text">暂无题目</div>
           <div class="empty-subtext">{{ isPendingCorrectionFolder ? '当前没有待修正题目' : '选择一个文件夹查看题目' }}</div>
         </div>

@@ -13,6 +13,7 @@ interface RemoteIconCacheEntry {
 }
 
 const isRemoteIconUrl = (icon?: string): boolean => !!icon && /^https?:\/\//i.test(icon)
+const isInlineImageIcon = (icon?: string): boolean => !!icon && /^data:image\//i.test(icon)
 
 const getPlatformIconBaseUrl = (): string => import.meta.env.DEV ? DEV_PLATFORM_ICON_BASE_URL : PROD_PLATFORM_ICON_BASE_URL
 
@@ -32,6 +33,7 @@ const getPlatformAssetIconUrl = (icon: string): string => {
 
 const getResolvableIconUrl = (icon?: string): string => {
   if (!icon) return ''
+  if (isInlineImageIcon(icon)) return icon
   if (isRemoteIconUrl(icon)) return icon
   if (icon.includes('.')) return getPlatformAssetIconUrl(icon)
   return ''
@@ -112,7 +114,7 @@ const fetchIconResponse = async (url: string): Promise<Response> => {
 
 export const isImageIconValue = (icon?: string): boolean => {
   if (!icon) return false
-  return isRemoteIconUrl(icon) || icon.includes('.')
+  return isInlineImageIcon(icon) || isRemoteIconUrl(icon) || icon.includes('.')
 }
 
 export const getPlatformIconDisplayUrl = (icon?: string): string => {
@@ -122,6 +124,7 @@ export const getPlatformIconDisplayUrl = (icon?: string): string => {
 
 export const resolvePlatformIconUrl = async (icon?: string): Promise<string> => {
   if (!icon) return ''
+  if (isInlineImageIcon(icon)) return icon
 
   const resolvedUrl = getResolvableIconUrl(icon)
   if (!resolvedUrl) return icon

@@ -1,11 +1,14 @@
 <template>
   <Transition name="dialog-fade" :duration="180" @after-leave="onDialogAfterLeave">
     <div v-if="show" key="model-config-dialog" class="dialog-overlay dialog-overlay--vue" @click="handleOverlayClick">
-      <div class="dialog-panel model-config-panel" :class="{ 'model-config-panel--compact': !showAdvancedCode }"
-        role="dialog" aria-modal="true" :aria-labelledby="`${formId}-title`" @click.stop>
-      <div class="dialog-header">
-        <h3 :id="`${formId}-title`" class="dialog-title">{{ dialogTitle }}</h3>
-      </div>
+      <ConfigDialogPanel
+        :form-id="formId"
+        :title="dialogTitle"
+        :compact="!showAdvancedCode"
+        :editing="isEditing"
+        :valid="isFormValid"
+        @close="$emit('close')"
+      >
       <div class="dialog-body">
         <div class="split-container" :class="{ 'split-container--compact': !showAdvancedCode }">
           <!-- 左侧：JavaScript 配置代码（高亮 + 语法检查，默认收起） -->
@@ -228,32 +231,27 @@
           </form>
         </div>
       </div>
-      <div class="model-config-footer">
-        <button
-          type="button"
-          class="account-dialog-cancel model-test-card"
-          :class="modelTestCardClass"
-          :disabled="isTestingModel || !canTestModel"
-          :title="modelTestTooltip"
-          @click="testModelAvailability"
-        >
-          <span v-if="isTestingModel" class="model-test-spinner" aria-hidden="true" />
-          <span class="model-test-title">{{ modelTestTitle }}</span>
-          <span v-if="modelTestMeta" class="model-test-meta">{{ modelTestMeta }}</span>
-        </button>
-        <div class="account-dialog-footer">
-          <button class="account-dialog-cancel" type="button" @click="$emit('close')">取消</button>
-          <button class="btn-confirm" type="submit" :form="formId" :disabled="!isFormValid">
-            {{ isEditing ? '保存' : '添加' }}
+        <template #actions>
+          <button
+            type="button"
+            class="account-dialog-cancel model-test-card"
+            :class="modelTestCardClass"
+            :disabled="isTestingModel || !canTestModel"
+            :title="modelTestTooltip"
+            @click="testModelAvailability"
+          >
+            <span v-if="isTestingModel" class="model-test-spinner" aria-hidden="true" />
+            <span class="model-test-title">{{ modelTestTitle }}</span>
+            <span v-if="modelTestMeta" class="model-test-meta">{{ modelTestMeta }}</span>
           </button>
-        </div>
-      </div>
-    </div>
+        </template>
+      </ConfigDialogPanel>
     </div>
   </Transition>
 </template>
 
 <script setup lang="ts">
+import ConfigDialogPanel from './ConfigDialogPanel.vue'
 import { useId } from 'vue'
 import { useModelConfigDialog, Props, Emits } from './useModelConfigDialog'
 
@@ -361,23 +359,11 @@ const {
 
 <style scoped>
 .model-config-panel {
-  width: 92vw;           /* 随主窗口变化的宽度 */
-  max-width: 1400px;     /* 合理的最大宽度限制 */
-  max-height: 90vh;      /* 与 dialog-panel 一致，确保内部可滚动 */
-  display: flex;
-  flex-direction: column;
   transition: max-width 0.28s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-/* 隐藏 JavaScript 代码时收窄弹窗，避免表单两侧留大块空白 */
-.model-config-panel--compact {
-  max-width: 580px;
-}
-
 .model-config-panel > .dialog-body {
-  padding: 24px 24px 12px;
   flex: 1;
-  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden; /* 由内部表单/编辑器各自滚动 */
@@ -535,18 +521,6 @@ const {
 .hl-operator{ color: #f97316; }
 .hl-punc    { color: #64748b; }
 
-.form-group {
-  margin-bottom: 20px;
-}
-
-.form-label {
-  display: block;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary, #2d3748);
-  margin-bottom: 6px;
-}
-
 .qa-model-id-row {
   position: relative;
   display: flex;
@@ -684,11 +658,6 @@ const {
   justify-content: flex-end;
 }
 
-
-.btn-confirm:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
 
 /* 图标相关样式 */
 .icon-section {
@@ -1094,39 +1063,12 @@ const {
   cursor: not-allowed;
 }
 
-.model-config-panel > .dialog-header {
-  justify-content: center;
-}
-
-.model-config-footer {
-  display: flex;
-  flex-wrap: wrap;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0 24px 18px;
-}
-
-.model-config-footer .account-dialog-footer {
-  margin-inline-start: auto;
-  padding-top: 0;
-}
-
 .model-test-card {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
 }
 
-.model-test-card:disabled {
-  cursor: default;
-}
-
-.model-test-card:disabled:not(.testing) {
-  opacity: 0.5;
-}
-
 .model-test-card.testing {
+  opacity: 1;
   cursor: wait;
 }
 

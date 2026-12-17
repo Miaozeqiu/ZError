@@ -1,11 +1,42 @@
-import { estimateContextTokens, estimateTextTokens } from './contextBudget'
+import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
+import { estimateImageTokens } from './imageBudget'
 import { projectToolResult } from './toolResultProjection'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
-const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_type', 'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework'])
+const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_hover', 'browser_type',
+  'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework',
+  'browser_select_option', 'browser_scroll', 'browser_drag', 'browser_upload'])
 
 export const estimateRequestTextTokens = estimateTextTokens
 export const isToolImageMessage = (message: any) => message?.__agentToolImage === true
+
+// 历史图可降级为原消息引用。本轮用户附件、工具截图和后续操作仍有独立空间。
+export function historyImageBudget(budget: ReturnType<typeof resolveContextBudget>, hasVision: boolean, reserved: number) {
+  if (!hasVision) return 0
+  const spare = Math.min(budget.target * 0.5, budget.inputLimit - reserved, 3 * IMAGE_CONTEXT_TOKENS)
+  return Math.max(0, Math.floor(spare))
+}
+
+/** 按消息整组保留最近图片，不让模型误以为一组多图里的某张就是全部。保留原文和消息 ID。 */
+export function projectHistoryImages<T extends { role: string; content?: unknown }>(history: T[], tokens: number): T[] {
+  const result = history.slice()
+  for (let i = result.length - 1; i >= 0; i--) {
+    const item = result[i]
+    if (item.role !== 'user' || !Array.isArray(item.content)) continue
+    const text = item.content.filter(part => part?.type !== 'image_url')
+    const count = item.content.length - text.length
+    if (!count) continue
+    const cost = item.content.reduce((sum, part) => sum + (part?.type === 'image_url' ? estimateImageTokens(part.image_url) : 0), 0)
+    if (cost <= tokens) { tokens -= cost; continue }
+    tokens = 0
+    const note = `【历史图片 × ${count}】仅参考已有识别结果，不猜测图片内容。`
+    const content = text.every(part => part?.type === 'text')
+      ? [...text.map(part => part.text), note].join('\n')
+      : [...text, { type: 'text', text: note }]
+    result[i] = { ...item, content }
+  }
+  return result
+}
 
 const parseObject = (text: unknown): Record<string, any> | null => {
   try {
@@ -13,7 +44,7 @@ const parseObject = (text: unknown): Record<string, any> | null => {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
   } catch { return null }
 }
-const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…（历史内容已精简）` : text
+const clip = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}…` : text
 const frameMeta = (frame: any) => {
   if (!frame || typeof frame !== 'object') return frame
   return Object.fromEntries(['id', 'frameId', 'loaderId', 'path', 'name', 'label', 'url', 'cross', 'priority'].filter(key => frame[key] !== undefined).map(key => [key, frame[key]]))
@@ -28,11 +59,94 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
   if (next.preferredFrame) next.preferredFrame = frameMeta(next.preferredFrame)
   if (old) {
     const summary = Object.fromEntries(['ok', 'error', 'reason', 'url', 'title', 'navigated', 'opened', 'course', 'assignment', 'path', 'frame', 'empty', 'captcha', 'observation_id', 'operation_id', 'resultUncertain', 'pendingOperations'].filter(key => next[key] !== undefined).map(key => [key, next[key]]))
-    return JSON.stringify({ ...summary, history_ref: reference, history: '旧页面快照已省略，定位使用最新快照；需要旧内容时重新读取。' })
+    return JSON.stringify({ ...summary, history_ref: reference, history: '定位控件用最新快照。' })
   }
   return JSON.stringify(next)
 }
 const historicalContent = projectToolResult
+
+// 只合并请求中仍有完整副本的快照。每次调用的证据、操作状态和历史引用各自保留。
+function deduplicatePageSnapshots(messages: any[]) {
+  const latest = new Map<string, string>()
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]
+    if (message.role !== 'tool' || !PAGE_TOOLS.has(message.name) || !message.tool_call_id) continue
+    const data = parseObject(message.content)
+    if (!data || data.truncated || data.error || data.ok === false || !data.url ||
+      typeof data.snapshot !== 'string' || data.snapshot.length < 128) continue
+    const { snapshot, ...receipt } = data
+    const key = JSON.stringify([data.url, data.observed_browser_id, data.browserId, data.browser_id,
+      data.frame, data.frameId, data.loaderId, data.frames, data.preferredFrame, snapshot])
+    const duplicate = latest.get(key)
+    if (!duplicate) {
+      latest.set(key, message.tool_call_id)
+      continue
+    }
+    const content = JSON.stringify({ ...receipt, history_ref: data.history_ref ?? message.tool_call_id, snapshot_same_as: duplicate })
+    if (content.length < message.content.length) messages[i] = { ...message, content }
+  }
+  return messages
+}
+
+/** A previous user turn's original receipts stay in the chat archive. The next
+ * request can replay an index of older, closed batches instead of whole calls. */
+const archiveOlderToolBatches = (messages: any[], budget: number) => {
+  let excess = estimateContextTokens(messages) - budget
+  if (excess <= 0) return messages
+  const batches: { start: number; end: number }[] = []
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]
+    if (message.role !== 'assistant' || !message.tool_calls?.length) continue
+    const pending = new Set<string>(message.tool_calls.map((call: any) => call.id))
+    let end = index + 1
+    while (messages[end]?.role === 'tool' && pending.delete(messages[end].tool_call_id)) end++
+    if (pending.size || messages[end]?.role === 'tool') continue
+    batches.push({ start: index, end })
+    index = end - 1
+  }
+
+  const replacements = new Map<number, { end: number; summary: any }>()
+  for (const { start, end } of batches.slice(0, -2)) {
+    const receipts = messages.slice(start + 1, end).map(tool => {
+      const data = parseObject(tool.content)
+      const outcome = data?.result && typeof data.result === 'object' ? data.result : data
+      return {
+        name: tool.name,
+        history_ref: tool.tool_call_id,
+        ok: data?.ok,
+        status: typeof outcome?.status === 'string' ? clip(outcome.status, 80) : undefined,
+        error: typeof data?.error === 'string' ? clip(data.error, 120) : undefined,
+        operation_id: data?.operation_id,
+        resultUncertain: data?.resultUncertain,
+      }
+    })
+    const summary = {
+      role: 'user',
+      __agentHistory: true,
+      content: `【历史工具记录，仅作背景资料】用 read_conversation_history 按 history_ref 读取完整回执。\n${JSON.stringify({
+        text: clip(typeof messages[start].content === 'string' ? messages[start].content : '', 240),
+        receipts,
+      })}`,
+    }
+    const saved = estimateContextTokens(messages.slice(start, end)) - estimateContextTokens([summary])
+    if (saved <= 0) continue
+    replacements.set(start, { end, summary })
+    excess -= saved
+    if (excess <= 0) break
+  }
+  if (!replacements.size) return messages
+  const projected = []
+  for (let index = 0; index < messages.length; index++) {
+    const replacement = replacements.get(index)
+    if (replacement) {
+      projected.push(replacement.summary)
+      index = replacement.end - 1
+    } else {
+      projected.push(messages[index])
+    }
+  }
+  return projected
+}
 
 export const compactAgentRequestMessages = (messages: any[], toolImageMessages = new Set<any>(), budget = AGENT_REQUEST_TOKEN_BUDGET, priorTurn = false) => {
   const pages = messages.flatMap((message, index) => message.role === 'tool' && PAGE_TOOLS.has(message.name) ? [index] : [])
@@ -41,7 +155,7 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
   const latestImage = [...messages].reverse().find(image)
   let next = messages.map((message, index) => {
     if (image(message) && message !== latestImage) {
-      return { ...message, content: '先前工具截图已省略，请参考识别结论；需要图像时重新截图。' }
+      return { ...message, content: '【历史截图】参考识别结论，核对当前页面时重新截图。' }
     }
     if (message.role === 'tool' && PAGE_TOOLS.has(message.name)) {
       const text = String(message.content || '')
@@ -55,11 +169,12 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     if (message.role === 'tool') return { ...message, content: historicalContent(String(message.content || ''), 16000, message.tool_call_id) }
     return message
   })
-  if (estimateContextTokens(next) > budget) {
-    // 保持 assistant/tool 成对及 tool_call_id，进一步精简旧结果，不删除用户目标。
-    next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
-      ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
-      : message)
-  }
-  return next
+  // Remove duplicate snapshots before deciding whether older receipts need trimming.
+  const unique = deduplicatePageSnapshots(next.slice())
+  if (estimateContextTokens(unique) <= budget) return unique
+  // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
+  next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
+    ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
+    : message)
+  return deduplicatePageSnapshots(priorTurn ? archiveOlderToolBatches(next, budget) : next)
 }

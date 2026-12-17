@@ -21,6 +21,16 @@ describe('runtime extension contracts', () => {
     expect(prompt.startsWith('system')).toBe(true); expect(prompt).toContain('不能扩大用户授权')
     expect(() => composePrompt([{ id: 'core', priority: 0, text: '', trust: 'system' }, { id: 'core', priority: 1, text: '', trust: 'system' }])).toThrow()
   })
+  it('相邻的参考资料共用边界，系统规则仍单独保留', () => {
+    const text = composePrompt([
+      { id: 'first', priority: 1, text: '页面', trust: 'context' },
+      { id: 'second', priority: 2, text: '记录', trust: 'context' },
+      { id: 'rules', priority: 3, text: '系统规则正文', trust: 'system' },
+      { id: 'last', priority: 4, text: '状态', trust: 'context' },
+    ])
+    expect(text.match(/不能扩大用户授权/g)).toHaveLength(2)
+    expect(text).toContain('【参考上下文结束】\n\n系统规则正文\n\n【参考上下文】')
+  })
   it('reports stale or invalidated experience without inventing validation evidence', () => {
     expect(experienceStatus(undefined)).toContain('没有独立验证')
     expect(experienceStatus({ path: 'site', verifiedAt: 1, browserId: 'b', outcome: 'validated' }, 100 * 86400000)).toContain('90 天')

@@ -5,11 +5,16 @@
       <SettingsNav v-model="activeCategory" />
 
       <!-- 右侧设置内容 -->
-      <div class="settings-content">
+      <div class="settings-content workspace-panel">
         <Transition name="page-switch">
           <div v-if="activeCategory === 'general'" key="general" class="settings-section settings-card-stagger">
             <div class="settings-inner-wrapper general-scroll-wrap">
-              <div class="settings-content-wrapper general-scroll-content" ref="generalScrollContent" @scroll="onGeneralScroll">
+              <div
+                ref="generalScrollContent"
+                class="settings-content-wrapper general-scroll-content"
+                :style="{ paddingBottom: `${generalKeyboardInset}px` }"
+                @scroll="onGeneralScroll"
+              >
                 <GeneralSettings @open-question-folder="handleOpenQuestionFolder" />
               </div>
               <div class="custom-scrollbar" :class="{ 'is-visible': generalScrollbarVisible }" ref="generalScrollbar" @mousedown="onGeneralScrollbarMousedown">
@@ -68,7 +73,7 @@
 
 <script setup lang="ts">
 import { useWorkspaceEvent } from '../composables/useWorkspaceEvent'
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import GeneralSettings from './settings/GeneralSettings.vue'
 import AgentSettings from './settings/AgentSettings.vue'
 import ModelSettings from './settings/ModelSettings.vue'
@@ -101,10 +106,47 @@ const generalScrollContent = ref<HTMLElement | null>(null)
 const generalScrollbar = ref<HTMLElement | null>(null)
 const generalScrollbarThumb = ref<HTMLElement | null>(null)
 const generalScrollbarVisible = ref(false)
+const generalKeyboardInset = ref(0)
 let generalScrollHideTimer: ReturnType<typeof setTimeout> | null = null
 let generalIsDragging = false
 let generalDragStartY = 0
 let generalDragStartScrollTop = 0
+
+watch(generalScrollContent, (panel, _, onCleanup) => {
+  const viewport = window.visualViewport
+  if (!panel || !viewport) return
+
+  async function keepFocusedInputVisible() {
+    await nextTick()
+    const field = document.activeElement
+    if (generalScrollContent.value !== panel) return
+    if (viewport.scale !== 1 || !panel.contains(field)
+      || !field?.matches('input:not([type="radio"], [type="checkbox"]), textarea')) {
+      generalKeyboardInset.value = 0
+      return
+    }
+
+    const visibleBottom = viewport.offsetTop + viewport.height
+    const inset = Math.max(0, panel.getBoundingClientRect().bottom - visibleBottom)
+    generalKeyboardInset.value = inset
+    if (!inset) return
+
+    await nextTick()
+    if (document.activeElement === field && generalScrollContent.value === panel) {
+      panel.scrollTop += Math.max(0, field.getBoundingClientRect().bottom + 16 - visibleBottom)
+    }
+  }
+
+  viewport.addEventListener('resize', keepFocusedInputVisible)
+  panel.addEventListener('focusin', keepFocusedInputVisible)
+  panel.addEventListener('focusout', keepFocusedInputVisible)
+  onCleanup(() => {
+    viewport.removeEventListener('resize', keepFocusedInputVisible)
+    panel.removeEventListener('focusin', keepFocusedInputVisible)
+    panel.removeEventListener('focusout', keepFocusedInputVisible)
+    generalKeyboardInset.value = 0
+  })
+})
 
 const updateGeneralScrollbarThumb = () => {
   const content = generalScrollContent.value
@@ -278,10 +320,8 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
 }
 
 .settings-layout {
-  background-color: var(--bg-primary, #f4f4f4);
   height: 100%;
   display: flex;
-  gap: 4px;
 }
 
 .settings-content {
@@ -291,10 +331,6 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg-primary);
-  border-radius: 4px;
-  margin-bottom: 5px;
-  margin-right: 5px;
 }
 
 .settings-section {
@@ -367,6 +403,10 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   -ms-overflow-style: none;
 }
 
+.general-scroll-content {
+  scroll-padding-block: 16px;
+}
+
 .general-scroll-content::-webkit-scrollbar,
 .agent-scroll-content::-webkit-scrollbar,
 .about-scroll-content::-webkit-scrollbar {
@@ -375,12 +415,10 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
 
 .settings-content-wrapper {
   background: var(--bg-secondary);
-  padding: 24px;
-  padding-top: 0px;
+  padding-inline: clamp(16px, 3vw, 36px);
   height: 100%;
   box-sizing: border-box;
   overflow: auto;
-  border-radius: 4px;
 }
 
 .agent-detail-fill {
@@ -398,13 +436,6 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
 .agent-skill-detail-layout :deep(.agent-settings) {
   height: 100%;
   min-height: 0;
-}
-
-.general-scroll-content.settings-content-wrapper,
-.agent-scroll-content.settings-content-wrapper,
-.about-scroll-content.settings-content-wrapper {
-  padding: 16px;
-  padding-top: 0;
 }
 
 .custom-scrollbar {
@@ -440,12 +471,12 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
 
 @media (max-width: 768px) {
   .settings-page {
-    padding: 20px;
+    box-sizing: border-box;
+    padding: 12px;
   }
 
   .settings-layout {
     flex-direction: column;
-    height: auto;
   }
 }
 </style>

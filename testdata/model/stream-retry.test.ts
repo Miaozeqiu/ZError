@@ -55,6 +55,10 @@ it('retries only the interrupted response, discarding partial calls and keeping 
   expect(requests[2]).toEqual(requests[1])
   expect(events.filter(event => event.type === 'request')).toHaveLength(3)
   expect(events.filter(event => event.type === 'usage').length).toBe(3)
+  expect(events.filter(event => ['request', 'response_end', 'tool_start', 'tool_end'].includes(event.type)).map(event => event.type)).toEqual([
+    'request', 'response_end', 'tool_start', 'tool_end', 'request', 'request', 'response_end',
+  ])
+  expect(events.find(event => event.type === 'request')).toMatchObject({ modelName: 'stream-test' })
 })
 
 it.each(['visible', 'incomplete', 'cancelled'])('does not retry a %s response', async kind => {
@@ -89,4 +93,58 @@ it('shares the two-retry allowance between provider body reads and stream reads'
     .mockResolvedValueOnce({ bodyError: true })
   await expect(runTextModel('读取')).rejects.toThrow('NetworkError')
   expect(api.fetch).toHaveBeenCalledTimes(3)
+})
+
+it('连续 503 只重试两次，不把失败回执当成最终回复', async () => {
+  vi.useFakeTimers()
+  try {
+    api.fetch.mockResolvedValue({ status: 503, content: '网关故障' })
+    const done = expect(runTextModel('检查')).rejects.toThrow('HTTP 503')
+    await vi.advanceTimersByTimeAsync(1900)
+    await done
+    expect(api.fetch).toHaveBeenCalledTimes(3)
+  } finally { vi.useRealTimers() }
+})
+
+it('连接失败和读取流中断共用重试预算', async () => {
+  vi.useFakeTimers()
+  try {
+    api.fetch.mockResolvedValueOnce({ status: 503 }).mockResolvedValueOnce({ bodyError: true })
+      .mockResolvedValueOnce({ status: 503 })
+    const done = expect(runTextModel('检查')).rejects.toThrow('HTTP 503')
+    await vi.advanceTimersByTimeAsync(1900)
+    await done
+    expect(api.fetch).toHaveBeenCalledTimes(3)
+  } finally { vi.useRealTimers() }
+})
+
+it('服务器要求长时间限流时不提前重试', async () => {
+  api.fetch.mockResolvedValue({ status: 429, headers: new Headers({ 'Retry-After': '60' }) })
+  await expect(runTextModel('检查')).rejects.toThrow('HTTP 429')
+  expect(api.fetch).toHaveBeenCalledOnce()
+})
+
+it('重试等待可立即取消，不发出下一次请求', async () => {
+  vi.useFakeTimers()
+  try {
+    const controller = new AbortController()
+    api.fetch.mockResolvedValue({ status: 503 })
+    const done = expect(runTextModel('检查', undefined, { signal: controller.signal })).rejects.toThrow(/终止/)
+    await vi.advanceTimersByTimeAsync(10)
+    controller.abort()
+    await done
+    expect(api.fetch).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it('断流后重连拿到网关错误不能作为最终回复', async () => {
+  vi.useFakeTimers()
+  try {
+    api.fetch.mockResolvedValueOnce((async function* () { yield { reasoning_content: '片段' }; throw network() })())
+      .mockResolvedValue({ status: 503, content: '网关故障' })
+    const done = expect(runTextModel('检查')).rejects.toThrow('HTTP 503')
+    await vi.advanceTimersByTimeAsync(1900)
+    await done
+    expect(api.fetch).toHaveBeenCalledTimes(3)
+  } finally { vi.useRealTimers() }
 })

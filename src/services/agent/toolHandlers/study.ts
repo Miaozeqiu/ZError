@@ -1,4 +1,5 @@
 import { databaseService, type StudyGraphNodePatch } from '../../app/database'
+import { requestAgentApproval } from '../agentApproval'
 import { finalizeStudySessionSummary } from '../../study/timelineSummary'
 import { associateQuestionsToKnowledge } from '../../study/questionKnowledge'
 import { collectGraphNodes, parseGraphEdgeInputs, parseGraphNodeInputs } from '../../../utils/study/studyGraph'
@@ -138,11 +139,25 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
     return JSON.stringify(updated)
   },
 
-  delete_subject: async ({ args }) => {
-    const ref = pickSubjectRef(args)
-    const subject = await resolveSubject(ref.id, ref.name)
-    if (!subject) return JSON.stringify({ error: '找不到该科目' })
-    await databaseService.deleteStudySubject(subject.id)
+  delete_subject: async ({ args, call, ctx }) => {
+    const name = String(args.subject_name ?? '').trim()
+    const id = args.subject_id
+    const subjects = await databaseService.listStudySubjects()
+    const matches = subjects.filter(item => (id == null || id === item.id) && (!name || name === item.name))
+    if ((!name && id == null) || matches.length !== 1) {
+      return JSON.stringify({ ok: false, error: '请先 list_subjects 核对科目 ID 和准确名称，未执行删除' })
+    }
+    const subject = matches[0]!
+    if (!call.id || ctx.cliDeleteCallId !== call.id) {
+      const allowed = await requestAgentApproval({
+        sessionId: ctx.parentSessionId || ctx.sessionId, signal: ctx.abort, kind: 'delete_subject',
+        title: '删除学习科目「' + subject.name + '」？',
+        detail: '科目 ID ' + subject.id + '，将删除图谱中的 ' + subject.node_count + ' 个知识点、关联关系和学习记录。此操作无法撤销。',
+      })
+      if (!allowed) return JSON.stringify({ ok: false, denied: true, error: '用户拒绝删除科目' })
+    }
+    ctx.abort.throwIfAborted()
+    await databaseService.deleteStudySubject(subject.id, subject)
     notifyStudyGraph(subject.id)
     return JSON.stringify({ deleted: true, id: subject.id, name: subject.name })
   },

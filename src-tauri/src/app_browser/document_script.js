@@ -38,10 +38,11 @@
   if (action === 'query') {
     const extra = args.allowFlags === true ? (args.attributes || []).filter(name => /^[a-z_][a-z0-9_-]{0,63}$/.test(name) && !['value','style','srcdoc','password','content','nonce'].includes(name)) : [];
     const offset = args.offset || 0;
+    const textLimit = args.textLimit || 2048;
     return { ok: true, nodes: Array.from(candidates).slice(offset, offset + args.limit).map((node, index) => ({
-      fontFamily: privateNode(node) ? '' : String(getComputedStyle(node).fontFamily || '').slice(0, 256), textTruncated: String(node.textContent || '').length > 2048,
+      fontFamily: privateNode(node) ? '' : String(getComputedStyle(node).fontFamily || '').slice(0, 256), textTruncated: String(node.textContent || '').length > textLimit,
       index: offset + index + 1, selector: locator(node), tag: node.tagName.toLowerCase(),
-      text: privateNode(node) || node instanceof HTMLTextAreaElement ? '' : String(node.textContent || '').slice(0, 2048),
+      text: privateNode(node) || node instanceof HTMLTextAreaElement ? '' : String(node.textContent || '').slice(0, textLimit),
       visible: visible(node), disabled: Boolean(node.disabled), checked: Boolean(node.checked),
       selected: Boolean(node.selected), scroll: { top: node.scrollTop || 0, max: Math.max(0, node.scrollHeight - node.clientHeight), viewport: node.clientHeight || 0 },
       choice: ['radio','checkbox'].includes(node.type) && /^[A-Z]$/.test(node.value) ? node.value : '',
@@ -50,6 +51,24 @@
       valueIsTrue: args.allowFlags === true && !privateNode(node) && node.type === 'hidden' && /^(?:1|true)$/i.test(node.value),
       attributes: Object.fromEntries([...new Set(['id', 'class', 'type', 'name', 'role', 'href', 'src', 'alt', 'title', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'placeholder', ...(!privateNode(node) ? extra : [])])].map(key => [key, String(node.getAttribute(key) || '').slice(0, 2048)])),
     })), total: candidates.length, truncated: candidates.length > offset + args.limit };
+  }
+  if (action === 'media_sources') {
+    if (document.querySelector('input[type=password], [data-zerror-private]')) return { ok: false, reason: 'private_page' };
+    const observed = new Set();
+    for (const node of matches) {
+      const video = node instanceof HTMLVideoElement;
+      if (privateNode(node) || (video ? !node.ended : !(node instanceof HTMLAudioElement))) continue;
+      const values = video ? [node.currentSrc] : [node.currentSrc, node.getAttribute('src'), node.getAttribute('title')];
+      for (const value of values) {
+        if (!value || !/^https?:\/\//i.test(value)) continue;
+        const source = new URL(value, document.baseURI);
+        source.protocol = 'https:';
+        source.hash = '';
+        observed.add(source.href);
+      }
+    }
+    return args.sources.every(source => observed.has(source))
+      ? { ok: true } : { ok: false, reason: 'media_changed' };
   }
   const node = args.nth ? matches[args.nth - 1] : matches.length === 1 ? matches[0] : null;
   if (!node || !node.isConnected || node.ownerDocument !== document || (['click','fill','select'].includes(action) && (node.disabled || node.readOnly))

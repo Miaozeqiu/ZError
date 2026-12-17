@@ -1,7 +1,7 @@
 import { serviceMutation } from './serviceBroker'
 import { withWebsiteSandbox } from './sandbox'
 import { websiteHostAwait } from './abortable'
-import { validateWebsiteValue, verifyWebsiteRuntime, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
+import { validateWebsiteValue, verifyWebsiteRuntime, websiteUrlInScope, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
 
 export type WebsiteHost = {
   signal: AbortSignal
@@ -20,22 +20,29 @@ const objectSchema = (properties: Record<string, unknown>, required: string[] = 
 })
 const string = { type: 'string' }
 const target = { ref: string }
+const effect = { type: 'string', enum: ['interact', 'draft', 'submit'] }
+const clickEffect = { ...effect, enum: [...effect.enum, 'accept_terms'] }
 const document = objectSchema({ frameId: string, loaderId: string, url: string }, ['frameId', 'loaderId', 'url'])
-const element = { document, selector: string, nth: { type: 'integer', minimum: 1, maximum: 100 } }
+const locator = { selector: string, nth: { type: 'integer', minimum: 1, maximum: 100 } }
+const element = { document, ...locator }
+export const documentEdits = { type: 'array', minItems: 1, maxItems: 12, items: { anyOf: [
+  objectSchema({ ...locator, action: { type: 'string', enum: ['click'] } }, ['action', 'selector']),
+  objectSchema({ ...locator, action: { type: 'string', enum: ['fill'] }, text: string }, ['action', 'selector', 'text']),
+] } }
 const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mutates: boolean; schema: Record<string, unknown> }> = {
   'context.publish': { scoped: true, mutates: false, schema: objectSchema({ document, json: string }, ['document', 'json']) },
   'resource.read': { scoped: true, mutates: false, schema: objectSchema({ id: string, offset: { type: 'integer', minimum: 0, maximum: 1048576 }, length: { type: 'integer', minimum: 1, maximum: 8192 } }, ['id', 'offset', 'length']) },
   'browser.observe': { tool: 'browser_get_page', mutates: false, schema: objectSchema({}) },
   'browser.navigate': { tool: 'browser_navigate', mutates: true, schema: objectSchema({ url: string }, ['url']) },
-  'browser.click': { tool: 'browser_click', mutates: true, schema: objectSchema(target, ['ref']) },
+  'browser.click': { tool: 'browser_click', mutates: true, schema: objectSchema({ ...target, effect: clickEffect }, ['ref']) },
   'browser.fill': { tool: 'browser_type', mutates: true, schema: objectSchema({ ...target, text: string }, ['ref', 'text']) },
-  'browser.press': { tool: 'browser_press', mutates: true, schema: objectSchema({ key: { type: 'string', enum: ['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] } }, ['key']) },
+  'browser.press': { tool: 'browser_press', mutates: true, schema: objectSchema({ effect, key: { type: 'string', enum: ['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] } }, ['key']) },
   'browser.scroll': { tool: 'browser_scroll', mutates: true, schema: objectSchema({ amount: { type: 'integer', minimum: -10000, maximum: 10000 } }, ['amount']) },
   'browser.wait': { mutates: false, schema: objectSchema({ ms: { type: 'integer', minimum: 0, maximum: 30000 } }, ['ms']) },
   'page.wait': { mutates: false, schema: objectSchema({ timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['timeoutMs']) },
   'document.list': { scoped: true, mutates: false, schema: objectSchema({}) },
   'document.frames': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
-  'document.query': { scoped: true, mutates: false, schema: objectSchema({ ...element, attributes: { type: 'array', maxItems: 12, items: string }, limit: { type: 'integer', minimum: 1, maximum: 40 }, offset: { type: 'integer', minimum: 0, maximum: 10000 } }, ['document', 'selector', 'limit']) },
+  'document.query': { scoped: true, mutates: false, schema: objectSchema({ ...element, attributes: { type: 'array', maxItems: 12, items: string }, limit: { type: 'integer', minimum: 1, maximum: 40 }, offset: { type: 'integer', minimum: 0, maximum: 10000 }, textLimit: { type: 'integer', minimum: 1, maximum: 12000 } }, ['document', 'selector', 'limit']) },
   'document.glyphs': { scoped: true, mutates: false, schema: objectSchema({ ...element, characters: string,
     raster: objectSchema({ size: { type: 'integer', minimum: 32, maximum: 512 }, fontSize: { type: 'integer', minimum: 16, maximum: 512 }, baseline: { type: 'integer', minimum: 0, maximum: 512 }, threshold: { type: 'integer', minimum: 0, maximum: 255 }, coarse: { type: 'integer', minimum: 8, maximum: 32 }, fine: { type: 'integer', minimum: 8, maximum: 32 } }, ['size', 'fontSize', 'baseline', 'threshold', 'coarse', 'fine']) }, ['document', 'selector', 'characters', 'raster']) },
   'document.reveal': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
@@ -45,9 +52,13 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'document.image': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
   'document.compare': { scoped: true, mutates: false, schema: objectSchema({ ...element, text: string }, ['document', 'selector', 'text']) },
   'document.navigate': { scoped: true, mutates: true, schema: objectSchema({ document, url: string }, ['document', 'url']) },
-  'document.click': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
+  'document.click': { scoped: true, mutates: true, schema: objectSchema({ ...element, effect: clickEffect }, ['document', 'selector']) },
   'document.fill': { scoped: true, mutates: true, schema: objectSchema({ ...element, text: string }, ['document', 'selector', 'text']) },
+  'document.edit': { scoped: true, mutates: true, schema: objectSchema({ document, edits: documentEdits }, ['document', 'edits']) },
   'media.read': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
+  'media.transcribe': { scoped: true, mutates: false, schema: objectSchema({ document, selector: string,
+    sources: { type: 'array', minItems: 1, maxItems: 13, items: string }, language: { type: 'string', enum: ['auto', 'en', 'zh', 'ja'] },
+  }, ['document', 'selector', 'sources', 'language']) },
   'media.wait': { scoped: true, mutates: false, schema: objectSchema({ ...element, until: { type: 'string', enum: ['ended', 'playing', 'paused'] }, timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['document', 'selector', 'until', 'timeoutMs']) },
   'media.play': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
   'media.pause': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
@@ -65,20 +76,14 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'state.read': { scoped: true, mutates: false, schema: objectSchema({ session_id: string, key: string }, ['session_id', 'key']) },
   'state.write': { scoped: true, mutates: true, schema: objectSchema({ session_id: string, key: string, json: { anyOf: [string, { type: 'null' }] } }, ['session_id', 'key', 'json']) },
   'knowledge.search': { scoped: true, mutates: false, schema: objectSchema({ title: string, type: { type: 'string', enum: ['single', 'multiple', 'judgement', 'completion'] }, options: string }, ['title', 'type']) },
-  'model.generate': { scoped: true, mutates: true, schema: objectSchema({ prompt: string, system: string }, ['prompt', 'system']) },
+  'model.generate': { scoped: true, mutates: true, schema: objectSchema({
+    prompt: string, system: string, role: { type: 'string', enum: ['answer', 'agent'] }, disableThinking: { type: 'boolean' },
+  }, ['prompt', 'system']) },
   'questions.publish': { scoped: true, mutates: false, schema: objectSchema({ document, assignmentId: string, title: string, total: { type: 'integer', minimum: 0, maximum: 10000 }, phase: { type: 'string', enum: ['read', 'result'] },
     questions: { type: 'array', maxItems: 8, items: objectSchema({ question_id: string, number: { type: 'integer', minimum: 1 }, order: { type: 'integer', minimum: 1 }, type: string, stem: string, status: string, source: { type: 'string', enum: ['bank', 'agent'] },
       options: { type: 'array', maxItems: 32, items: objectSchema({ label: string, text: string }, ['label', 'text']) }, actual: objectSchema({ choices: { type: 'array', maxItems: 32, items: string }, blanks: { type: 'array', maxItems: 32, items: string } }) }, ['question_id', 'number', 'order', 'type', 'stem', 'status', 'options', 'actual']) } }, ['document', 'assignmentId', 'total', 'phase', 'questions']) },
   'workflow.checkpoint': { scoped: true, mutates: false, schema: objectSchema({ state: { type: 'object' } }, ['state']) },
 }
-const sameSite = (raw: string, host: string) => {
-  try {
-    const url = new URL(raw)
-    return url.protocol === 'https:' && !url.port && !url.username && !url.password
-      && (url.hostname === host || url.hostname.endsWith('.' + host))
-  } catch { return false }
-}
-
 /** 宿主逐条校验仓库发出的命令；运行包无法直接访问输入输出接口。 */
 export async function executeWebsitePackage(binding: InstalledWebsiteTool, input: unknown, host: WebsiteHost, resume?: Record<string, unknown>) {
   const pinned: InstalledWebsiteTool = JSON.parse(JSON.stringify(binding))
@@ -91,14 +96,15 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
   await verifyWebsiteRuntime(pinned.runtime)
   const resourceBytes = new Map<string, Uint8Array>()
   active()
-  return withWebsiteSandbox(async evaluate => {
-    active()
-    evaluate(`${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${JSON.stringify({ tool: pinned.tool.name, args: input, ...(resume ? { resume } : {}) })}); JSON.stringify(true)`, true)
+  const payload = JSON.stringify({ tool: pinned.tool.name, args: input, ...(resume ? { resume } : {}) })
+  const source = `${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${payload}); (json => JSON.stringify(__websiteTask.next(JSON.parse(json))))`
+  return withWebsiteSandbox(source, async next => {
     let requiresResumeRead = Boolean(resume), observed = false, mutated = false
-    let response: unknown = null
+    let receiptJson = 'null'
     for (let index = 0; index < 512; index++) {
       active()
-      const step = evaluate(`JSON.stringify(__websiteTask.next(${JSON.stringify(response)}))`) as { done?: unknown; value?: unknown } | null
+      const step = next(receiptJson) as { done?: unknown; value?: unknown } | null
+      let response: unknown = null
       if (!step || typeof step !== 'object' || typeof step.done !== 'boolean') throw new Error('网站流程回执无效')
       if (step.done) {
         if (requiresResumeRead) throw new Error('流程恢复后必须先核对实际页面')
@@ -118,8 +124,8 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       // Public, hash-pinned package assets do not access a tab. Avoid a native
       // frame-tree round trip for every small resource page; real DOM operations
       // still revalidate the current realm and exact document below.
-      if (!localResource && (!sameSite(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)
-        || ['browser.navigate', 'document.navigate'].includes(command.op) && !sameSite(String(args.url), pinned.host))) {
+      if (!localResource && (!websiteUrlInScope(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)
+        || ['browser.navigate', 'document.navigate'].includes(command.op) && !websiteUrlInScope(String(args.url), pinned.host))) {
         throw new Error('网站工具试图操作其域名范围之外的网页')
       }
       active()
@@ -155,9 +161,9 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
         : (command.op === 'document.query' || command.op === 'media.read') && receipt?.ok === true
       if (actualRead && receipt?.ok !== false && !receipt?.error && receipt?.denied !== true) { requiresResumeRead = false; observed = true }
       // A redirect must be checked before any page data is returned to package code.
-      if (!localResource && !sameSite(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
-      const serialized = JSON.stringify(response)
-      if (new TextEncoder().encode(serialized).length > 128 * 1024) throw new Error('网站命令结果超过大小限制')
+      if (!localResource && !websiteUrlInScope(await websiteHostAwait(host.signal, () => host.currentUrl(spec.scoped || ['browser.wait', 'page.wait'].includes(String(command.op)))), pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
+      receiptJson = JSON.stringify(response) ?? 'null'
+      if (new TextEncoder().encode(receiptJson).length > 128 * 1024) throw new Error('网站命令结果超过大小限制')
     }
     throw new Error('网站流程超过执行预算')
   })

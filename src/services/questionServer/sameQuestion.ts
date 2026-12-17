@@ -113,7 +113,8 @@ export const handleSameQuestionCheckRequest = async (requestId: string, payloadJ
           model,
           prompt,
           requestId,
-          (content) => updateMultiModelStreamingResponse(requestId, model.id, stripMarkdownCodeBlock(content))
+          (content) => updateMultiModelStreamingResponse(requestId, model.id, stripMarkdownCodeBlock(content)),
+          undefined, undefined, false // 判重是内部协议，不应用答题偏好。
         )
       }
     )

@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { beforeEach, expect, it, vi } from 'vitest'
+import type { ModelSettings } from '../../src/services/model/configTypes'
+
+const storage = vi.hoisted(() => ({ saved: null as ModelSettings | null }))
+const remote = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock('../../src/services/security/secureStore', () => ({
+  readSecureDocument: async (name: string) => name === 'model_settings' ? storage.saved : null,
+  writeSecureDocument: async (name: string, value: ModelSettings) => {
+    if (name === 'model_settings') storage.saved = JSON.parse(JSON.stringify(value))
+    return value
+  },
+}))
+vi.mock('../../src/services/app/settings', () => ({ settingsManager: {
+  ready: Promise.resolve(), getSettings: () => ({ search: {} }),
+} }))
+vi.mock('../../src/services/app/openApi', () => ({ fetchOpenApiJson: remote.fetch, ZERROR_OPEN_ORIGIN: 'https://open.example.test' }))
+
+const load = async () => {
+  vi.resetModules()
+  const { modelConfigManager } = await import('../../src/services/model/configManager')
+  await modelConfigManager.ready
+  return modelConfigManager
+}
+beforeEach(() => { storage.saved = null; remote.fetch.mockReset().mockResolvedValue({ platforms: [] }) })
+
+it('全新安装包含 ZE 平台、完整 API 地址和内置官网图标，不自动选择模型', async () => {
+  const manager = await load()
+  const ze = manager.getPlatforms().find(platform => platform.id === 'ze-default')!
+  expect(ze).toMatchObject({ name: 'ZE 默认AI平台', baseUrl: 'https://webapi.zerrorai.com/ai/v1',
+    apiProtocol: 'openai-chat', enabled: true, apiKey: '', url: 'https://tiku.zerrorai.com' })
+  expect(ze.models).toHaveLength(5)
+  expect(manager.getSelectedAgentModel()).toBeNull()
+  expect(manager.getSelectedTextModels()).toEqual([])
+  const { getPlatformIconDisplayUrl, resolvePlatformIconUrl, isImageIconValue } = await import('../../src/services/app/iconCache')
+  expect(isImageIconValue(ze.icon)).toBe(true)
+  expect(getPlatformIconDisplayUrl(ze.icon)).toBe(ze.icon)
+  expect(await resolvePlatformIconUrl(ze.icon)).toBe(ze.icon)
+  expect(decodeURIComponent(ze.icon!)).toContain('fill="#ffd400"')
+})
+
+it('旧配置升级和导入只补充一次内置平台，并保留原有平台', async () => {
+  const custom = { id: 'custom_test', name: '已有平台', displayName: '已有平台', baseUrl: 'https://example.test/v1', apiKey: 'synthetic-key', models: [], enabled: true }
+  storage.saved = { platforms: [custom], globalSettings: {} } as ModelSettings
+  const manager = await load()
+  expect(manager.getPlatforms().map(platform => platform.id)).toEqual(['custom_test', 'ze-default'])
+  expect(manager.getPlatforms()[0].apiKey).toBe('synthetic-key')
+  const exported = manager.export()
+  manager.import(exported)
+  expect(manager.getPlatforms().filter(platform => platform.id === 'ze-default')).toHaveLength(1)
+  manager.import(JSON.stringify({ platforms: [custom], globalSettings: {} }))
+  expect(manager.getPlatforms().filter(platform => platform.id === 'ze-default')).toHaveLength(1)
+})
+
+it('重启和同步保留启用状态，并移除默认平台旧的用户密钥及地址', async () => {
+  let manager = await load()
+  manager.updatePlatform('ze-default', { apiKey: 'synthetic-ze-key', enabled: false, baseUrl: 'https://custom.example/v1' })
+  await manager.save()
+  manager = await load()
+  await manager.syncRemotePlatforms()
+  expect(manager.getPlatforms().find(platform => platform.id === 'ze-default')).toMatchObject({
+    apiKey: '', enabled: false, baseUrl: 'https://webapi.zerrorai.com/ai/v1',
+  })
+})
+
+it('删除后重启不恢复，主动重置配置才恢复干净的默认项', async () => {
+  let manager = await load()
+  manager.updatePlatform('ze-default', { apiKey: 'synthetic-key', name: '用户修改' })
+  manager.removePlatform('ze-default')
+  await manager.save()
+  manager = await load()
+  expect(manager.getPlatforms().some(platform => platform.id === 'ze-default')).toBe(false)
+  manager.reset()
+  expect(manager.getPlatforms().find(platform => platform.id === 'ze-default')).toMatchObject({
+    name: 'ZE 默认AI平台', apiKey: '', baseUrl: 'https://webapi.zerrorai.com/ai/v1',
+  })
+  manager.updatePlatform('ze-default', { name: '再修改' })
+  manager.reset()
+  expect(manager.getPlatforms()[0].name).toBe('ZE 默认AI平台')
+})
+
+it('通过 CLI 删除内置平台时也保留删除记录', async () => {
+  await load()
+  const { modelHandlers } = await import('../../src/services/cli/handlers/models')
+  await modelHandlers['models.platform_remove']({ platformId: 'ze-default', confirm: true }, { assertActive: async () => {} })
+  const manager = await load()
+  expect(manager.getPlatforms().some(platform => platform.id === 'ze-default')).toBe(false)
+  expect(manager.getSettings().deletedPredefinedPlatforms).toContain('ze-default')
+})
+
+it('未登录时禁止选择 ZE 模型，退出后只暂停已有选择，其他平台仍可用', async () => {
+  const manager = await load()
+  const { authToken } = await import('../../src/services/app/auth')
+  const { useModelConfig } = await import('../../src/services/model/config')
+  const config = useModelConfig()
+  const ze = manager.getPlatforms().find(platform => platform.id === 'ze-default')!
+  const id = ze.models[0].id
+  const other = { ...ze.models[0], platformId: 'custom', id: 'custom_model' }
+  manager.getPlatforms().push({ ...ze, id: 'custom', models: [other] })
+  expect(config.availableModels.value.map(model => model.id)).toEqual([other.id])
+  for (const select of [
+    config.toggleSelectedTextModel, config.toggleSelectedAgentModel, config.toggleSelectedSummaryModel,
+    config.setSelectedTextModel, config.setSelectedAgentModel, config.setSelectedSummaryModel,
+  ]) select(id)
+  expect(manager.getSettings()).toMatchObject({ selectedTextModels: [], selectedSummaryModels: [], selectedAgentModel: null })
+
+  authToken.value = 'test-token'
+  expect(config.availableModels.value).toContainEqual(ze.models[0])
+  config.toggleSelectedTextModel(id)
+  config.toggleSelectedTextModel(other.id)
+  config.toggleSelectedSummaryModel(id)
+  config.toggleSelectedAgentModel(id)
+  expect(config.selectedTextModel.value?.id).toBe(id)
+  authToken.value = ''
+  expect(config.selectedTextModel.value?.id).toBe(other.id)
+  expect(config.selectedTextModels.value).toEqual([other])
+  expect(config.selectedSummaryModel.value).toBeNull()
+  expect(config.selectedAgentModel.value).toBeNull()
+  expect(config.isTextModelSelected(id)).toBe(false)
+  expect(config.isSummaryModelSelected(id)).toBe(false)
+  expect(config.isAgentModelSelected(id)).toBe(false)
+  config.toggleSelectedTextModel(other.id)
+  expect(config.selectedTextModel.value).toBeNull()
+
+  authToken.value = 'test-token'
+  expect(config.selectedTextModel.value?.id).toBe(id)
+  expect(config.selectedSummaryModel.value?.id).toBe(id)
+  expect(config.selectedAgentModel.value?.id).toBe(id)
+})
+
+it('ZE 平台未登录仅预览，登录后可选模型，退出时恢复预览', async () => {
+  const manager = await load()
+  const { authToken } = await import('../../src/services/app/auth')
+  const { createApp, nextTick } = await import('vue')
+  const { default: ModelSettingsView } = await import('../../src/views/settings/ModelSettings.vue')
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const root = document.createElement('div')
+  const app = createApp(ModelSettingsView)
+  try {
+    app.mount(root)
+    await nextTick()
+    const row = root.querySelector<HTMLElement>('.model-item')!
+    expect(root.querySelector('.ze-preview-label')?.textContent?.trim()).toBe('登录后使用')
+    expect(root.querySelector('.ze-login')?.textContent).toBe('立即登录')
+    expect(root.querySelector('.platform-overview input')).toBeNull()
+    expect(root.querySelector('.model-category-switch')).toBeNull()
+    expect(root.querySelector('.model-actions')).toBeNull()
+    expect(root.querySelector('.ze-model-count')?.textContent).toBe(String(root.querySelectorAll('.model-item').length))
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    const onLogin = vi.fn()
+    window.addEventListener('open-login', onLogin, { once: true })
+    root.querySelector<HTMLButtonElement>('.ze-login')!.click()
+    expect(onLogin).toHaveBeenCalledOnce()
+    row.click()
+    expect(manager.getSettings().selectedTextModels).toEqual([])
+    authToken.value = 'test-token'
+    await nextTick()
+    expect(root.querySelector('.ze-login')).toBeNull()
+    expect(root.querySelector('.ze-preview-label')).toBeNull()
+    expect(root.querySelector('.model-category-switch')).not.toBeNull()
+    const toggle = root.querySelector<HTMLInputElement>('.platform-overview input')!
+    expect(toggle.disabled).toBe(false)
+    expect(toggle.checked).toBe(true)
+    row.click()
+    await nextTick()
+    expect(row.classList.contains('active')).toBe(true)
+    authToken.value = ''
+    await nextTick()
+    expect(row.classList.contains('active')).toBe(false)
+    expect(root.querySelector('.platform-selected-badge')).toBeNull()
+    expect(root.querySelector('.platform-overview input')).toBeNull()
+    expect(root.querySelector('.ze-preview-label')?.textContent?.trim()).toBe('登录后使用')
+  } finally {
+    app.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('未登录时 ZE 不占答题名额，选满后仍遵守数量上限', async () => {
+  const manager = await load()
+  const { authToken } = await import('../../src/services/app/auth')
+  const { MAX_ANSWER_MODELS } = await import('../../src/services/model/configTypes')
+  const ze = manager.getPlatforms().find(platform => platform.id === 'ze-default')!
+  const models = Array.from({ length: MAX_ANSWER_MODELS + 1 }, (_, i) => ({
+    ...ze.models[0], platformId: 'custom', id: 'custom_' + i,
+  }))
+  manager.getPlatforms().push({ ...ze, id: 'custom', models })
+  authToken.value = 'test-token'
+  manager.toggleSelectedTextModel(ze.models[0].id)
+  authToken.value = ''
+  for (const model of models) manager.toggleSelectedTextModel(model.id)
+  expect(manager.getSelectedTextModels()).toEqual(models.slice(0, MAX_ANSWER_MODELS))
+  authToken.value = 'test-token'
+  expect(manager.getSelectedTextModels()).toEqual(models.slice(0, MAX_ANSWER_MODELS))
+})
+
+it('未登录时也不能通过 CLI 选择 ZE 模型', async () => {
+  const manager = await load()
+  const { modelHandlers } = await import('../../src/services/cli/handlers/models')
+  const id = manager.getPlatforms().find(platform => platform.id === 'ze-default')!.models[0].id
+  await expect(modelHandlers['models.select']({ role: 'agent', id }, { assertActive: async () => {} })).rejects.toThrow('登录')
+  expect(manager.getSettings().selectedAgentModel).toBeNull()
+})

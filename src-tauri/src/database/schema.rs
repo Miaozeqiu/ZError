@@ -50,6 +50,17 @@ pub fn init_database_schema(db_path: &str) -> Result<(), String> {
     )
     .map_err(|e| format!("{}", e))?;
 
+    // 只保存不含原文的批次、行号与写入回执。保留窗口大于前端加密续传窗口。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS AgentImportRows (
+           Batch TEXT NOT NULL, Position INTEGER NOT NULL,
+           FolderId INTEGER NOT NULL, QuestionId INTEGER NOT NULL,
+           CreatedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           PRIMARY KEY (Batch, Position)
+         ) WITHOUT ROWID;
+         DELETE FROM AgentImportRows WHERE CreatedAt < datetime('now', '-8 days');"
+    ).map_err(|e| e.to_string())?;
+
     let mut folder_columns = get_table_columns(&conn, "Folders")?;
     ensure_column(
         &conn,

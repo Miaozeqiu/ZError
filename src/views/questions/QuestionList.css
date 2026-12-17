@@ -465,10 +465,9 @@
   text-align: center;
 }
 
-.empty-icon {
-  font-size: 48px;
-  margin-bottom: 16px;
-  opacity: 0.5;
+.empty-illustration {
+  margin-bottom: 6px;
+  pointer-events: none;
 }
 
 .empty-text {

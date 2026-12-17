@@ -105,11 +105,25 @@ pub(crate) fn navigation_policy_response(
 
 pub(crate) fn web_content_process_did_terminate(
   this: &WryNavigationDelegate,
-  _webview: &WKWebView,
+  #[cfg(target_os = "macos")] webview: &WKWebView,
+  #[cfg(target_os = "ios")] _webview: &WKWebView,
 ) {
   if let Some(on_web_content_process_terminate) =
     &this.ivars().on_web_content_process_terminate_handler
   {
     on_web_content_process_terminate();
+  } else {
+    #[cfg(target_os = "macos")]
+    {
+      use std::time::{Duration, Instant};
+
+      let reload_after = &this.ivars().content_process_reload_after;
+      let now = Instant::now();
+      if reload_after.get().is_some_and(|allowed| now >= allowed) {
+        // 避免页面启动时连续崩溃造成重载循环。
+        reload_after.set(Some(now + Duration::from_secs(30)));
+        unsafe { webview.reload() };
+      }
+    }
   }
 }

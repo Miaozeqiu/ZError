@@ -6,6 +6,7 @@ export const isNativeSecureStore = () => typeof window !== 'undefined'
   && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
 export const isSecretReference = (value: unknown): value is string => typeof value === 'string' && /^\{\{secret:[^{}]+\}\}$/.test(value)
 const volatile = new Map<string, unknown>()
+const volatileImages = new Map<string, string>()
 const queues = new Map<string, Promise<unknown>>()
 const failures = new Map<string, unknown>()
 const unread = new Set<string>()
@@ -13,7 +14,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 const refreshError = () => {
   secureStorageState.requiresAuthorization = [...failures.values()].some(error => String(error).includes('SECURE_STORAGE_AUTHORIZATION_REQUIRED'))
   const needsSigning = [...failures.values()].some(error => String(error).includes('SECURE_STORAGE_SIGNING_REQUIRED'))
-  const missingCommand = [...failures.values()].some(error => /command\s+secure_[\w]+.*not found/i.test(String(error)))
+  const missingCommand = [...failures.values()].some(error => /command\s+secure_[\w]+.*not found|SECURE_STORAGE_VERSION_MISMATCH/i.test(String(error)))
   secureStorageState.error = missingCommand
     ? '软件界面与程序版本不一致，请通过开发启动命令重新启动软件。现有数据已保留。'
     : needsSigning
@@ -27,13 +28,24 @@ const report = (error: unknown, name: string, preserveCause = false) => {
   refreshError()
   return error instanceof Error ? error : new Error(secureStorageState.error)
 }
+// 读写会话都使用新版 IPC 名称。热更新遇到旧版原生端时，即使只有图片引用也禁止覆盖。
+const invokeDocument = async <T>(command: 'secure_document_read' | 'secure_document_write', name: string, args: Record<string, unknown>) => {
+  const nativeName = name === 'agent_chats' ? 'agent_chats_with_images' : name
+  try {
+    return await invoke<T>(command, { name: nativeName, ...args })
+  } catch (error) {
+    if (nativeName !== name && String(error).includes('无效的存储名称')) throw new Error('SECURE_STORAGE_VERSION_MISMATCH')
+    throw error
+  }
+}
 export const readSecureDocument = async <T>(name: string, legacyKey?: string): Promise<T | null> => {
   let legacy: unknown = null
   try { const raw = legacyKey && localStorage.getItem(legacyKey); if (raw) legacy = JSON.parse(raw) } catch (error) { unread.add(name); throw report(error, name) }
   try {
     const value = isNativeSecureStore()
-      ? await invoke<T | null>('secure_document_read', { name, legacy })
+      ? await invokeDocument<T | null>('secure_document_read', name, { legacy })
       : (volatile.has(name) ? clone(volatile.get(name)) : legacy) as T | null
+    if (name === 'agent_chats' && value != null && !Array.isArray(value)) throw new Error('会话存储格式无效')
     // Ordinary browser previews have session-only storage, never a plaintext fallback.
     if (!isNativeSecureStore() && value != null) volatile.set(name, clone(value))
     if (isNativeSecureStore() && legacyKey && legacy != null && value != null) localStorage.removeItem(legacyKey)
@@ -41,16 +53,46 @@ export const readSecureDocument = async <T>(name: string, legacyKey?: string): P
     return value
   } catch (error) { unread.add(name); throw report(error, name) }
 }
-export const writeSecureDocument = <T>(name: string, value: T): Promise<T> => {
+const hydratePreviewImages = (name: string, snapshot: unknown, chatImages?: Record<string, string>) => {
+  // 浏览器预览只用内存，和原生端一样还原仍被引用的附件。
+  if (name === 'agent_chats' && Array.isArray(snapshot)) {
+    const retained = new Set<string>()
+    for (const session of snapshot) {
+      for (const row of [session, ...(session.messages || [])]) {
+        for (const item of row.attachments || []) {
+          const id = item.imageRef?.id
+          if (!id) continue
+          if (chatImages?.[id]) volatileImages.set(id, chatImages[id])
+          item.imageUrl = volatileImages.get(id)
+          retained.add(id)
+        }
+      }
+    }
+    for (const id of volatileImages.keys()) if (!retained.has(id)) volatileImages.delete(id)
+  }
+}
+
+export function writeSecureDocument<T>(name: string, value: T, chatImages?: Record<string, string>): Promise<T>
+export function writeSecureDocument<T>(name: 'agent_chats' | 'website_workflows', value: T, options: { ackOnly: true }, chatImages?: Record<string, string>): Promise<void>
+export function writeSecureDocument<T>(name: string, value: T, arg?: Record<string, string> | { ackOnly: true }, chatImages?: Record<string, string>): Promise<T | void> {
+  const ackOnly = arg?.ackOnly === true
   const snapshot = clone(value)
+  const newImages = ackOnly ? chatImages : arg as Record<string, string> | undefined
+  const images = newImages && { ...newImages }
   const pending = (queues.get(name) || Promise.resolve()).catch(() => undefined).then(async () => {
     try {
       if (unread.has(name)) throw new Error('原存储尚未成功读取，已阻止覆盖。请解锁后重新加载。')
-      const saved = isNativeSecureStore()
-        ? await invoke<T>('secure_document_write', { name, value: snapshot })
-        : (volatile.set(name, snapshot), clone(snapshot))
+      let saved: T | undefined
+      if (isNativeSecureStore()) {
+        const payload = name === 'agent_chats' && images ? { sessions: snapshot, images } : snapshot
+        saved = await invokeDocument<T>('secure_document_write', name, { value: payload, ...(ackOnly ? { ackOnly } : {}) })
+      } else {
+        hydratePreviewImages(name, snapshot, images)
+        volatile.set(name, snapshot)
+        if (!ackOnly) saved = clone(snapshot)
+      }
       failures.delete(name); refreshError()
-      return saved
+      if (!ackOnly) return saved
     } catch (error) { throw report(error, name, unread.has(name)) }
   })
   queues.set(name, pending)

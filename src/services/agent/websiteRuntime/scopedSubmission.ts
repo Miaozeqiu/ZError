@@ -1,0 +1,167 @@
+import { requestAgentApproval } from '../agentApproval'
+import { getAgentPolicy } from '../agentPolicy'
+import { websitePrimaryHost } from '../websiteIdentity'
+import { isHomeworkDoUrl } from '../../browser/abstractions'
+import { browserDocuments, type BrowserDocument } from '../../browser/documents'
+import { callProtocol } from '../../browser/protocol'
+import { listCachedPageRefs } from '../../browser/engine/refs'
+import { packageWaitFor } from './submissionWait'
+
+type Interaction = {
+  args: Record<string, unknown>
+  browserId: string
+  sessionId: string
+  currentBrowser: () => string
+  signal: AbortSignal
+  epoch?: { expectedEpoch: number }
+  url: string
+}
+type Target = {
+  label: string
+  hint?: string
+  role?: string
+  identity?: string
+}
+
+const refused = (error: string) => JSON.stringify({ ok: false, denied: true, dispatched: false, error })
+const submitText =
+  /交卷|交作业|完成并提交|提交(?:作业|试卷|答卷|答案|测验|考试|练习)|确认提交|最终提交|结束考试|^(?:提交|立即提交|提交并结束|submit|handin|turnin|finish(?:test|quiz|exam))$|submit(?:homework|assignment|answers?|paper|exam|quiz)/i
+const homeworkPage = (url: string) => isHomeworkDoUrl(url) || /(?:homework|assignment|quiz|exam)(?:[/?#._-]|$)/i.test(url)
+const ordinary =
+  /^(?:[上下]一?[页题章节]|返回|取消|关闭|暂存|保存草稿|保存答案|已提交|未提交|登录|登陆|搜索|播放|继续学习|[A-Z][.、．:：]|[A-Z]$|\d+$)/i
+
+function isAgreementControl(target: Target) {
+  if (target.role === 'link' || target.role === 'a') return false
+  const label = target.label.replace(/\s+/g, ' ')
+  const agreement = /协议|条款|隐私政策|terms(?: of (?:service|use))?|privacy policy|(?:user|service) agreement/i
+  const accepts = /^(?:请|勾选)?(?:我(?:们)?(?:已)?(?:阅读并(?:且)?|阅读且)?|已阅读并)?(?:同意|接受)|^(?:i\s+(?:(?:have\s+)?read\s+and\s+)?)?(?:agree|accept|consent)\b/i
+  return agreement.test(label) && accepts.test(label)
+}
+
+// 包可把可能触发提交的按钮显式标为 submit。声明普通交互不能覆盖宿主发现的提交信号。
+export function needsSubmissionConfirmation(target: Target, homework: boolean) {
+  const label = target.label.replace(/\s+/g, '')
+  if (homework && /^(?:checkbox|radio|option)$/i.test(target.role || '')) return false
+  if (submitText.test(label)) return true
+  if (/^(?:登录|登陆|signin|login|搜索|search)$/i.test(label)) return false
+  if (/submit|hand[-_]?in|turn[-_]?in|finish[-_]?(?:exam|quiz|test)/i.test(target.hint || '')) return true
+  if (!homework) return false
+  if (/^(?:checkbox|radio|option|textbox|tab|link|label)$/i.test(target.role || '') || ordinary.test(label)) return false
+  return (
+    !label || /^(?:确认|确定|完成|结束|上交|继续|ok|confirm|done|finish)$/i.test(label) || /button/i.test(target.role || '')
+  )
+}
+
+async function inspectTarget({ args, browserId, epoch }: Interaction): Promise<Target> {
+  const host = String(args.host)
+  const current = args.document as BrowserDocument
+  const selector = String(args.selector || '')
+  if (!current || !selector) return { label: '', hint: selector }
+  const query = await callProtocol(browserId, 'website_document', {
+    host,
+    document: current,
+    action: 'query',
+    selector,
+    attributes: ['aria-label', 'title', 'id', 'class', 'role', 'type', 'name', 'aria-checked'],
+    limit: 1,
+    offset: Math.max(0, Number(args.nth || 1) - 1),
+  }, epoch).catch(() => null)
+  const node = query?.ok && Array.isArray(query.nodes) && query.nodes[0]
+  if (!node) return { label: '', hint: selector }
+  const attrs = node.attributes || {}
+  return {
+    label: String(node.text || attrs['aria-label'] || attrs.title || '').trim(),
+    role: String(attrs.role || attrs.type || node.tag || ''),
+    hint: [selector, attrs.id, attrs.class, attrs.type, attrs.name, attrs['aria-label']].join(' '),
+    identity: JSON.stringify([current, node.selector, node.index, node.visible, node.disabled, attrs['aria-checked']]),
+  }
+}
+
+async function scopeIdentity({ browserId, args }: Interaction) {
+  const host = String(args.host)
+  const document = args.document as BrowserDocument
+  const snapshot = await browserDocuments(browserId, host).catch(() => null)
+  if (!document || !snapshot?.documents.some(row =>
+    row.frameId === document.frameId && row.loaderId === document.loaderId && row.url === document.url
+  )) return ''
+  const { siteAccountOf } = await import('../siteAccounts')
+  const choices = listCachedPageRefs(browserId).filter(row => row.checked != null).map(row => [row.id, row.checked])
+  return JSON.stringify([snapshot.documents, siteAccountOf(host)?.updatedAt, choices])
+}
+
+export async function checkSubmission(input: Interaction, draftOnly = false): Promise<string | undefined> {
+  const { args, url, sessionId, signal, browserId, currentBrowser } = input
+  const policy = getAgentPolicy()
+  const wait = packageWaitFor(browserId)
+  const target = await inspectTarget(input)
+  signal.throwIfAborted()
+  wait?.signal.throwIfAborted()
+  const agreement = args.effect === 'accept_terms' || isAgreementControl(target)
+  const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url))
+  if (draftOnly) {
+    if (!target.identity) return refused('批量填写目标已变化，请重新读取页面')
+    if (agreement || submission) return refused('请单独核对并执行提交或协议确认')
+    return
+  }
+  if (!agreement && (!submission || policy.submit === 'allow')) return
+  const grant = wait?.submissions
+  const label = target.label.replace(/\s+/g, '')
+  if (!agreement && grant && args.effect === 'submit' && sessionId === grant.sessionId &&
+    args.host === grant.host && url.startsWith(`https://${grant.host}/`) && target.identity &&
+    label && Array.isArray(grant.labels) && grant.labels.includes(label)) {
+    const { siteAccountOf, siteAccountsReady, siteAccountsState } = await import('../siteAccounts')
+    await siteAccountsReady
+    const documents = await browserDocuments(browserId, grant.host)
+    const top = documents.documents[0]
+    const current = args.document as BrowserDocument
+    const latestTarget = await inspectTarget(input)
+    signal.throwIfAborted()
+    wait.signal.throwIfAborted()
+    if (!siteAccountsState.ready || (siteAccountOf(grant.host)?.updatedAt ?? null) !== grant.accountUpdatedAt ||
+      JSON.stringify(latestTarget) !== JSON.stringify(target) || currentBrowser() !== browserId ||
+      !top || top.url !== current.url || top.frameId !== current.frameId ||
+      top.loaderId !== current.loaderId || getAgentPolicy().permissionMode === 'strict' || packageWaitFor(browserId) !== wait) {
+      return refused('当前账号、页面或流程已变化，请核对后再提交')
+    }
+    return
+  }
+  if (agreement && (!target.label || /^(?:a|link)$/i.test(target.role || ''))) {
+    return refused('请先读取网页上的协议控件')
+  }
+  const before = await scopeIdentity(input)
+  if (!before || !target.identity) return refused('页面或待确认的控件已变化，请重新读取页面')
+  const abort = new AbortController()
+  const cancel = () => abort.abort()
+  signal.throwIfAborted()
+  wait?.signal.throwIfAborted()
+  signal.addEventListener('abort', cancel, { once: true })
+  wait?.signal.addEventListener('abort', cancel, { once: true })
+  wait?.pause()
+  try {
+    const approved = await requestAgentApproval({
+      sessionId,
+      kind: agreement ? 'agreement' : 'submit',
+      websiteSubmission: submission && !agreement,
+      signal: abort.signal,
+      title: agreement ? '同意勾选登录协议？' : '确认提交作业？',
+      detail: [websitePrimaryHost(url), target.label.slice(0, 100)].filter(Boolean).join(' · '),
+    })
+    if (!approved) return agreement
+      ? JSON.stringify({ ok: false, denied: true, dispatched: false, reason: 'agreement_declined', error: '用户已取消登录' })
+      : refused('用户拒绝了本次提交')
+    if (
+      before !== (await scopeIdentity(input)) ||
+      JSON.stringify(target) !== JSON.stringify(await inspectTarget(input)) ||
+      currentBrowser() !== browserId
+    ) return refused('页面、账号或待确认的控件已变化，请重新读取页面')
+    const latest = getAgentPolicy()
+    if (latest.permissionMode === 'strict' || latest.submit !== policy.submit) {
+      return refused('确认期间操作权限已变更，请重新核对')
+    }
+    abort.signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    wait?.signal.removeEventListener('abort', cancel)
+    wait?.resume()
+  }
+}

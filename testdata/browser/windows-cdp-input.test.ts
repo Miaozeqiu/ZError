@@ -35,6 +35,18 @@ it('does not retry or execute a page script after an uncertain native write', as
   expect(invoke.mock.calls.some(([command]) => command === 'browser_eval')).toBe(false)
 })
 
+it('uses native movement with the snapshot locator on Windows', async () => {
+  const { actOnBrowser } = await import('../../src/services/browser/engine/act')
+  const locator = { by: 'css' as const, value: '#menu', framePath: '0/1' }
+  expect(await actOnBrowser('win', { op: 'hover', locator })).toMatchObject({ ok: true })
+  const calls = invoke.mock.calls.filter(([command]) => command !== 'browser_capabilities')
+  expect(calls).toEqual([['browser_protocol', expect.objectContaining({
+    op: 'native_input', args: expect.objectContaining({ op: 'hover', locators: [expect.objectContaining(locator)] }),
+  })]])
+  invoke.mockRejectedValueOnce(new Error('页面文档已变化，请重新读取后操作'))
+  expect(await actOnBrowser('win', { op: 'hover', locator })).toMatchObject({ ok: false, reason: 'invalid', requiresRefresh: true })
+})
+
 it('fixed locator probes refuse ambiguous matches and select an explicit ordinal without clicking', () => {
   const dom = new JSDOM('<button>进入学习</button><button>进入学习</button>', { runScripts: 'dangerously' })
   try {

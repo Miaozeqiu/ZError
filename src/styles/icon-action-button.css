@@ -48,3 +48,11 @@
   background-color: var(--add-btn-icon-hover-bg);
   color: var(--add-btn-icon-color);
 }
+
+.icon-action-btn--add.icon-action-btn--sm {
+  background-color: transparent;
+}
+
+.icon-action-btn--add.icon-action-btn--sm:hover {
+  color: var(--text-primary);
+}

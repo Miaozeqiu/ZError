@@ -75,6 +75,15 @@ describe('browser task intent', () => {
 })
 
 describe('browser page loop', () => {
+  it('常规网页只提供现场信息，已有宿主清单时不重复列出', () => {
+    const page = { url: 'https://example.test/', sessionId: 'plain-browser' }
+    const live = formatBrowserLiveContext(page)
+    expect(live).toContain(page.url)
+    expect(live).not.toMatch(/当前是当前站|【旁白】|【任务清单】|【建议】建议|经验=本站/)
+    const todos = [{ id: '1', text: '查看课程进度', status: 'pending' as const }]
+    expect(formatBrowserLiveContext({ ...page, todos, todosInTaskContext: true })).not.toContain(todos[0].text)
+    expect(formatBrowserLiveContext({ ...page, todos, role: 'execute' })).toContain(todos[0].text)
+  })
 
 
 
@@ -137,6 +146,14 @@ describe('browser page loop', () => {
     })
     expect(live).toContain('【页面控件】')
     expect(live).toContain('e1:textbox')
+    const scoped = formatBrowserLiveContext({
+      url: login,
+      sessionId: 's',
+      refs: [{ id: 'e1', role: 'textbox', name: '用户名' }],
+      preferSiteTools: true,
+    })
+    expect(scoped).toContain('直接使用对应站点工具')
+    expect(scoped).not.toContain('【页面控件】')
     lastSiteCard.value = {
       ok: true,
       page: 'player',

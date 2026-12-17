@@ -43,7 +43,7 @@ export const unregisterAbortController = (requestId: string, abortController: Ab
 
 export const clearRequestHeartbeat = (requestId: string) => {
   const timerId = heartbeatIntervals.get(requestId)
-  if (typeof timerId === 'number') {
+  if (timerId !== undefined) {
     window.clearInterval(timerId)
     heartbeatIntervals.delete(requestId)
   }
@@ -343,7 +343,8 @@ export const updateRequestDetailsWithModelResponse = (requestId: string, content
     log.modelResponse = content
     log.isModelCalling = false
 
-    if (log.multiModelResponses?.length === 1) {
+    // 图片题回传的是提取后的答案，保留模型卡片中的完整解题过程。
+    if (!log.urlQuestion && log.multiModelResponses?.length === 1) {
       log.multiModelResponses[0].response = content
       log.multiModelResponses[0].isLoading = false
     }

@@ -8,10 +8,23 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     target: extra?.host || args?.website || '当前网站',
     label: status === 'running' ? '正在保存网站图标' : status === 'failed' ? '保存网站图标失败' : '已保存网站图标',
   }
+  if (name === 'browser_speech_input') return {
+    target: args?.origin || '当前网页',
+    label: status === 'running' ? '正在处理合成语音输入' : status === 'failed' ? '合成语音输入失败'
+      : args?.action === 'cancel' ? '已取消合成语音输入' : args?.action === 'status' ? '已检查合成语音输入' : '已准备一次合成语音输入',
+  }
+  if (name === 'synthesize_speech') return {
+    target: extra?.voice || args?.language || '系统音色',
+    label: status === 'running' ? '正在本地合成语音' : status === 'failed' ? '语音合成失败' : '已在本地合成语音',
+  }
   const browserLabels: Record<string, [string, string, string]> = {
     search_conversation_history: ['正在查找对话记录', '查找对话记录失败', '已查找对话记录'],
     read_conversation_history: ['正在读取历史原文', '读取历史原文失败', '已读取历史原文'],
-    load_agent_tools: ['正在加载工具', '工具加载失败', '已加载所需工具'],
+    load_agent_tools: [
+      '正在查看工具定义',
+      '工具查询失败',
+      extra?.loaded?.length ? '已取得工具定义' : '当前页面没有这些工具',
+    ],
     browser_request_credentials: ['等待填写登录账号', '未取得登录凭据', '登录凭据已就绪'],
     browser_package_read: ['正在读取页面', '读取页面失败', '已读取页面状态'],
     browser_package_act: ['正在操作页面', '页面操作失败', '已执行页面操作'],
@@ -19,6 +32,14 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     protect_credentials: ['正在保护凭据', '凭据保存失败', '凭据已安全保存，对话已替换为变量'],
     browser_get_state: ['正在查看网页', '查看网页失败', '查看了当前网页'],
     browser_set_checked: ['正在设置选项', '选项状态未确认，请重新读取页面', '勾选状态已验证'],
+    browser_hover: ['正在悬停', '悬停失败', '已悬停'],
+    browser_select_option: ['正在选择下拉选项', '选项未更新', '已选择下拉选项'],
+    browser_drag: ['正在拖放元素', '拖放失败', '已拖放'],
+    browser_open_tab: ['正在新建标签', '标签打开失败', '已打开标签'],
+    browser_close_tab: ['正在关闭标签', '关闭标签失败', '已关闭标签'],
+    browser_upload: ['等待选择文件', '文件未添加到网页', '已将文件添加到网页'],
+    browser_downloads: ['正在检查下载', '下载状态获取失败', '已读取下载状态'],
+    browser_dialog: ['正在处理网页对话框', '网页对话框未处理', '已读取网页对话框状态'],
     browser_get_page: ['正在读取网页', '读取网页失败', '读取了当前网页'],
     browser_home_shortcuts: ['正在处理导航快捷入口', '导航快捷入口需要核对', '已处理导航快捷入口'],
     browser_login_chaoxing: ['正在登录学习通', '学习通登录需要处理', '已确认学习通登录'],

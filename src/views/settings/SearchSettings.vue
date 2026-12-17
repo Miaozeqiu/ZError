@@ -1,6 +1,6 @@
 <template>
-  <div class="search-settings">
-    <h3 class="search-title">联网搜索</h3>
+  <div class="search-settings settings-form">
+    <h2 class="settings-group-heading">联网搜索</h2>
     <div class="provider-list">
       <div
         v-for="provider in SEARCH_PROVIDERS" :key="provider.id"
@@ -221,12 +221,26 @@ onUnmounted(() => controller?.abort())
 @import '../../styles/dialog.css';
 </style>
 <style scoped>
-.search-settings { padding: 16px 0 8px; }
-.search-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--text-primary); }
-.provider-list { display: flex; flex-direction: column; gap: 8px; }
-.provider-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px; border: 1px solid var(--model-item-border); border-radius: 10px; background: var(--model-item-bg); color: var(--model-item-text); }
-.provider-item:hover { background: var(--model-item-hover-bg); border-color: var(--model-item-hover-border); color: var(--model-item-hover-text); }
-.provider-item.active { background: var(--model-item-active-bg); border-color: var(--model-item-active-border); color: var(--model-item-active-text); box-shadow: var(--model-item-active-shadow); }
+.search-settings > .settings-group-heading {
+  border-block-end: 0;
+}
+
+.provider-list {
+  display: grid;
+  gap: 4px;
+}
+
+.provider-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 4px;
+  border-radius: 8px;
+  color: var(--model-item-text);
+}
+.provider-item:hover { background: var(--model-item-hover-bg); }
+.provider-item.active { background: var(--model-item-active-bg); color: var(--model-item-active-text); }
 .provider-select { display: flex; flex: 1 1 145px; min-width: 0; align-items: center; gap: 10px; padding: 5px 7px; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; }
 .provider-actions { display: flex; align-items: center; gap: 4px; margin-inline: auto 3px; }
 .provider-action { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-tertiary, #6e6e73); text-decoration: none; cursor: pointer; }

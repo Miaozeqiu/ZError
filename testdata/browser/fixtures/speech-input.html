@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>合成语音输入测试</title>
+<button id="record">开始测试录音</button>
+<output id="result">就绪</output>
+<audio controls></audio>
+<script>
+  // No hardware access even when a test is started without an armed input.
+  const unavailable = async () => { throw Error('没有合成输入') }
+  navigator.mediaDevices.getUserMedia = unavailable
+  const button = document.querySelector('#record')
+  const result = document.querySelector('#result')
+  button.onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio:true})
+      const recorder = new MediaRecorder(stream)
+      const chunks = []
+      recorder.ondataavailable = event => chunks.push(event.data)
+      recorder.onstop = async () => {
+        const blob = new Blob(chunks, {type:recorder.mimeType})
+        const player = document.querySelector('audio')
+        if (player.src) URL.revokeObjectURL(player.src)
+        player.src = URL.createObjectURL(blob)
+        const audio = new AudioContext()
+        const buffer = await audio.decodeAudioData(await blob.arrayBuffer())
+        const samples = buffer.getChannelData(0)
+        const rms = Math.sqrt(samples.reduce((sum,v) => sum+v*v, 0) / samples.length)
+        await audio.close()
+        result.value = JSON.stringify({duration:buffer.duration, rms, bytes:blob.size,
+          restored:navigator.mediaDevices.getUserMedia === unavailable})
+      }
+      recorder.start()
+      result.value = '录音中'
+    } catch (error) { result.value = error.message }
+  }
+</script>

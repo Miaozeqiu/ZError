@@ -4,14 +4,16 @@
       <circle cx="12" cy="12" r="9" />
       <path d="M12 8v4m0 4h.01" />
     </svg>
-    <span><strong>{{ hint.title }}</strong>{{ hint.description }}</span>
+    <span><strong>{{ hint.title }}</strong>{{ hint.description }}<button v-if="isPointsError" type="button" class="recharge-action" @click="openRechargeDialog">充值</button></span>
   </p>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { openRechargeDialog } from '../../services/app/recharge'
 
 const props = defineProps<{ message: string }>()
+const isPointsError = computed(() => /题库次数不足|积分不足/.test(props.message))
 
 const isModelApiKeyError = (text: string) =>
   /\bHTTP\s+401\b/i.test(text) ||
@@ -20,6 +22,21 @@ const isModelApiKeyError = (text: string) =>
   /(?:API\s*Key|密钥)\s*(?:无效|不正确|错误|已过期|缺失)/i.test(text)
 
 const hint = computed(() => {
+  if (/题库次数不足|积分不足/.test(props.message)) {
+    return { title: '积分不足。', description: '请补充积分后重试。' }
+  }
+  if (/请先登录|登录.*(?:失效|过期)|重新登录/.test(props.message)) {
+    return { title: '请登录 ZError 后重试。', description: '' }
+  }
+  if (/默认 AI 服务余额不足/.test(props.message)) {
+    return { title: '默认AI服务暂时不可用。', description: '请稍后重试或联系管理员。' }
+  }
+  if (/\bHTTP\s+402\b|\binsufficient[ _-]+(?:balance|quota|credits?)\b|余额不足|额度不足|配额不足/i.test(props.message)) {
+    return {
+      title: '模型服务余额或额度不足。',
+      description: '请到对应模型服务平台检查账户余额和可用额度，充值或调整额度后重试，也可以在「模型设置」中切换其他可用模型。',
+    }
+  }
   if (/\bHTTP\s+404\b/i.test(props.message)) {
     return {
       title: '找不到模型接口或指定模型。',
@@ -60,4 +77,5 @@ const hint = computed(() => {
 .model-response-hint strong {
   font-weight: 650;
 }
+.recharge-action { margin-left: 8px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 </style>

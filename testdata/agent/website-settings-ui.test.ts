@@ -252,8 +252,8 @@ describe('one settings card per website', () => {
     expect(account.type).toBe('text')
     expect(document.querySelector('[aria-label="查看账号"]')).toBeNull()
     const password = document.querySelector<HTMLInputElement>('#agent-acc-password')!
-    await vi.waitFor(() => expect(password.placeholder).toBe('•'.repeat(17)))
-    expect(password.value).toBe('')
+    await vi.waitFor(() => expect(password.value).toBe('•'.repeat(17)))
+    expect(password.type).toBe('password')
     expect(actions.native).toHaveBeenCalledWith('secure_site_password_length', { reference: passwordReference })
     expect(actions.native.mock.calls.every(([name]) => ['secure_site_account_names', 'secure_site_password_length'].includes(name))).toBe(true)
     document.querySelector<HTMLButtonElement>('[aria-label="查看密码"]')!.click()

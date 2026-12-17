@@ -119,8 +119,9 @@ export interface ModelSettings {
     retryCount: number
     enableLogging: boolean
   }
-  // 记录用户删除的预设平台和模型，用于后续启动不再恢复（已废弃，保留兼容）
+  // 记录用户删除的内置平台，后续启动不再自动恢复。
   deletedPredefinedPlatforms?: string[]
+  /** 旧版预设模型的删除记录，保留兼容。 */
   deletedPredefinedModels?: string[]
 }
 

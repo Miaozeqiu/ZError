@@ -37,12 +37,7 @@ export interface ForceGraph {
   links: ForceLink[]
 }
 
-export const MASTERY_COLORS = [
-  { fill: '#E8EEF1', stroke: '#B8C5CC' }, // 0 未评估
-  { fill: '#B7D4D8', stroke: '#6FA0A8' }, // 1 未掌握
-  { fill: '#5E9AA3', stroke: '#3D7A84' }, // 2 一般
-  { fill: '#2F6F78', stroke: '#1F4F56' }, // 3 已掌握
-] as const
+export const UNASSESSED_COLOR = '#b3b3b3'
 
 /** @deprecated 图谱节点不再用重要程度着色，保留常量以免旧引用报错 */
 export const IMPORTANCE_COLORS = ['#D7DCE6', '#B7C0E0', '#7B87C7', '#3D4A9F'] as const
@@ -55,29 +50,35 @@ export const inferImportance = (depth: number, stored?: number) => {
   return 1
 }
 
-const hexRgb = (hex: string): [number, number, number] => {
-  const n = parseInt(hex.slice(1), 16)
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
-}
+// Higher retention always has more contrast against the current canvas.
+const greyRamp = (start: number, end: number) => Array.from({ length: 101 }, (_, percent) => {
+  const grey = Math.round(start + (end - start) * percent / 100)
+  return '#' + grey.toString(16).repeat(3)
+})
+const lightRamp = greyRamp(162, 17)
+const darkRamp = greyRamp(150, 250)
 
-const mixColor = (a: string, b: string, t: number) => {
-  const pa = hexRgb(a)
-  const pb = hexRgb(b)
-  const c = pa.map((v, i) => Math.round(v + (pb[i] - v) * t))
-  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`
-}
+// Blend from light orange through the header orange to a deeper shade.
+// The dark theme keeps the strongest shade bright enough to see.
+const orangeRamp = (end: number[]) => Array.from({ length: 101 }, (_, percent) => {
+  const pale = [255, 210, 138]
+  const brand = [255, 189, 66]
+  const from = percent < 25 ? pale : brand
+  const to = percent < 25 ? brand : end
+  const t = percent < 25 ? percent / 25 : (percent - 25) / 75
+  return '#' + from.map((channel, i) =>
+    Math.round(channel + (to[i] - channel) * t).toString(16).padStart(2, '0')).join('')
+})
+const lightOrange = orangeRamp([176, 66, 0])
+const darkOrange = orangeRamp([243, 108, 0])
+const scoreIndex = (score: number) => Math.round(Math.max(0, Math.min(1, score)) * 100)
 
-// 保持率 0–1 映射到 未掌握→一般→已掌握 的连续色带；null 为未评估灰
-export const retentionColor = (retention: number | null | undefined) => {
-  if (retention == null) return MASTERY_COLORS[0]
-  const stops = [MASTERY_COLORS[1], MASTERY_COLORS[2], MASTERY_COLORS[3]]
-  const pos = Math.max(0, Math.min(1, retention)) * (stops.length - 1)
-  const i = Math.min(stops.length - 2, Math.floor(pos))
-  const t = pos - i
-  return {
-    fill: mixColor(stops[i].fill, stops[i + 1].fill, t),
-    stroke: mixColor(stops[i].stroke, stops[i + 1].stroke, t),
-  }
+export const branchColor = (retention: number | null, dark: boolean) =>
+  (dark ? darkOrange : lightOrange)[scoreIndex(retention ?? 0)]
+
+export const retentionColor = (retention: number | null | undefined, dark = false) => {
+  if (retention == null || !Number.isFinite(retention)) return UNASSESSED_COLOR
+  return (dark ? darkRamp : lightRamp)[scoreIndex(retention)]
 }
 
 export const childrenByParent = (nodes: ForceNode[]) => {
@@ -89,6 +90,15 @@ export const childrenByParent = (nodes: ForceNode[]) => {
     else map.set(node.parentId, [node])
   }
   return map
+}
+
+// Follow only parent-child relationships, never cross-links to other topics.
+export const subtreeIds = (id: string, children: Map<string, ForceNode[]>) => {
+  const ids = new Set([id])
+  for (const current of ids) {
+    for (const child of children.get(current) ?? []) ids.add(child.id)
+  }
+  return ids
 }
 
 export const forceRetention = (
@@ -105,27 +115,19 @@ export const forceRetention = (
   return retentionScore(node, now)
 }
 
-export const nodeColor = (
-  node: ForceNode,
-  now = Date.now(),
-  kids?: Map<string, ForceNode[]>,
-) => retentionColor(kids ? forceRetention(node, now, kids) : retentionScore(node, now))
-
 const TWO_PI = Math.PI * 2
 export const SIZE_RATIO = 0.5
-const ROOT_RADIUS = 16
-const MIN_RADIUS = 2.2
+const ROOT_RADIUS = 20
+const MIN_RADIUS = 6
 
 export const radiusForDepth = (depth: number) =>
   Math.max(MIN_RADIUS, ROOT_RADIUS * SIZE_RATIO ** Math.max(0, depth))
 
-const FONT_BASE = 13
-const FONT_RATIO = 0.62
-const MIN_FONT = 3.5
-
-export const fontForDepth = (depth: number, cameraScale = 1) =>
-  Math.max(MIN_FONT, FONT_BASE * FONT_RATIO ** Math.max(0, depth))
-  / Math.sqrt(Math.max(0.35, cameraScale))
+// Labels stay legible at the outer rings and grow more slowly than the circles.
+export const fontForDepth = (depth: number, cameraScale = 1) => {
+  const base = depth === 0 ? 16 : depth === 1 ? 14 : 13
+  return base / Math.sqrt(Math.max(0.35, cameraScale))
+}
 
 export const LABEL_MAX_CHARS = 16
 
@@ -177,7 +179,7 @@ const collectSectors = (root: StudyGraphNode, weights: Map<string, number>) => {
       ? Math.min(span * 0.18 / kids.length, 0.12 * SIZE_RATIO ** depth)
       : 0
     const inner = Math.max(span * 0.72, span - gap * kids.length)
-    let cursor = start + (span - inner) / 2
+    let cursor = start + gap / 2
     for (const child of kids) {
       const slice = (inner * leafWeight(child, weights)) / total
       walk(child, depth + 1, cursor, cursor + slice)
@@ -190,28 +192,22 @@ const collectSectors = (root: StudyGraphNode, weights: Map<string, number>) => {
 
 const ringsForSectors = (
   sectors: { node: StudyGraphNode; depth: number; start: number; end: number }[],
-  width: number,
-  height: number,
 ) => {
   const maxDepth = sectors.reduce((max, item) => Math.max(max, item.depth), 0)
   const rings = [0]
   for (let depth = 1; depth <= maxDepth; depth++) {
-    const prevR = radiusForDepth(depth - 1)
-    const currR = radiusForDepth(depth)
-    const label = fontForDepth(depth) + currR * 1.2
-    let need = rings[depth - 1] + prevR + currR + currR * 2.6 + label
+    // Keep ordinary trees compact even on large monitors. Only grow a ring
+    // when its branches need more tangential space for their labels.
+    let need = rings[depth - 1] + (depth === 1 ? 128 : 88)
     for (const parent of sectors) {
       if (parent.depth !== depth - 1 || !parent.node.children.length) continue
       const theta = Math.max(0.014, parent.end - parent.start)
-      const pitch = currR * 3.4
+      const pitch = 44
       need = Math.max(need, (parent.node.children.length * pitch) / theta)
     }
     rings.push(need)
   }
-  const outer = rings[maxDepth] + radiusForDepth(maxDepth) + fontForDepth(maxDepth) + 18
-  const room = Math.min(width, height) * 0.46
-  const grow = outer > 0 && outer < room ? room / outer : 1
-  return rings.map((ring) => ring * grow)
+  return rings
 }
 
 const placeRadialTree = (root: StudyGraphNode, width: number, height: number) => {
@@ -220,7 +216,7 @@ const placeRadialTree = (root: StudyGraphNode, width: number, height: number) =>
   const weights = new Map<string, number>()
   leafWeight(root, weights)
   const sectors = collectSectors(root, weights)
-  const rings = ringsForSectors(sectors, width, height)
+  const rings = ringsForSectors(sectors)
   const pos = new Map<string, { x: number; y: number; depth: number; ring: number }>()
   for (const item of sectors) {
     const angle = (item.start + item.end) / 2

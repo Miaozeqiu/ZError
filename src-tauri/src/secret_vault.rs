@@ -1,5 +1,6 @@
 //! Sensitive data never goes to ordinary configuration files. The encryption key is
 //! owned by the OS credential store; only ciphertext is written to the app directory.
+mod chat_images;
 mod crypto;
 use crypto::*;
 mod migration;
@@ -8,7 +9,7 @@ mod credentials;
 pub use credentials::*;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
@@ -37,7 +38,7 @@ const SEARCH_API_KEYS: [(&str, &str, &str); 5] = [
     ("brave", "braveApiKey", "https://api.search.brave.com"),
     ("you", "youApiKey", "https://ydc-index.io"),
 ];
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Vault {
     #[serde(default)]
     legacy_imported: BTreeSet<String>,
@@ -56,7 +57,7 @@ struct Secret {
     kind: String,
     origins: Vec<String>,
 }
-static CACHE: OnceLock<Mutex<Option<Vault>>> = OnceLock::new();
+static CACHE: OnceLock<RwLock<Option<Vault>>> = OnceLock::new();
 #[derive(Default)]
 struct MasterState {
     key: Option<Zeroizing<Vec<u8>>>,
@@ -265,50 +266,74 @@ pub async fn secure_storage_authorize(webview: tauri::Webview) -> Result<(), Str
 }
 
 
-fn with_vault<T>(
-    write: bool,
-    f: impl FnOnce(&mut Vault) -> Result<T, String>,
-) -> Result<T, String> {
-    let mut cache = CACHE.get_or_init(|| Mutex::new(None)).lock();
-    if cache.is_none() {
-        *cache = Some(if vault_path().exists() {
-            let data = std::fs::read_to_string(vault_path()).map_err(|_| "无法读取安全存储")?;
-            with_key(|key| {
-                serde_json::from_slice(&open(key, "vault", &data)?)
-                    .map_err(|_| "安全存储内容损坏".into())
-            })?
-        } else {
-            with_key(|_| Ok(Vault::default()))?
-        });
-    }
-    // Roll back in-memory changes too when the durable write fails.
-    let before = if write {
-        Some(Zeroizing::new(
-            serde_json::to_vec(cache.as_ref().unwrap()).map_err(|_| "凭据序列化失败")?,
-        ))
-    } else {
-        None
-    };
-    let result = f(cache.as_mut().unwrap());
-    if write {
-        let saved = result
-            .as_ref()
-            .map(|_| ())
-            .map_err(Clone::clone)
-            .and_then(|_| {
-                let plain = Zeroizing::new(
-                    serde_json::to_vec(cache.as_ref().unwrap()).map_err(|_| "凭据序列化失败")?,
-                );
-                let encrypted = with_key(|key| seal(key, "vault", &plain))?;
-                atomic_write(&vault_path(), encrypted.as_bytes())
+fn vault_cache() -> Result<&'static RwLock<Option<Vault>>, String> {
+    let cache = CACHE.get_or_init(|| RwLock::new(None));
+    if cache.read().is_none() {
+        let mut slot = cache.write();
+        if slot.is_none() {
+            *slot = Some(if vault_path().exists() {
+                let data = std::fs::read_to_string(vault_path()).map_err(|_| "无法读取安全存储")?;
+                with_key(|key| {
+                    serde_json::from_slice(&open(key, "vault", &data)?)
+                        .map_err(|_| "安全存储内容损坏".into())
+                })?
+            } else {
+                with_key(|_| Ok(Vault::default()))?
             });
-        if let Err(error) = saved {
-            *cache = Some(serde_json::from_slice(&before.unwrap()).unwrap());
-            return Err(error);
         }
     }
-    result
+    Ok(cache)
 }
+
+fn read_vault<T>(f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, String> {
+    let cache = vault_cache()?.read();
+    f(cache.as_ref().unwrap())
+}
+
+fn save_vault(next: &Vault) -> Result<(), String> {
+    let plain = Zeroizing::new(serde_json::to_vec(next).map_err(|_| "凭据序列化失败")?);
+    let encrypted = with_key(|key| seal(key, "vault", &plain))?;
+    atomic_write(&vault_path(), encrypted.as_bytes())
+}
+
+fn write_vault<T>(f: impl FnOnce(&mut Vault) -> Result<T, String>) -> Result<T, String> {
+    // 凭据变更全程独占，脱敏和授权检查不能在变更期间读取旧凭据。
+    let mut cache = vault_cache()?.write();
+    let mut next = cache.as_ref().unwrap().clone();
+    let result = f(&mut next)?;
+    save_vault(&next)?;
+    *cache = Some(next);
+    Ok(result)
+}
+
+// 只有不会修改凭据的文档可走这里。加密和原子替换期间，查询仍能读取上次提交的快照。
+// 可升级读锁排斥其他写入者；落盘失败直接丢弃候选快照，不发布未提交的数据。
+fn write_progress(
+    store: &RwLock<Option<Vault>>,
+    name: &str,
+    mut value: Value,
+    ack_only: bool,
+    save: impl FnOnce(&Vault) -> Result<(), String>,
+) -> Result<Value, String> {
+    let cache = store.upgradable_read();
+    // 不复制即将被替换的旧文档。只有需要读回脱敏值的调用方才生成返回副本。
+    let previous = cache.as_ref().unwrap();
+    let mut next = Vault {
+        legacy_imported: previous.legacy_imported.clone(),
+        documents: previous.documents.iter().filter(|(key, _)| key.as_str() != name)
+            .map(|(key, doc)| (key.clone(), doc.clone())).collect(),
+        secrets: previous.secrets.clone(),
+        retired: previous.retired.clone(),
+        aliases: previous.aliases.clone(),
+    };
+    protect_document(&mut next, name, &mut value)?;
+    let reply = if ack_only { Value::Null } else { value.clone() };
+    next.documents.insert(name.into(), value);
+    save(&next)?;
+    *RwLockUpgradableReadGuard::upgrade(cache) = Some(next);
+    Ok(reply)
+}
+
 fn token(id: &str) -> String {
     format!("{{{{secret:{}}}}}", id)
 }
@@ -448,14 +473,16 @@ impl<'a> Redactor<'a> {
   fn value(&self, data: &mut Value) {
     match data {
         Value::String(s) => {
-            if let Ok(mut nested) = serde_json::from_str::<Value>(s) {
-                if nested.is_object() || nested.is_array() {
+            if matches!(s.trim_start_matches([' ', '\n', '\r', '\t']).as_bytes().first(), Some(b'{' | b'[')) {
+                if let Ok(mut nested) = serde_json::from_str::<Value>(s) {
                     self.value(&mut nested);
                     *s = nested.to_string();
                     return;
                 }
             }
-            *s = self.text(s);
+            if self.matcher.as_ref().is_some_and(|matcher| matcher.is_match(s)) {
+                *s = self.text(s);
+            }
         }
         Value::Array(rows) => rows.iter_mut().for_each(|row| self.value(row)),
         Value::Object(rows) => rows
@@ -817,6 +844,7 @@ fn valid_document(name: &str) -> bool {
         "app_settings",
         "site_accounts",
         "agent_chats",
+        "agent_imports",
         "website_repositories",
         "website_workflows",
         "website_package_state",
@@ -827,10 +855,31 @@ fn valid_document(name: &str) -> bool {
 
 
 pub fn document_read(name: &str, legacy: Option<Value>) -> Result<Value, String> {
+    if name == "agent_chats" {
+        return chat_images::read(|| read_document_inner(name, legacy));
+    }
+    read_document_inner(name, legacy)
+}
+
+fn read_document_inner(name: &str, legacy: Option<Value>) -> Result<Value, String> {
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
-    let value = with_vault(true, |v| {
+    // 已保护的文档无需事务快照、重新加密及落盘。首次导入仍在写锁内重新检查。
+    let cached = read_vault(|v| {
+        let importing = legacy.as_ref().is_some_and(|data| !data.is_null())
+            && !v.legacy_imported.contains(name);
+        Ok(v.documents.get(name).filter(|stored| {
+            !importing && (name != "model_settings" || stored[DEEPSEEK_KEY_FIELD].is_string())
+        }).cloned())
+    })?;
+    if let Some(value) = cached {
+        if !value.is_null() {
+            retire_legacy(name)?;
+        }
+        return Ok(value);
+    }
+    let value = write_vault(|v| {
         let importing = legacy.as_ref().is_some_and(|data| !data.is_null())
             && !v.legacy_imported.contains(name);
         if let Some(stored) = v.documents.get(name) {
@@ -880,18 +929,30 @@ pub fn document_read(name: &str, legacy: Option<Value>) -> Result<Value, String>
     }
     Ok(value)
 }
-pub fn document_write(name: &str, mut value: Value) -> Result<Value, String> {
+pub fn document_write(name: &str, value: Value) -> Result<Value, String> {
+    write_document(name, value, false)
+}
+
+fn write_document(name: &str, value: Value, ack_only: bool) -> Result<Value, String> {
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
-    let data = with_vault(true, |v| {
-        protect_document(v, name, &mut value)?;
-        // The replacement transcript has already been fully redacted. Scanning
-        // the old copy here only doubles checkpoint work before overwriting it.
-        if name != "agent_chats" { scrub_stored_chats(v); }
-        v.documents.insert(name.into(), value.clone());
-        Ok(value)
-    })?;
+    let save = |mut value: Value| match name {
+        "website_workflows" | "website_repositories" | "website_package_state" | "agent_chats" => {
+            write_progress(vault_cache()?, name, value, ack_only, save_vault)
+        }
+        _ => write_vault(|vault| {
+            protect_document(vault, name, &mut value)?;
+            if name != "agent_imports" { scrub_stored_chats(vault); }
+            vault.documents.insert(name.into(), value.clone());
+            Ok(value)
+        }),
+    };
+    let data = if name == "agent_chats" {
+        chat_images::write(value, save)?
+    } else {
+        save(value)?
+    };
     retire_legacy(name)?;
     Ok(data)
 }
@@ -902,6 +963,13 @@ async fn storage_task<T: Send + 'static>(
         .await
         .map_err(|_| "安全存储任务中断".to_string())?
 }
+// 新的图片传输格式仅在 IPC 使用，磁盘仍保存原会话数组。
+fn ipc_document_name(name: &str) -> &str {
+    match name {
+        "agent_chats_with_images" => "agent_chats",
+        _ => name,
+    }
+}
 #[tauri::command]
 pub async fn secure_document_read(
     webview: tauri::Webview,
@@ -909,23 +977,24 @@ pub async fn secure_document_read(
     legacy: Option<Value>,
 ) -> Result<Value, String> {
     trusted_webview(&webview)?;
-    storage_task(move || document_read(&name, legacy)).await
+    storage_task(move || document_read(ipc_document_name(&name), legacy)).await
 }
 #[tauri::command]
 pub async fn secure_document_write(
     webview: tauri::Webview,
     name: String,
     value: Value,
+    ack_only: Option<bool>,
 ) -> Result<Value, String> {
     trusted_webview(&webview)?;
-    storage_task(move || document_write(&name, value)).await
+    storage_task(move || write_document(ipc_document_name(&name), value, ack_only.unwrap_or(false))).await
 }
 #[tauri::command]
 pub async fn secure_redact(webview: tauri::Webview, value: Value, unbound_site_credentials: Option<bool>) -> Result<Value, String> {
     trusted_webview(&webview)?;
     storage_task(move || {
         if !unbound_site_credentials.unwrap_or(false) { return redact(value); }
-        with_vault(false, |v| {
+        read_vault(|v| {
             let mut value = value;
             let mut redactor = Redactor::new(v);
             redactor.unbound_site_credentials = true;
@@ -937,7 +1006,7 @@ pub async fn secure_redact(webview: tauri::Webview, value: Value, unbound_site_c
 
 
 pub fn redact(mut value: Value) -> Result<Value, String> {
-    with_vault(false, |v| {
+    read_vault(|v| {
         redact_value(v, &mut value);
         Ok(value)
     })
@@ -1056,6 +1125,27 @@ mod credential_tests {
         );
     }
     #[test]
+    fn progress_save_keeps_committed_data_readable_and_rolls_back_on_error() {
+        let name = "website_workflows";
+        let mut vault = Vault::default();
+        vault.documents.insert(name.into(), json!("old"));
+        let cache = RwLock::new(Some(vault));
+        let result = write_progress(&cache, name, json!("new"), true, |candidate| {
+            assert_eq!(candidate.documents[name], "new");
+            let read = cache.try_read().expect("CLI reads must not wait for encryption");
+            assert_eq!(read.as_ref().unwrap().documents[name], "old");
+            assert!(cache.try_upgradable_read().is_none());
+            assert!(cache.try_write().is_none());
+            Err("disk full".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(cache.read().as_ref().unwrap().documents[name], "old");
+        let reply = write_progress(&cache, name, json!("new"), true, |_| Ok(())).unwrap();
+        assert!(reply.is_null());
+        assert_eq!(cache.read().as_ref().unwrap().documents[name], "new");
+    }
+
+    #[test]
     fn durable_migration_is_encrypted_and_imports_late_browser_storage_only_once() {
         let directory = root();
         std::fs::create_dir_all(&directory).unwrap();
@@ -1102,7 +1192,7 @@ mod credential_tests {
             .count();
         assert!(backups > 0);
         // Drop the process cache to verify that actual encrypted disk data reopens.
-        *CACHE.get().unwrap().lock() = None;
+        *CACHE.get().unwrap().write() = None;
         assert_eq!(
             document_read("site_accounts", None).unwrap()["zjooc"]["password"],
             "{{secret:site/zjooc/password}}"
@@ -1112,8 +1202,11 @@ mod credential_tests {
         let encrypted_repository = std::fs::read_to_string(vault_path()).unwrap();
         assert!(encrypted_repository.starts_with(PREFIX));
         assert!(!encrypted_repository.contains("synthetic-private-site-experience"));
-        *CACHE.get().unwrap().lock() = None;
+        *CACHE.get().unwrap().write() = None;
         assert_eq!(document_read("website_repositories", None).unwrap(), repository);
+        // 冷启动读取和命中缓存都不应重写密文（每次加密会产生新随机数）。
+        assert_eq!(document_read("website_repositories", None).unwrap(), repository);
+        assert_eq!(std::fs::read_to_string(vault_path()).unwrap(), encrypted_repository);
         document_write(
             "agent_chats",
             json!([{"content":"pending-password-for-test"}]),

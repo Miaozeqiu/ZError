@@ -10,6 +10,23 @@ export const notifyCampusUpdated = (detail?: { courseId?: number; paperId?: numb
   window.dispatchEvent(new CustomEvent('campus-updated', { detail: detail || {} }))
 }
 
+// 写入只能使用唯一的精确目标。失效 ID 不回退到名称，防止改动另一个同名目录。
+export const resolveWriteFolder = async (id?: unknown, name?: unknown) => {
+  const keyword = String(name ?? '').trim()
+  const folders = await databaseService.getFolders()
+  if (id != null) {
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) throw new Error('文件夹 ID 无效')
+    const found = folders.find(folder => folder.id === id)
+    if (!found) throw new Error('找不到目标文件夹，请重新查询目录后再操作')
+    if (keyword && found.name !== keyword) throw new Error('文件夹 ID 与名称不一致，请重新查询完整路径')
+    return found
+  }
+  if (!keyword) return null
+  const exact = folders.filter(folder => folder.name === keyword)
+  if (exact.length > 1) throw new Error('存在多个同名文件夹，请核对完整路径并使用 folder_id')
+  return exact[0] ?? null
+}
+
 export const resolveFolder = async (id?: unknown, name?: unknown) => {
   const folders = await databaseService.getFolders()
   const folderId = Number(id)

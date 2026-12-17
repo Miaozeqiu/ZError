@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-// Run the actual read-only function deployed in the Rust CDP handler against real DOM.
+// 在 DOM 中运行 Rust CDP 宿主部署的同一段控件逻辑。
 const source = readFileSync(resolve('src-tauri/src/cef/browser/interaction.rs'), 'utf8')
 const block = source.slice(source.indexOf('async fn check_node_state('))
 const script = block.match(/"functionDeclaration": r#"([\s\S]*?)"#/)[1]
@@ -39,6 +39,31 @@ describe('native checked-state probe', () => {
   it('rejects a whole question containing multiple options instead of picking its first checkbox', () => {
     document.body.innerHTML = '<div><label><input type="checkbox">A</label><label><input type="checkbox">B</label></div>'
     expect(probe.call(document.querySelector('div'))).toEqual({ supported: false })
+  })
+  it('勾选长协议标签关联的复选框，不触发内嵌隐私链接，重复勾选保持原状态', () => {
+    document.body.innerHTML = `
+      <label for="agreement">我已阅读并同意<a href="#privacy">《隐私政策》</a></label>
+      <input id="agreement" type="checkbox" style="opacity:0">
+    `
+    const label = document.querySelector('label')!
+    const input = document.querySelector('input')!
+    let linkClicks = 0
+    let changes = 0
+    label.querySelector('a')!.addEventListener('click', event => { event.preventDefault(); linkClicks++ })
+    input.addEventListener('change', () => { changes++ })
+    expect(probe.call(label, true)).toMatchObject({ supported: true, dispatched: true })
+    expect(probe.call(label)).toMatchObject({ checked: true })
+    expect(probe.call(label, true)).toMatchObject({ checked: true, dispatched: false })
+    expect(linkClicks).toBe(0)
+    expect(changes).toBe(1)
+  })
+  it('禁用控件、已移除控件和协议链接均不派发勾选动作', () => {
+    document.body.innerHTML = '<fieldset disabled><label><input type="checkbox"><a href="#terms">协议</a></label></fieldset>'
+    const label = document.querySelector('label')!
+    expect(probe.call(label, true)).toMatchObject({ disabled: true, dispatched: false })
+    expect(probe.call(label.querySelector('a'), true)).toEqual({ supported: false })
+    label.remove()
+    expect(probe.call(label, true)).toMatchObject({ connected: false, dispatched: false })
   })
 })
 

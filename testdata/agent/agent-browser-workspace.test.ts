@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const native = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), opened: undefined as undefined | ((event: { payload: any }) => void) }))
+const native = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  opened: undefined as undefined | ((event: { payload: any }) => void),
+  state: undefined as undefined | ((event: { payload: { id: string; url: string; title: string | null } }) => void),
+}))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: native.listen }))
 vi.mock('../../src/services/platform/panelAccess', () => ({ agentWatchBusy: () => false }))
@@ -52,6 +57,7 @@ describe('统一 Agent 浏览器工作区', () => {
     native.invoke.mockReset().mockResolvedValue(undefined)
     native.listen.mockImplementation(async (name, handler) => {
       if (name === 'app-browser-opened') native.opened = handler
+      if (name === 'app-browser-state') native.state = handler
       return () => undefined
     })
   })
@@ -192,5 +198,22 @@ describe('统一 Agent 浏览器工作区', () => {
     expect(activeChat.value?.id).toBe(front.id)
     expect(sessions.value.find(chat => chat.id === owner.id)?.browserId).toBe('popup-background')
     expect(browserIdsForChat(sessions.value.find(chat => chat.id === owner.id))).toEqual([openerId, 'popup-background'])
+  })
+
+  it('标签页接收实时网页标题，加载完成保留标题，新导航清除旧标题', async () => {
+    const chat = createChat()
+    const id = await ensureAgentBrowser(chat.id)
+    await startAgentBrowserWorkspace()
+    const update = native.state!
+    const tab = () => currentAgentBrowsers.value.find(row => row.id === id)
+    const url = 'https://example.com/first'
+    update({ payload: { id, url, title: ' 首页 ' } })
+    expect(tab()).toMatchObject({ url, title: '首页' })
+    update({ payload: { id, url, title: null } })
+    expect(tab()?.title).toBe('首页')
+    update({ payload: { id, url, title: '我的课程' } })
+    expect(tab()?.title).toBe('我的课程')
+    update({ payload: { id, url: 'https://example.com/next', title: '' } })
+    expect(tab()).toMatchObject({ url: 'https://example.com/next', title: '' })
   })
 })

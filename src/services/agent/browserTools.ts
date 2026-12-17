@@ -16,7 +16,6 @@ import {
   readBrowserPage,
   reloadBrowserView,
   screenshotBrowserView,
-  scrollBrowserView,
   typeBrowserElement,
 } from '../browser/appBrowser'
 import { captchaScreenshotHint, collectPageCaptchaHits, materializeCaptchaImages } from '../browser/captchaImages'
@@ -24,6 +23,7 @@ import { asObject, evalBrowserFrames, evalBrowserViewMain, isEvalActBusy, waitMs
 import { notePageProbe, resetPageProbe } from './pageProbe'
 
 import {
+  actOnBrowser,
   actOnceOnBrowser,
   clickByLocator,
   cssSelectorFromArgs,
@@ -37,6 +37,7 @@ import {
   resolveRefLocator,
 } from '../browser/engine'
 import { callProtocol, evaluate } from '../browser/protocol'
+import { runElementAction, runFileUpload } from '../browser/engine/elementActions'
 import { rememberLoginTyped } from './siteAccounts'
 import { browserTaskIntent } from './browserTask'
 import { compactStudyPanel, displaySiteName, formatSlimRefs, readBrowserLoop } from './browserLoop'
@@ -49,6 +50,7 @@ import { handlePageTools } from './tools/page'
 import { handleCourseTools } from './tools/course'
 import { missingHostNeeds } from './hostCapabilities'
 import { missingNeedsNote, nextStep } from './nextStep'
+import { currentBrowserDialog, handleBrowserEvents } from './tools/browserEvents'
 
 const TYPE_DONE_HINT = '已写入输入框，没有按回车。'
 const emptyPageSnaps = new Map<string, number>()
@@ -159,6 +161,7 @@ const liveHref = async (browserId: string) => {
 export const executeBrowserTool = async (input: {
   name: string
   signal?: AbortSignal
+  currentBrowser?: () => string
   args: Record<string, unknown>
   browserId: string
   sessionId: string
@@ -168,6 +171,16 @@ export const executeBrowserTool = async (input: {
   jobId?: string
 }): Promise<string> => {
   const { name, args, browserId, sessionId, wait, role, onNavigation } = input
+  if (name === 'browser_dialog' || name === 'browser_downloads') return JSON.stringify(await handleBrowserEvents(input))
+  const pendingDialog = await currentBrowserDialog(browserId).catch(() => null)
+  if (pendingDialog) return JSON.stringify({ ok: name === 'browser_get_page' || name === 'browser_get_state', reason: 'invalid', dialog: pendingDialog, hint: '网页正在等待对话框操作，请用 browser_dialog 处理。' })
+  // 旧提示仍可能让 Agent 点协议的 ref。统一走可验证的勾选操作。
+  if (name === 'browser_click' && args.button !== 'right' && args.click_count !== 2 && args.effect === 'accept_terms'
+    && listCachedPageRefs(browserId).some(ref => ref.id === args.ref && ref.role === 'checkbox')) {
+    return executeBrowserTool({
+      ...input, name: 'browser_set_checked', args: { items: [{ ref: args.ref, checked: true, effect: 'accept_terms' }] },
+    })
+  }
   const { packAgentPanel } = await import('../platform/panelAccess')
   const loop = readBrowserLoop({
     url: await liveHref(browserId),
@@ -185,38 +198,85 @@ export const executeBrowserTool = async (input: {
     return isHomeworkDoUrl(nowUrl) ? nowUrl : ''
   }
   // 作答页：看页始终允许；操作通过快照 ref；strict 禁止直接修改作业。
-  if (['browser_click', 'browser_click_text', 'browser_type', 'browser_press', 'browser_set_checked'].includes(name) && policy.permissionMode === 'strict') {
+  if (['browser_click', 'browser_click_text', 'browser_hover', 'browser_type', 'browser_press', 'browser_set_checked', 'browser_select_option', 'browser_drag', 'browser_upload'].includes(name) && policy.permissionMode === 'strict') {
     if (await homeworkDoUrl()) {
       return JSON.stringify({
-        error: '当前为严格模式，作业页不要直接点或填写。',
+        ok: false, denied: true, dispatched: false, error: '当前为严格模式，作业页不要直接点或填写。',
         hint: '当前为严格模式。作答页先看快照，用题号和选项字母说明你要点哪一项。',
       })
     }
   }
 
+  if (['browser_click','browser_click_text','browser_press','browser_eval'].includes(name)) {
+    const { checkSubmission } = await import('./submitPolicy')
+    const rejected = await checkSubmission({ ...input, url: loop.url })
+    if (rejected) return rejected
+    input.signal?.throwIfAborted()
+  }
+
   const toolCtx = {
     name, args, browserId, sessionId, signal: input.signal, wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
+    authorizeCheck: async (item: Record<string, unknown>, url: string) => {
+      const { checkSubmission } = await import('./submitPolicy')
+      const rejected = await checkSubmission({ ...input, args: item, url })
+      return rejected ? JSON.parse(rejected) : undefined
+    },
     currentUrl, graphUrlOf, liveHref, resetPageProbe,
     notePageProbe, readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
     graphNodeId, siteGraphNodeForUrl, navigation: siteNavigationFor(loop.url),
     browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,
-    resolveRefLocator, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, observeAfterClick, asObject,
+    resolveRefLocator, actOnBrowser, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, asObject,
+    observeAfterClick: async (...params: Parameters<typeof observeAfterClick>) => {
+      const dialog = await currentBrowserDialog(browserId).catch(() => null)
+      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(...params)
+    },
     rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,
     screenshotBrowserView, collectPageCaptchaHits, materializeCaptchaImages, captchaScreenshotHint,
     evaluate, inspectEvalScript, readBrowserLoop, listCachedPageRefs, hostnameOf,
     siteGraphForUrl,
-    syncPeekedUrl, patchAppBrowser, scrollBrowserView, typedResult,
+    syncPeekedUrl, patchAppBrowser, runElementAction, runFileUpload, currentBrowserDialog, typedResult,
     evalBrowserFrames,
     withBudget,
     compactStudyPanel,
+    manageBrowserTab: async () => {
+      const { browserIdsForChat, createChatBrowserTab, discardChatBrowser, ensureAgentBrowser } = await import('./agentBrowser')
+      if (name === 'browser_close_tab') {
+        const id = String(args.browser_id || '').trim()
+        const active = await discardChatBrowser(sessionId, id)
+        return { ok: true, closed: id, browser_id: active, hint: active ? '切换标签后先读取页面。' : undefined }
+      }
+      const { liveSession } = await import('./chatStore')
+      const session = liveSession(sessionId)
+      const url = new URL(String(args.url || ''))
+      if (!session || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('请填写完整的 HTTP(S) 地址')
+      if (browserIdsForChat(session).length >= 16) throw new Error('当前对话已达到 16 个标签')
+      input.signal?.throwIfAborted()
+      const tab = createChatBrowserTab(sessionId, { url: url.href, title: url.hostname })
+      try {
+        await ensureAgentBrowser(sessionId)
+      } catch (error) {
+        await discardChatBrowser(sessionId, tab.id)
+        throw error
+      }
+      onNavigation?.()
+      return { ok: true, browser_id: tab.id, url: url.href, hint: '先读取新标签的页面。' }
+    },
   }
   return dispatchBrowserTool(toolCtx)
 }
 
 /** 四个处理器都没认领，才是未知工具。测试用这份，不打真实页面。 */
 export const dispatchBrowserTool = async (ctx: Record<string, any>): Promise<string> => {
+  if (ctx.name === 'browser_dialog' || ctx.name === 'browser_downloads') return JSON.stringify(await ctx.handleBrowserEvents())
+  if (ctx.name === 'browser_speech_input') {
+    if ((ctx.role && ctx.role !== 'parent') || (ctx.args.action === 'arm' && ctx.policy.permissionMode === 'strict')) {
+      return JSON.stringify({ ok: false, denied: true, error: '当前角色或严格模式不允许设置合成输入' })
+    }
+    const { handleSpeechInput } = await import('./tools/speechInput')
+    return handleSpeechInput(ctx.browserId, ctx.args, ctx.signal)
+  }
   if (ctx.name === 'browser_home_shortcuts') {
     const { handleBrowserHomeShortcuts } = await import('./tools/browserHomeShortcuts')
     return handleBrowserHomeShortcuts(ctx as Parameters<typeof handleBrowserHomeShortcuts>[0])

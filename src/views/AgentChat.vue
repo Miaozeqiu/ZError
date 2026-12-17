@@ -1,8 +1,8 @@
 <template>
-  <div class="chat-page" :class="{ 'list-collapsed': chatListCollapsed }">
+  <div class="chat-page">
     <AgentChatSidebar />
 
-    <div class="chat-workspace">
+    <div class="chat-workspace workspace-panel">
       <section ref="fileDropTarget" class="chat-main" @dragenter="fileDrop.enter" @dragover="fileDrop.over" @dragleave="fileDrop.leave" @drop="fileDrop.drop" :style="{ '--chat-composer-height': `${composerHeight}px` }">
         <Transition name="file-drop">
           <div v-if="fileDrop.hovering.value" class="file-drop-overlay" :class="{ 'is-unsupported': !fileDrop.supported.value }" role="status" aria-live="polite">
@@ -28,6 +28,8 @@
         <AgentChatComposer
           ref="composerCompRef"
           v-model:draft="draft"
+          :active="active"
+          :speech-session-id="activeChatId"
           :thread-pinned="threadPinned"
           :composer-files="composerFiles"
           :composer-images="composerImages"
@@ -41,11 +43,19 @@
           :context-usage-percent="contextUsage.percent"
           :context-compacting="contextCompacting"
           :context-usage-label="contextUsageLabel"
+          :last-input-label="contextUsage.lastInput ? formatContextTokens(contextUsage.lastInput) : undefined"
           :context-ring-dash="contextRingDash"
           :context-usage-rows="contextUsageRows"
           :context-tip-note="contextTipNote"
+          :show-history-option="agentHasVision && (contextUsage.historyImageCount > 0 || !!activeChat?.skipHistoryImages)"
+          :skip-history-images="activeChat?.skipHistoryImages"
+          @skip-history-images="setSkipHistoryImages"
           :file-manager-label="fileManagerLabel"
+          :pending-turns="pendingMessages"
           @submit="submit"
+          @queue="submit('queue')"
+          @cancel-queued="cancelQueued"
+          @resume-queue="resumeQueue"
           @stop="stopChat"
           @jump-thread="jumpThreadToBottom"
           @add-attachments="addAttachments"
@@ -62,7 +72,7 @@
         >
           <template #status>
             <BrowserAgentWatchBar v-if="!agentBrowserExpanded" :browser-id="activeChat?.browserId" />
-            <AgentApprovalBar v-if="approvalPending" :session-id="activeChat?.id" />
+            <AgentApprovalBar v-if="approvalPending" :key="approvalPending.id" :request="approvalPending" />
           </template>
         </AgentChatComposer>
       </section>
@@ -142,7 +152,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   activeChat,
   activeChatId,
-  chatListCollapsed,
   composerAttachments,
   consumeComposerAttachments,
   isImageAttachment,
@@ -155,6 +164,7 @@ import {
   removeComposerAttachment,
   sendChatMessage,
   estimateAgentContext,
+  setChatSkipHistoryImages,
   contextCompacting,
   stopChat,
   formatQuizAttempt,
@@ -171,8 +181,10 @@ import { isTauriEnvironment } from '../services/app/environmentDetector'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import AgentApprovalBar from '../components/agent/AgentApprovalBar.vue'
-import { agentApprovalState } from '../services/agent/agentApproval'
+import { pendingAgentApproval } from '../services/agent/agentApproval'
 import AgentChatComposer from './agentChat/AgentChatComposer.vue'
+import { pendingTurns, cancelQueuedTurn } from '../services/agent/turnInbox'
+import { resumeQueuedTurn } from '../services/agent/chatLoop'
 import { useComposerAttachments } from './agentChat/useComposerAttachments'
 import { useAgentFileDrop } from './agentChat/useAgentFileDrop'
 import { AGENT_DOCUMENT_EXTENSIONS as DOCUMENT_EXTS } from '../services/agent/attachmentFiles'
@@ -253,9 +265,7 @@ watch([() => paneQuiz.value?.mode, () => !!openedWriteStep.value, () => !!paneGr
   } else if (quiz) browserPaneVisible.value = false
   if (quiz || write || graph) agentBrowserExpanded.value = false
 })
-const approvalPending = computed(() => (
-  Boolean(agentApprovalState.pending && agentApprovalState.pending.sessionId === activeChat.value?.id)
-))
+const approvalPending = computed(() => pendingAgentApproval(activeChat.value?.id))
 
 const ensureAgentModel = () => {
   if (agentModel.value) return true
@@ -389,11 +399,25 @@ const formatContextTokens = (value: number) => {
   return String(amount)
 }
 
+const composerTurn = computed(() => {
+  const text = draft.value.trim()
+  const files = composerFiles.value
+  const images = composerImages.value
+  const message = text || (files.length
+    ? `我附上了「${files.map(item => item.fileName).join('、')}」。`
+    : images.length ? '请看我附上的图片。' : '')
+  return { message, attachments: [...files, ...images, ...extractFolderAttachments(text)] }
+})
+
 const contextUsage = computed(() => estimateAgentContext(
   activeChat.value,
-  [draft.value, formatQuizOptionQuotes(quizOptionQuotes.value)].filter(Boolean).join('\n\n'),
-  composerImages.value.length,
+  [composerTurn.value.message, formatQuizOptionQuotes(quizOptionQuotes.value)].filter(Boolean).join('\n\n'),
+  composerTurn.value.attachments,
 ))
+
+const setSkipHistoryImages = (skip: boolean) => {
+  if (activeChat.value) setChatSkipHistoryImages(activeChat.value.id, skip)
+}
 
 const contextUsageLabel = computed(() => {
   const usage = contextUsage.value
@@ -412,22 +436,28 @@ const contextUsageRows = computed(() => {
     { label: '工具定义', value: usage.tools },
     { label: '前文摘要', value: usage.summary },
     { label: '历史对话', value: usage.history },
+    { label: '工具结果', value: usage.toolResults },
+    { label: '历史图片', value: usage.historyImages },
     { label: '学习状态', value: usage.study },
+    { label: '实时状态', value: usage.live },
     { label: '当前输入', value: usage.draft },
-    { label: '图片', value: usage.images },
+    { label: '本次图片', value: usage.pendingImages },
+    { label: '估算校准', value: usage.adjustment },
     { label: '剩余', value: usage.remain },
     { label: '输出预留', value: usage.outputReserve || 0 },
   ]
   return rows
-    .filter((row) => row.label === '剩余' || row.value > 0)
+    .filter((row) => row.label === '剩余' || row.value > 0 || (row.label === '历史图片' && usage.historyImageCount))
     .map((row) => ({ label: row.label, value: formatContextTokens(row.value) }))
 })
 
 const contextTipNote = computed(() => {
   if (contextCompacting.value) return '正在后台压缩前文…'
-  const count = contextUsage.value.compactedCount
-  return [contextUsage.value.estimatedWindow ? '模型未提供窗口大小，按 64k 估算' : '按当前模型窗口估算',
-    '可用量已扣除输出预留与安全余量', count ? `早期 ${count} 条已归档，原文仍可检索` : ''].filter(Boolean).join('；')
+  const { compactedCount: count, historyImageCount, estimatedWindow } = contextUsage.value
+  return [estimatedWindow ? '按 64k 窗口估算' : '',
+    '可用量已扣除输出预留与安全余量',
+    historyImageCount && !agentHasVision.value ? '当前模型不支持看图，已跳过历史图片' : '',
+    count ? `早期 ${count} 条已归档，原文仍可检索` : ''].filter(Boolean).join('；')
 })
 
 const isDiskPath = (path?: string) => {
@@ -475,13 +505,20 @@ const revealInFileManager = async (filePath: string) => {
 const onPreviewKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') closeImagePreview()
 }
-const sending = computed(() =>
-  Boolean(activeChat.value?.messages.some((message) => message.status === 'streaming'))
-)
+const pendingMessages = computed(() => pendingTurns(activeChatId.value))
+const handingOver = computed(() => pendingMessages.value.some(item => item.steer))
+const runningMessage = computed(() => activeChat.value?.messages.find(message => message.status === 'streaming'))
+const sending = computed(() => Boolean(runningMessage.value) || handingOver.value)
+const cancelQueued = (id: string) => {
+  if (activeChatId.value) cancelQueuedTurn(activeChatId.value, id)
+}
+const resumeQueue = () => {
+  if (activeChatId.value) void resumeQueuedTurn(activeChatId.value)
+}
 
 const canSubmit = computed(() =>
   Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quizOptionQuotes.value.length)
-    && !sending.value && !readingImages.value)
+    && runningMessage.value?.kind !== 'tool' && !handingOver.value && !readingImages.value)
 )
 
 const onQuoteQuizOption = (option: AgentQuizOptionQuote) => {
@@ -515,29 +552,21 @@ const onQuizExplain = async (messageId: string, attempt: AgentQuizAttempt) => {
   await turn
 }
 
-const submit = async () => {
+const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
   composerCompRef.value?.syncDraftFromComposer()
-  const text = draft.value.trim()
   const quotes = quizOptionQuotes.value
   if (!canSubmit.value) return
   if (composerImages.value.length && !agentHasVision.value) {
     openModelSelector(true)
     return
   }
-  const pending = consumeComposerAttachments()
-  const files = pending.filter(isFileAttachment)
-  const images = pending.filter(isImageAttachment)
-  const folders = extractFolderAttachments(text)
+  const { message, attachments } = composerTurn.value
+  consumeComposerAttachments()
   imageError.value = ''
   composerCompRef.value?.clearComposer()
   quizOptionQuotes.value = []
   threadPinned.value = true
-  const message = text || (
-    files.length
-      ? `我附上了「${files.map((item) => item.fileName).join('、')}」。`
-      : images.length ? '请看我附上的图片。' : ''
-  )
-  const turn = sendChatMessage(message, [...files, ...images, ...folders], { quizOptionQuotes: quotes })
+  const turn = sendChatMessage(message, attachments, { quizOptionQuotes: quotes, whileBusy })
   await nextTick()
   jumpThreadToBottom()
   await turn
@@ -607,8 +636,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
 .chat-page {
   height: 100%;
   display: flex;
-  gap: 4px;
-  background: var(--bg-primary, #f5f5f7);
 }
 
 .file-drop-overlay {
@@ -637,10 +664,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   .file-drop-enter-active, .file-drop-leave-active { transition: none; }
 }
 
-.chat-page.list-collapsed {
-  gap: 0;
-}
-
 .chat-workspace {
   position: relative;
   flex: 1;
@@ -648,10 +671,6 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   min-height: 0;
   display: flex;
   overflow: hidden;
-  background: var(--bg-secondary, #fff);
-  border-radius: 4px;
-  margin-bottom: 5px;
-  margin-right: 5px;
 }
 
 .chat-main {

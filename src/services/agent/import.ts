@@ -1,3 +1,4 @@
+import type { AgentDocument } from './attachmentGrants'
 import { invoke } from '@tauri-apps/api/core'
 import { MAX_AGENT_ATTACHMENT_BYTES } from './attachmentFiles'
 import { parseDifficulty, parseImportance, parseMastery } from '../../utils/question/questionMetrics'
@@ -20,7 +21,7 @@ export interface ExtractedQuestion {
 type FileKind = 'excel' | 'docx' | 'doc' | 'pdf' | 'text'
 
 interface FileCache {
-  path: string
+  source: AgentDocument
   kind: FileKind
   unit: string
   total: number
@@ -59,13 +60,11 @@ const formatFileSize = (bytes: number) => {
   return `${bytes} B`
 }
 
-const fileNameOf = (path: string) => {
-  const parts = path.split(/[/\\]/)
-  return parts[parts.length - 1] || path
-}
+const read = <T>(source: AgentDocument, action: string, start?: number, end?: number) =>
+  invoke<T>('read_agent_document', { sessionId: source.sessionId, fileId: source.fileId, action, start, end })
 
 const extOf = (path: string) => {
-  const name = fileNameOf(path)
+  const name = path
   const index = name.lastIndexOf('.')
   return index >= 0 ? name.slice(index + 1).toLowerCase() : ''
 }
@@ -79,10 +78,10 @@ const decodeBase64Bytes = (base64: string) => {
   return bytes
 }
 
-const openPdf = async (path: string) => {
+const openPdf = async (source: AgentDocument) => {
   const [{ getDocument }, base64] = await Promise.all([
     import('../../utils/ui/pdfDocument'),
-    invoke<string>('read_file_bytes', { path }),
+    read<string>(source, 'read_file_bytes'),
   ])
   return getDocument({ data: decodeBase64Bytes(base64) }).promise
 }
@@ -93,21 +92,19 @@ const readPdfPage = async (pdf: any, index: number) => {
   return content.items.map((item: any) => item.str || '').join(' ').trim()
 }
 
-const statLocalFile = (path: string) => invoke<{ size: number; modified?: number }>('stat_local_file', { path })
-
 const fileCaches = new Map<string, FileCache>()
 
-const loadFileCache = async (path: string, fileSize: number): Promise<FileCache> => {
+const loadFileCache = async (source: AgentDocument, fileSize: number): Promise<FileCache> => {
   if (fileSize > FILE_SIZE_MAX) {
     throw new Error(`文件约 ${formatFileSize(fileSize)}，超过 40 MB，请先拆成更小的文件再导入`)
   }
 
-  const ext = extOf(path)
+  const ext = extOf(source.fileName)
 
   if (ext === 'xlsx' || ext === 'xls') {
-    const rows = await invoke<string[][]>('read_excel_range', { path, start: 0, end: LOAD_CAP.excel - 1 })
+    const rows = await read<string[][]>(source, 'read_excel_range', 0, LOAD_CAP.excel - 1)
     return {
-      path,
+      source,
       kind: 'excel',
       unit: '行',
       total: rows.length,
@@ -117,9 +114,9 @@ const loadFileCache = async (path: string, fileSize: number): Promise<FileCache>
     }
   }
   if (ext === 'docx') {
-    const paragraphs = await invoke<string[]>('read_docx_range', { path, start: 0, end: LOAD_CAP.docx - 1 })
+    const paragraphs = await read<string[]>(source, 'read_docx_range', 0, LOAD_CAP.docx - 1)
     return {
-      path,
+      source,
       kind: 'docx',
       unit: '段',
       total: paragraphs.length,
@@ -129,9 +126,9 @@ const loadFileCache = async (path: string, fileSize: number): Promise<FileCache>
     }
   }
   if (ext === 'doc') {
-    const paragraphs = await invoke<string[]>('read_doc_range', { path, start: 0, end: LOAD_CAP.doc - 1 })
+    const paragraphs = await read<string[]>(source, 'read_doc_range', 0, LOAD_CAP.doc - 1)
     return {
-      path,
+      source,
       kind: 'doc',
       unit: '段',
       total: paragraphs.length,
@@ -141,15 +138,15 @@ const loadFileCache = async (path: string, fileSize: number): Promise<FileCache>
     }
   }
   if (ext === 'pdf') {
-    const pdf = await openPdf(path)
-    return { path, kind: 'pdf', unit: '页', total: pdf.numPages, fileSize, pdf, pages: [] }
+    const pdf = await openPdf(source)
+    return { source, kind: 'pdf', unit: '页', total: pdf.numPages, fileSize, pdf, pages: [] }
   }
 
-  const text = (await invoke<string>('read_file_text', { path })).replace(/\u0000/g, '')
+  const text = (await read<string>(source, 'read_file_text')).replace(/\u0000/g, '')
   const lines = text.split(/\r?\n/)
   const truncated = false
   return {
-    path,
+    source,
     kind: 'text',
     unit: '行',
     total: lines.length,
@@ -166,10 +163,11 @@ export const clearFileCaches = () => {
   fileCaches.clear()
 }
 
-const ensureFileCache = async (path: string) => {
+const ensureFileCache = async (source: AgentDocument) => {
+  const path = JSON.stringify([source.sessionId, source.fileId])
   if (pendingFiles.has(path)) return pendingFiles.get(path)!
   const pending = (async () => {
-    const info = await statLocalFile(path)
+    const info = await read<{size:number;modified?:number}>(source, 'stat_local_file')
     const signature = `${info.size}:${info.modified ?? ''}`
     const now = Date.now()
     for (const [key, cache] of fileCaches) {
@@ -180,7 +178,7 @@ const ensureFileCache = async (path: string) => {
     }
     let cache = fileCaches.get(path)
     if (!cache) {
-      cache = await loadFileCache(path, info.size)
+      cache = await loadFileCache(source, info.size)
       cache.signature = signature
     }
     cache.touched = now
@@ -202,7 +200,7 @@ const extendLoadedRangeUnlocked = async (cache: FileCache, end: number) => {
   if (cache.kind === 'excel') {
     const loaded = cache.rows?.length || 0
     if (end < loaded) return
-    const extra = await invoke<string[][]>('read_excel_range', { path: cache.path, start: loaded, end })
+    const extra = await read<string[][]>(cache.source, 'read_excel_range', loaded, end)
     cache.rows = [...(cache.rows || []), ...extra]
     if (extra.length < end - loaded + 1) {
       cache.total = cache.rows.length
@@ -217,9 +215,9 @@ const extendLoadedRangeUnlocked = async (cache: FileCache, end: number) => {
   if (cache.kind === 'docx' || cache.kind === 'doc') {
     const loaded = cache.paragraphs?.length || 0
     if (end < loaded) return
-    const extra = await invoke<string[]>(
+    const extra = await read<string[]>(cache.source,
       cache.kind === 'docx' ? 'read_docx_range' : 'read_doc_range',
-      { path: cache.path, start: loaded, end }
+      loaded, end
     )
     cache.paragraphs = [...(cache.paragraphs || []), ...extra]
     if (extra.length < end - loaded + 1) {
@@ -248,8 +246,8 @@ const fillPdfPages = async (cache: FileCache, start: number, end: number) => {
   }
 }
 
-export const inspectLocalFile = async (path: string) => {
-  const cache = await ensureFileCache(path)
+export const inspectLocalFile = async (source: AgentDocument) => {
+  const cache = await ensureFileCache(source)
   if (!cache.total) {
     throw new Error('文件里没有可读的文本')
   }
@@ -260,7 +258,7 @@ export const inspectLocalFile = async (path: string) => {
       ? `当前已预读 ${cache.total} ${cache.unit}，这是数量下限；按 nextStart 继续会自动加载后续内容。`
       : undefined
   return {
-    fileName: fileNameOf(path),
+    fileName: source.fileName,
     type: kindLabel(cache.kind),
     unit: cache.unit,
     total: cache.total,
@@ -279,11 +277,11 @@ const contentOf = (cache: FileCache, index: number) => cache.kind === 'excel'
     : (cache.kind === 'text' ? cache.lines?.[index] : cache.paragraphs?.[index]) || ''
 
 // 分页只截内容，不截 JSON；超长单段用字符游标续读，不能跳过余文。
-export const readLocalFileRange = async (path: string, start: number, end: number, offset = 0) => {
+export const readLocalFileRange = async (source: AgentDocument, start: number, end: number, offset = 0) => {
   if (![start, end, offset].every(Number.isSafeInteger) || start < 0 || end < start || offset < 0) {
     throw new Error('start、end、offset 必须是非负整数，且 end 不小于 start')
   }
-  const cache = await ensureFileCache(path)
+  const cache = await ensureFileCache(source)
   const requestedEnd = Math.min(end, start + MAX_RANGE[cache.kind] - 1)
   if (cache.kind !== 'pdf' && cache.kind !== 'text') await extendLoadedRange(cache, requestedEnd)
   const last = Math.min(requestedEnd, cache.total - 1)
@@ -329,8 +327,8 @@ export const readLocalFileRange = async (path: string, start: number, end: numbe
 }
 
 // 脚本直接消费宿主提取的原文，不经模型转抄；超限明确报错，绝不把部分文件当作全文。
-export const readLocalFileDocument = async (path: string, signal?: AbortSignal) => {
-  const cache = await ensureFileCache(path)
+export const readLocalFileDocument = async (source: AgentDocument, signal?: AbortSignal) => {
+  const cache = await ensureFileCache(source)
   let loaded = 0, characters = 0
   const lines: string[] = []
   while (loaded < cache.total || cache.truncated) {
@@ -346,7 +344,7 @@ export const readLocalFileDocument = async (path: string, signal?: AbortSignal) 
       lines.push(text)
     }
   }
-  return { name: fileNameOf(path), type: kindLabel(cache.kind), unit: cache.unit, total: lines.length, lines, text: lines.join('\n'), ...(cache.rows ? { rows: cache.rows } : {}) }
+  return { name: source.fileName, type: kindLabel(cache.kind), unit: cache.unit, total: lines.length, lines, text: lines.join('\n'), ...(cache.rows ? { rows: cache.rows } : {}) }
 }
 
 export const parseQuestions = (raw: unknown): ExtractedQuestion[] => {

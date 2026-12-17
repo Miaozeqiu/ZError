@@ -82,6 +82,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libxdo-dev \
+            libasound2-dev \
             libssl-dev
       - run: cargo check --manifest-path src-tauri/Cargo.toml --locked --no-default-features
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib linux_elevation::tests

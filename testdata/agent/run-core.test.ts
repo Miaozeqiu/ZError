@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { newRun, transitionRun, interruptRun, classifyFailure, assertBudget, DEFAULT_RUN_LIMITS, verifyOperation } from '../../src/services/agent/core/run'
 import { createRunController } from '../../src/services/agent/core/controller'
+import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
+import { validateToolCall } from '../../src/services/agent/core/tools'
 const setup = (previous?: ReturnType<typeof newRun>) => {
   let snapshot = newRun('run', 1, previous)
   const abort = new AbortController()
@@ -11,6 +13,70 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('常规回合不发送运行计数，接近上限或恢复未核验操作时才提示', () => {
+    const { controller } = setup()
+    expect(controller.context()).toBe('')
+    controller.request(DEFAULT_RUN_LIMITS.inputTokens * 0.8)
+    expect(controller.context()).toContain('"remaining":{"inputTokens":400000}')
+    controller.dispose()
+    const previous = newRun('past')
+    previous.operations.push({ id: 'pending-action', tool: 'browser_click', state: 'pending', browserId: 'tab', at: 1, sequence: 1 })
+    const resumed = setup(previous)
+    expect(resumed.controller.context()).toContain('pending-action')
+    resumed.controller.dispose()
+  })
+
+  it('excludes only the host journal writes from package time and resumes after a failed save', async () => {
+    const test = setup()
+    const order: string[] = []
+    const unregister = registerPackageWait('tab', {
+      signal: test.abort.signal, pause: () => order.push('pause'), resume: () => order.push('resume'),
+    })
+    try {
+      test.checkpoint.mockImplementation(async () => { order.push('save'); return undefined })
+      const act = vi.fn(async () => { order.push('click'); return '{"ok":true}' })
+      await test.controller.execute(call('first', 'browser_package_act'), act)
+      expect(order).toEqual(['pause', 'save', 'resume', 'click', 'pause', 'save', 'resume'])
+      test.checkpoint.mockRejectedValueOnce(new Error('disk full'))
+      await expect(test.controller.execute(call('second', 'browser_package_act'), act)).rejects.toThrow('disk full')
+      expect(order.slice(-2)).toEqual(['pause', 'resume'])
+      expect(act).toHaveBeenCalledTimes(1)
+    } finally { unregister(); test.controller.dispose() }
+  })
+  it('does not carry a completed model response into the next run as an uncertain browser click', async () => {
+    const test = setup()
+    const generate = call('generate', 'browser_package_act', { action: 'service', service_op: 'model.generate' })
+    await test.controller.execute(generate, async () => JSON.stringify({ ok: true, text: 'incomplete answer' }))
+    expect(test.checkpoint).toHaveBeenCalledTimes(2)
+    expect(test.read().operations[0].state).toBe('verified')
+    expect(newRun('next', 2, test.read()).operations).toEqual([])
+    await test.controller.execute(call('click', 'browser_package_act', { action: 'click' }), async () => '{"ok":true}')
+    expect(newRun('after-click', 3, test.read()).operations).toMatchObject([{ state: 'uncertain' }])
+    test.controller.dispose()
+  })
+  it('分批入库失败时按原批次续传，不要求核对网页', async () => {
+    const { controller } = setup()
+    const receipt = { result_id: 'batch', remaining: 1, complete: false }
+    const response = await controller.execute(call('save', 'save_questions'), async () => JSON.stringify(receipt))
+    expect(JSON.parse(response).recovery.hint).toContain('原 result_id')
+    expect(JSON.parse(response).recovery.hint).not.toContain('页面')
+    controller.dispose()
+  })
+  it('live validation rejects unavailable or invalid actions before creating an uncertain operation', async () => {
+    let snapshot = newRun('run')
+    const act = vi.fn(async () => '{"ok":true}')
+    const prepareBrowser = vi.fn(async () => 'tab')
+    const controller = createRunController({ run: snapshot, changed: value => { snapshot = value }, checkpoint: async () => {},
+      browserId: () => 'tab', prepareBrowser, signal: new AbortController().signal,
+      validateTool: call => validateToolCall([], call) })
+    controller.state('running')
+    expect(JSON.parse(await controller.execute(call('unloaded', 'browser_type'), act))).toMatchObject({ ok: false, reason: 'invalid', dispatched: false })
+    expect(snapshot.operations).toEqual([])
+    expect(act).not.toHaveBeenCalled()
+    expect(prepareBrowser).not.toHaveBeenCalled()
+    expect(newRun('resume', 2, snapshot).operations).toEqual([])
+    controller.dispose()
+  })
   it('records the course landing snapshot as a current-tab observation only after verified entry', async () => {
     const test = setup()
     const open = (id: string, opened: boolean) => test.controller.execute(call(id, 'browser_site_academy__open'), async () => JSON.stringify({
@@ -69,6 +135,23 @@ describe('durable task lifecycle', () => {
     const act = vi.fn()
     await expect(test.controller.execute(call('op', 'browser_click'), act)).rejects.toThrow('storage locked')
     expect(act).not.toHaveBeenCalled(); expect(test.read().operations).toEqual([])
+  })
+  it('模型请求失败不会生成需要网页核对的操作，批量编辑仍保存前后检查点', async () => {
+    const test = setup()
+    const generate = call('model', 'browser_package_act', { action: 'service', service_op: 'model.generate' })
+    await expect(test.controller.execute(generate, async () => { throw new Error('HTTP 409') })).rejects.toThrow('HTTP 409')
+    expect(test.read().operations).toEqual([])
+    test.checkpoint.mockClear()
+    const edit = call('group', 'browser_package_act', { action: 'edit', edits: [{ selector: '#a' }, { selector: '#b' }] })
+    const result = await test.controller.execute(edit, async () => {
+      expect(test.read().operations[0].state).toBe('pending')
+      expect(test.checkpoint).toHaveBeenCalledOnce()
+      return JSON.stringify({ ok: true, dispatched: true, applied: 2 })
+    })
+    expect(JSON.parse(result).applied).toBe(2)
+    expect(test.checkpoint).toHaveBeenCalledTimes(2)
+    expect(test.read().operations[0].state).toBe('dispatched')
+    test.controller.dispose()
   })
   it('a lost submission response cannot be repeated until a fresh page receipt is checked', async () => {
     const test = setup(); const act = vi.fn(async () => '{"ok":true}')
@@ -192,4 +275,36 @@ it('cannot bypass recovery with plain final text or a blank page response', asyn
   expect(test.controller.beforeComplete()).toBeTruthy()
   expect(test.controller.beforeComplete()).toBeTruthy()
   expect(() => test.controller.beforeComplete()).toThrow('恢复检查尚未完成')
+})
+
+it.each(['browser_select_tab', 'browser_site_school__run'])('连续 %s 错误不能绕过失败限制', async name => {
+  const test = setup()
+  const dispatch = vi.fn(async () => '{"ok":true,"result":{"ok":false}}')
+  for (let i = 0; i < DEFAULT_RUN_LIMITS.consecutiveFailures; i++) {
+    await test.controller.execute(call('failure-' + i, name, { browser_id: 'invalid' }), dispatch)
+  }
+  expect(() => test.controller.request(1)).toThrow('预算')
+  expect(test.read().usage.failures).toBe(DEFAULT_RUN_LIMITS.consecutiveFailures)
+  if (name === 'browser_select_tab') expect(dispatch).not.toHaveBeenCalled()
+})
+
+it('检查点恢复入口有原工具和实际观察时才产生宿主页面证据', async () => {
+  const test = setup()
+  const execute = (id: string, extra: object) => test.controller.execute(
+    call(id, 'browser_workflows', { action:'resume', id:'checkpoint' }),
+    async () => JSON.stringify({ ok:true, observed:true, result:{ workflow_tool:'browser_site_example__read' }, ...extra }),
+  )
+  expect(JSON.parse(await execute('unbound', {})).observation_id).toBeUndefined()
+  expect(JSON.parse(await execute('unobserved', { workflow_tool:'browser_site_example__read', observed:false })).observation_id).toBeUndefined()
+  expect(JSON.parse(await execute('actual', { workflow_tool:'browser_site_example__read' }))).toMatchObject({
+    observation_id:'actual', observed_browser_id:'tab',
+  })
+  test.controller.dispose()
+})
+
+it('恢复时其他标签的较新观察不能抹去原标签已派发但未核对的操作', () => {
+  const previous = newRun('old')
+  previous.operations = [{ id:'click', tool:'browser_click', browserId:'original', at:1, sequence:1, state:'dispatched' }]
+  previous.observation = { id:'read', browserId:'other', at:2, sequence:2 }
+  expect(newRun('resume', 3, previous).operations).toMatchObject([{ id:'click', state:'uncertain' }])
 })

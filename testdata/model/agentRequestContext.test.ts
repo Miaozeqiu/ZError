@@ -1,9 +1,72 @@
 import { describe, expect, it } from 'vitest'
-import { compactAgentRequestMessages, estimateRequestTextTokens } from '../../src/services/model/agentRequestContext'
+import { compactAgentRequestMessages, estimateRequestTextTokens, projectHistoryImages } from '../../src/services/model/agentRequestContext'
+import { estimateContextTokens } from '../../src/services/model/contextBudget'
 
 const page = (index: number) => ({ role: 'tool', name: 'browser_click', tool_call_id: `c${index}`, content: JSON.stringify({ ok: true, url: `https://example.test/${index}`, snapshot: `current ref=e${index}`, refs: [{ id: `e${index}`, locator: { secretInternal: true } }], frames: [{ id: 'frame1', url: 'https://example.test/child', snapshot: 'duplicate', refs: ['duplicate'] }], preferredFrame: { id: 'frame1', snapshot: 'duplicate' } }) })
 
 describe('browser request context', () => {
+  it('先消除重复快照，避免误截断仍能放下的早期工具结果', () => {
+    const detail = '关键数据'.repeat(300)
+    const snapshot = '页面内容'.repeat(2000)
+    const messages = [
+      { role: 'user', content: '请核对' },
+      { role: 'assistant', tool_calls: [{ id: 'read' }] },
+      { role: 'tool', name: 'read', tool_call_id: 'read', content: JSON.stringify({ detail }) },
+      ...[0, 1, 2].flatMap(i => [
+        { role: 'assistant', tool_calls: [{ id: 'c' + i }] },
+        { ...page(i), content: JSON.stringify({ url: 'https://example.test/', snapshot }) },
+      ]),
+    ]
+    expect(estimateContextTokens(messages)).toBeGreaterThan(24576)
+    const result = compactAgentRequestMessages(messages)
+    expect(estimateContextTokens(result)).toBeLessThan(10000)
+    expect(JSON.parse(result[2].content).detail).toBe(detail)
+    expect(JSON.parse(result[4].content).snapshot_same_as).toBe('c2')
+    expect(JSON.parse(result[8].content).snapshot).toBe(snapshot)
+  })
+
+  it('相同网页快照只发最新正文，每次操作的证据和独立历史引用均保留', () => {
+    const snapshot = '页面内容'.repeat(300)
+    const messages = [0, 1, 2].map(i => ({ ...page(i), content: JSON.stringify({
+      ok: true, url: 'https://example.test/', observed_browser_id: 'tab', snapshot,
+      operation_id: 'op' + i, observation_id: 'obs' + i, resultUncertain: i === 0,
+    }) }))
+    const original = JSON.stringify(messages)
+    const next = compactAgentRequestMessages(messages)
+    expect(estimateContextTokens(next)).toBeLessThan(estimateContextTokens(messages) / 2)
+    expect(JSON.parse(next[0].content)).toMatchObject({
+      history_ref: 'c0', snapshot_same_as: 'c2', operation_id: 'op0', observation_id: 'obs0', resultUncertain: true,
+    })
+    expect(JSON.parse(next[1].content)).not.toHaveProperty('snapshot')
+    expect(JSON.parse(next[2].content).snapshot).toBe(snapshot)
+    expect(JSON.stringify(messages)).toBe(original)
+  })
+
+  it('网址、标签页、框架或正文不同，或新回执报错时保留原快照', () => {
+    const data = { url: 'https://example.test/', observed_browser_id: 'a', loaderId: '1', snapshot: '页面'.repeat(500) }
+    for (const change of [{ url: data.url + 'next' }, { observed_browser_id: 'b' }, { loaderId: '2' },
+      { snapshot: data.snapshot + '完成' }, { ok: false }, { truncated: true }]) {
+      const messages = [{ ...page(1), content: JSON.stringify(data) }, { ...page(2), content: JSON.stringify({ ...data, ...change }) }]
+      expect(JSON.parse(compactAgentRequestMessages(messages)[0].content).snapshot).toBe(data.snapshot)
+    }
+  })
+
+  it('历史回放只保留任务内容和核对指引，不附加处理说明', () => {
+    const image = { role: 'user', content: [{ type: 'image_url', image_url: { url: 'old' } }] }
+    const screenshot = { ...image, __agentToolImage: true }
+    const latest = { ...screenshot }
+    const messages = [
+      ...projectHistoryImages([image], 0), screenshot, latest,
+      page(0), page(1), page(2), { ...page(3), content: '测试'.repeat(5000) },
+    ]
+    const replay = compactAgentRequestMessages(messages)
+    expect(JSON.stringify(replay)).not.toMatch(/已精简|已省略|未随本次请求发送|原图仍在/)
+    expect(replay[0].content).toContain('不猜测图片内容')
+    expect(replay[1].content).toContain('重新截图')
+    expect(JSON.parse(replay[3].content)).toMatchObject({ history_ref: 'c0', history: expect.stringContaining('最新快照') })
+    expect(replay.at(-1).content).toBe('测试'.repeat(4000) + '…')
+  })
+
   it('keeps recent snapshots, frame identity and all tool pairs while removing duplicate indexes', () => {
     const messages = Array.from({ length: 6 }, (_, index) => page(index))
     const original = JSON.stringify(messages)
@@ -61,5 +124,38 @@ describe('browser request context', () => {
     expect(next).toHaveLength(messages.length)
     expect(next[69].tool_call_id).toBe('c69')
     expect(estimateRequestTextTokens('中文abcd')).toBe(3)
+  })
+
+  it('indexes older complete tool batches in a large previous turn while keeping user instructions and recent receipts', () => {
+    const user = { role: 'user', content: '先核对课程进度，未经确认不要提交。' }
+    const batches = Array.from({ length: 65 }, (_, index) => {
+      const id = `call-${index}`
+      return [
+        { role: 'assistant', content: '', tool_calls: [{ id, type: 'function',
+          function: { name: 'browser_eval', arguments: JSON.stringify({ script: 'large script '.repeat(360) }) } }] },
+        { role: 'tool', tool_call_id: id, name: 'browser_eval', content: JSON.stringify({
+          ok: index > 0, status: index === 0 ? 'needs_review' : 'observed',
+          operation_id: `operation-${index}`, resultUncertain: index === 0, result: '历史结果'.repeat(500),
+        }) },
+      ]
+    }).flat()
+    const messages = [user, ...batches]
+    const original = JSON.stringify(messages)
+    const budget = 24 * 1024
+    const current = compactAgentRequestMessages(messages, new Set(), budget)
+    const previous = compactAgentRequestMessages(messages, new Set(), budget, true)
+    const retained = previous.filter(item => item.role === 'tool')
+    const retainedCalls = previous.flatMap(item => item.tool_calls || []).map(call => call.id)
+    const archive = previous.find(item => item.__agentHistory)
+
+    expect(estimateContextTokens(previous)).toBeLessThanOrEqual(budget)
+    expect(previous[0]).toEqual(user)
+    expect(retainedCalls).toEqual(retained.map(item => item.tool_call_id))
+    expect(retained.slice(-2).map(item => item.tool_call_id)).toEqual(['call-63', 'call-64'])
+    expect(archive?.content).toContain('"history_ref":"call-0"')
+    expect(archive?.content).toContain('"operation_id":"operation-0"')
+    expect(archive?.content).toContain('"resultUncertain":true')
+    expect(current.filter(item => item.role === 'tool')).toHaveLength(65)
+    expect(JSON.stringify(messages)).toBe(original)
   })
 })

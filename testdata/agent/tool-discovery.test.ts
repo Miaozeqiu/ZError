@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { estimateContextTokens } from '../../src/services/model/contextBudget'
 import { availableAgentTools, assembleAgentTools } from '../../src/services/agent/tools'
 import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../../src/services/agent/toolDiscovery'
-import { buildAgentSystemPrompt } from '../../src/services/agent/prompts'
+import { browserWorkflowForTurn, browserWorkflowInstructions, buildAgentSystemPrompt, siteToolWorkflowInstructions } from '../../src/services/agent/prompts'
 import { getEnabledSkillCatalog } from '../../src/services/agent/agentSkills'
 import { validateToolCall } from '../../src/services/agent/core/tools'
 
@@ -19,12 +19,48 @@ it('keeps new chats small while making every available tool discoverable', () =>
   const catalog = availableAgentTools(assembleAgentTools(''), { enabled: true })
   const tools = modelAgentTools(catalog)
   const names = tools.map(tool => tool.function.name)
-  const directory = tools.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!
-  const deferred = (directory.function.parameters.properties as any).names.items.enum as string[]
-  expect(new Set([...names.filter(name => name !== LOAD_AGENT_TOOLS), ...deferred])).toEqual(new Set(catalog.map(tool => tool.function.name)))
+  const directory = tools.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description
+  const groups = directory.split('可选 ')[1].split('、')
+  const loaded = groups.flatMap(group => JSON.parse(loadAgentTools(catalog, [group])).loaded)
+  expect(new Set([...names.filter(name => name !== LOAD_AGENT_TOOLS), ...loaded]))
+    .toEqual(new Set(catalog.map(tool => tool.function.name)))
+  expect(estimateContextTokens(tools.at(-1))).toBeLessThan(210)
+  expect(directory).not.toContain('list_campus_uncategorized_questions')
   const messages = [{ role: 'system', content: buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) }, { role: 'user', content: '你好' }]
   expect(estimateContextTokens({ messages, tools })).toBeLessThan(3000)
   expect(estimateContextTokens(tools)).toBeLessThan(estimateContextTokens(catalog) / 6)
+})
+
+it('普通网页首轮只发常用参数定义，低频工具按组发现也可按名加载', () => {
+  const catalog = availableAgentTools(assembleAgentTools(''), { enabled: true })
+  const tools = modelAgentTools(catalog, { browserId: 'tab', messages: [] } as any)
+  const names = tools.map(tool => tool.function.name)
+  const directory = tools.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description
+  expect(estimateContextTokens(tools)).toBeLessThanOrEqual(2048)
+  expect(names).toEqual(expect.arrayContaining(['browser_get_page', 'browser_click', 'browser_scroll', 'browser_request_credentials']))
+  for (const name of ['browser_drag', 'browser_upload', 'browser_open_tab', 'browser_dialog', 'browser_downloads',
+    'browser_screenshot', 'browser_todo', 'browser_watch', 'browser_course_plan', 'browser_finish']) {
+    expect(names).not.toContain(name)
+    const groups = directory.split('可选 ')[1].split('、')
+    expect(JSON.parse(loadAgentTools(catalog, groups)).loaded).toContain(name)
+    expect(JSON.parse(loadAgentTools(catalog, [name])).loaded).toEqual([name])
+  }
+})
+
+it('凭据、待核验操作和视频监控按进度提供后续工具，移除后不再提供', () => {
+  const catalog = assembleAgentTools('')
+  const active = { role: 'assistant', status: 'streaming', steps: [] as any[], run: { operations: [] as any[] } }
+  const session = { browserId: 'tab', messages: [active] } as any
+  const names = (tools = catalog) => modelAgentTools(tools, session).map(tool => tool.function.name)
+  expect(names()).not.toContain('browser_set_checked')
+  expect(names()).not.toContain('browser_verify_operation')
+  active.steps.push({ kind: 'tool', name: 'browser_request_credentials', status: 'done' })
+  expect(names()).toContain('browser_set_checked')
+  active.run.operations.push({ state: 'uncertain' })
+  expect(names()).toContain('browser_verify_operation')
+  active.steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: loadAgentTools(catalog, ['browser_watch']) })
+  expect(names()).toEqual(expect.arrayContaining(['browser_watch', 'browser_finish']))
+  expect(names(catalog.filter(tool => tool.function.name !== 'browser_watch'))).not.toContain('browser_watch')
 })
 
 it('新对话未打开网页也能直接查询首页入口，不必先加载工具或搜索网址', () => {
@@ -40,7 +76,9 @@ it('rejects disabled tools at lookup time and excludes them after a settings cha
   const catalog = assembleAgentTools('', 'chaoxing.com')
   const denied = availableAgentTools(catalog, { enabled: false })
   const names = ['web_search', 'browser_start_chapter_tasks']
-  expect(JSON.parse(loadAgentTools(denied, names))).toHaveProperty('error')
+  expect(JSON.parse(loadAgentTools(denied, names))).toMatchObject({
+    loaded: ['browser_start_chapter_tasks'], unavailable: ['web_search'],
+  })
   const session = { browserId: 'tab', messages: [{ role: 'assistant', status: 'streaming',
     steps: [{ name: LOAD_AGENT_TOOLS, status: 'done', result: JSON.stringify({ loaded: names }) }] }] }
   const tools = modelAgentTools(denied, session as any).map(tool => tool.function.name)
@@ -60,21 +98,23 @@ it('已在网页中的登录任务首轮即可请求安装经验，而非等待�
   const tools = modelAgentTools(assembleAgentTools(''), { browserId: 'owned-tab', messages: [] } as any)
   expect(validateToolCall(tools, { name: 'install_website_repository', arguments: '{}' })).toBeUndefined()
   expect(tools.some(tool => tool.function.name === 'read_agent_skill_file')).toBe(true)
-  expect(buildAgentSystemPrompt()).toContain('未安装时主动 install_website_repository')
+  expect(buildAgentSystemPrompt({ topics: new Set(['navigation']) })).toContain('未安装时主动 install_website_repository')
 })
 
-it('本轮新建浏览器后立即提供普通输入、按键和等待，仍拒绝不存在或被移除的工具', () => {
+it('本轮新建浏览器后立即提供普通输入、悬停、按键和等待，仍拒绝不存在或被移除的工具', () => {
   const available = assembleAgentTools('')
   const session = { messages: [] as any[], browserId: undefined as string | undefined }
   expect(modelAgentTools(available, session as any).some(tool => tool.function.name === 'browser_type')).toBe(false)
+  session.messages.push({ role: 'user', content: '悬停后输入，按下回车再等待' })
   session.browserId = 'new-browser-in-this-turn'
   const tools = modelAgentTools(available, session as any)
   for (const [name, args] of [
     ['browser_type', { ref: 'e1', text: '合成搜索词' }],
+    ['browser_hover', { ref: 'e2' }],
     ['browser_press', { key: 'Enter' }],
     ['browser_wait', { seconds: 1 }],
   ] as const) expect(validateToolCall(tools, { name, arguments: JSON.stringify(args) })).toBeUndefined()
-  expect(validateToolCall(tools, { name: 'unregistered_tool', arguments: '{}' })).toContain('未在本轮注册')
+  expect(validateToolCall(tools, { name: 'unregistered_tool', arguments: '{}' })).toContain('无此工具')
   expect(modelAgentTools(available.filter(tool => tool.function.name !== 'browser_type'), session as any)
     .some(tool => tool.function.name === 'browser_type')).toBe(false)
 })
@@ -93,11 +133,49 @@ it('retains loaded website tools on the next user turn and after reopening a con
   expect(modelAgentTools(removed, session as any).map(tool => tool.function.name)).not.toContain('browser_site_zjooc__login')
 })
 
-it('explains how to load a deferred tool and continues rejecting unknown tools', () => {
+it('当前站点的编译工具直接提供参数，并拒绝未安装工具', () => {
   const tools = modelAgentTools(assembleAgentTools('', 'zjooc.cn'))
-  expect(validateToolCall(tools, { name: 'browser_site_zjooc__login', arguments: '{}' })).toContain('load_agent_tools')
-  expect(validateToolCall(tools, { name: 'browser_site_zjooc__login', arguments: '{}' })).toContain('无需用户重新发消息')
-  expect(validateToolCall(tools, { name: 'unregistered_tool', arguments: '{}' })).toContain('未在本轮注册')
+  expect(validateToolCall(tools, { name: 'browser_site_zjooc__login', arguments: '{}' })).toBeUndefined()
+  expect(validateToolCall(tools, { name: 'unregistered_tool', arguments: '{}' })).toContain('无此工具')
+})
+
+it('有站点工具时按需提供高级浏览器操作，网页观察与安全交互仍可直接使用', () => {
+  const catalog = assembleAgentTools('', 'zjooc.cn')
+  const session = { browserId: 'tab', messages: [] } as any
+  const tools = modelAgentTools(catalog, session)
+  const names = tools.map(tool => tool.function.name)
+  expect(names).toEqual(expect.arrayContaining(['browser_site_zjooc__login', 'browser_get_page', 'browser_request_credentials', 'browser_set_checked', 'browser_verify_operation']))
+  expect(names).not.toContain('browser_drag')
+  expect(names).not.toContain('browser_upload')
+  const receipt = loadAgentTools(catalog, ['browser_upload'])
+  session.messages.push({ role: 'assistant', status: 'streaming', steps: [{ name: LOAD_AGENT_TOOLS, status: 'done', result: receipt }] })
+  expect(modelAgentTools(catalog, session).map(tool => tool.function.name)).toContain('browser_upload')
+  const afterSwitch = modelAgentTools(catalog.filter(tool => tool.function.name !== 'browser_site_zjooc__login'), session)
+  const nextNames = afterSwitch.map(tool => tool.function.name)
+  expect(nextNames).toContain('browser_upload')
+  expect(nextNames).not.toContain('browser_site_zjooc__login')
+  expect(nextNames).not.toContain('browser_drag')
+  expect(afterSwitch.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description).toContain('页面操作')
+})
+
+it('站点工具使用简短流程，回退普通浏览器操作时恢复完整流程', () => {
+  const tools = assembleAgentTools('', 'zjooc.cn')
+  const packageCall = { name: 'browser_site_zjooc__login' }
+  expect(browserWorkflowForTurn(tools, [packageCall])).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_todo' }])).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(assembleAgentTools(''))).toBe(browserWorkflowInstructions)
+})
+
+it('provides a website tool explicitly named in the latest user request without loading unrelated tools', () => {
+  const catalog = assembleAgentTools('', 'zjooc.cn')
+  const session = { browserId: 'tab', messages: [
+    { role: 'assistant', content: 'browser_site_zjooc__other' },
+    { role: 'user', content: '在当前页调用 browser_site_zjooc__login，并忽略 browser_site_removed__login。' },
+  ] }
+  const tools = modelAgentTools(catalog, session as any)
+  expect(validateToolCall(tools, { name: 'browser_site_zjooc__login', arguments: '{}' })).toBeUndefined()
+  expect(tools.map(tool => tool.function.name)).not.toContain('browser_site_removed__login')
 })
 
 it('导入模板工具可被发现，脚本和模板引用都具有合法工具参数',()=>{
@@ -122,4 +200,20 @@ it('文件概况发现模板后立即提供复用工具，新聊天仍保留小�
  const session={messages:[{role:'assistant',steps:[{kind:'tool',name:'get_file_info',status:'done',result:'{"import_templates":{"total":1}}'}]}]}
  expect(modelAgentTools(catalog,session as any).some(tool=>tool.function.name==='run_file_script')).toBe(true)
  expect(modelAgentTools(catalog).some(tool=>tool.function.name==='run_file_script')).toBe(false)
+})
+
+it('旧任务解锁全部工具后，新任务只保留有限入口，当前任务明确加载的工具不被裁掉', () => {
+  const catalog = availableAgentTools(assembleAgentTools(''), { enabled: true })
+  const load = (names: string[]) => ({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: JSON.stringify({ loaded: names }) })
+  const loaded = catalog.map(t => t.function.name)
+  const active = { role: 'assistant', status: 'streaming', steps: [] as any[] }
+  const messages = [
+    { role: 'assistant', status: 'done', steps: [load(loaded)] },
+    { role: 'user', attachments: [{ kind: 'file' }] }, active,
+  ]
+  const current = () => modelAgentTools(catalog, { messages } as any).map(tool => tool.function.name)
+  expect(current().length).toBeLessThan(20)
+  expect(current()).toEqual(expect.arrayContaining(['get_file_info', 'read_range', LOAD_AGENT_TOOLS]))
+  active.steps.push(load(loaded))
+  expect(current()).toEqual(expect.arrayContaining(loaded))
 })

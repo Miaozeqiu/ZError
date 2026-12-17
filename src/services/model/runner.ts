@@ -1,4 +1,6 @@
-import { validateToolCall } from '../agent/core/tools'
+import { toolRegistry, validateToolCall, type ToolDefinition } from '../agent/core/tools'
+import { DEFAULT_RUN_LIMITS, RunBudgetError } from '../agent/core/run'
+import { isZEPlatform } from './builtinPlatforms'
 import { createBuiltinProvider } from './providers'
 import { secureFetch } from '../security/secureFetch'
 import { redactNative } from '../security/secureStore'
@@ -8,9 +10,10 @@ import { modelConfigManager, modelHasVision, type AIModel } from './config'
 import { settingsManager } from '../app/settings'
 import { logAgentDebug } from '../agent/debugLog'
 import { takeToolImages, visionAttachParts } from './toolImages'
-import { mergeToolArgs, mergeToolCalls } from './toolCallMerge'
-import { estimateRequestTextTokens, compactAgentRequestMessages } from './agentRequestContext'
-import { resolveContextBudget, resolveModelOutputLimit, estimateContextTokens, ContextCapacityError } from './contextBudget'
+import { mergeToolCalls } from './toolCallMerge'
+import { changesQuestionBank, createToolStepIds, toolBatchLocks } from './toolScheduling'
+import { estimateRequestTextTokens, compactAgentRequestMessages, historyImageBudget, projectHistoryImages } from './agentRequestContext'
+import { resolveContextBudget, agentOutputLimit, calibratedTokens, reportedInputTokens, type ContextSample, estimateContextTokens, ContextCapacityError } from './contextBudget'
 import { compactExecutionContext, isContextOverflow, isPinnedContextMessage } from './contextCompaction'
 import { SUMMARY_SYSTEM, summarizeRecord } from './contextSummary'
 import { redactReplayMessages, replayAsBackground, thinkingBlocksOf, type ThinkingBlock } from './replayState'
@@ -23,12 +26,15 @@ export interface ModelToolCall {
 
 export type ModelRunEvent =
   | { type: 'round_start' }
-  | { type: 'request'; inputTokens: number }
+  | { type: 'request'; inputTokens: number; modelName: string }
+  | { type: 'response_end' }
   | { type: 'usage'; outputTokens: number }
   | { type: 'context_compacted'; beforeTokens: number; afterTokens: number }
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; durationMs: number }
   | { type: 'tool_pending'; name?: string }
+  | { type: 'tool_rejected'; name: string }
+  | { type: 'tool_stalled'; name: string; consecutive: number }
   | { type: 'tool_start'; id: string; name: string; arguments: string }
   | { type: 'tool_end'; id: string; name: string; result: string; error?: string }
 
@@ -51,10 +57,18 @@ export const isModelStopped = (error: unknown) => {
 export interface RunTextModelOptions {
   /** Internal archive requests never recursively compact themselves. */
   contextSummaryOnly?: boolean
+  disableThinking?: boolean
   outputTokenLimit?: number
+  agentTask?: string
+  previousContext?: ContextSample
+  onContextSample?: (sample: ContextSample) => void
   /** A summary belongs to the same model as the ongoing run. */
   contextModel?: AIModel
   validateTools?: boolean
+  /** Agent 可按宿主当前目录校验未随本次请求发送的长工具定义。 */
+  resolveAvailableTool?: (name: string) => ToolDefinition | undefined | Promise<ToolDefinition | undefined>
+  /** 聊天步骤跨轮、跨会话独立编号，出站副本仍按服务商协议配对。 */
+  independentToolStepIds?: boolean
   beforeComplete?: (remainingRounds: number, response: string) => string | undefined | Promise<string | undefined>
   compactBrowserContext?: boolean
   timeoutMs?: number
@@ -87,7 +101,9 @@ export interface RunTextModelOptions {
 const collectContent = (result: any): string => {
   if (typeof result === 'string') return result
   if (typeof result?.content === 'string') return result.content
-  if (result == null) return ''
+  // 不能把空响应、工具参数、统计字段或思考文本显示成最终回答。
+  if (result == null || typeof result !== 'object' || !Object.keys(result).length
+    || ['content', 'choices', 'usage', 'reasoning_content', 'thinking_blocks', 'tool_calls', 'function_calls', 'status'].some(key => key in result)) return ''
   try {
     return JSON.stringify(result)
   } catch {
@@ -116,21 +132,18 @@ const formatRunnerError = (error: unknown) => {
   return error instanceof Error ? error : new Error(message)
 }
 
-const SINGLETON_TOOLS = new Set(['get_file_info', 'list_folders'])
+const REPEAT_READ_TOOLS = new Set(['get_file_info', 'list_folders'])
 const REPEAT_NUDGE = '相同的只读查询已经执行过。先使用已有结果，根据用户目标选择下一步；需要更新信息时调整查询范围。只有确实缺少必要信息、权限或遇到阻塞时才向用户说明，不能凭空扩大操作范围。'
 
-const toolExecutionLock = (name: string) => {
-  if (name.startsWith('browser_')) return 'browser'
-  if (name === 'write_agent_skill_file' || name === 'reset_agent_skill_file') return 'skill-write'
-  return ''
-}
 const LIVE_CONTEXT_MARK = '\u200B【实时网页状态】'
-/** 传输层失败时最多再试几次（不含首次）。cheaptokens 等网关常偶发 reset。 */
-const MAX_NETWORK_RETRIES = 10
-const MAX_STREAM_NETWORK_RETRIES = 2
-
-const waitMs = (ms: number) => new Promise<void>((resolve) => {
-  setTimeout(resolve, ms)
+// 同一轮的连接、HTTP、读响应和流式重连共享预算，避免多层独立重试。
+const MAX_NETWORK_RETRIES = 2
+const MAX_RETRY_DELAY_MS = 8000
+const waitMs = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  signal.throwIfAborted()
+  const abort = () => { clearTimeout(timer); reject(signal.reason) }
+  const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve() }, ms)
+  signal.addEventListener('abort', abort, { once: true })
 })
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -139,7 +152,7 @@ const isRetryableNetworkError = (error: unknown, aborted: boolean) => {
   if (aborted || isModelStopped(error)) return false
   const message = errorText(error)
   const name = error instanceof Error ? error.name : ''
-  if (name === 'AbortError' || name === 'TimeoutError') return false
+  if (name === 'AbortError' || name === 'TimeoutError' || name === 'ModelRefusalError') return false
   if (/已终止对话|Request canceled|Request cancelled|模型响应超时|模型请求中断/i.test(message)) return false
   return /error sending request|failed to fetch|network|connection|reset|broken pipe|timed out|timeout|dns|tls|ssl|eof|closed before|temporarily|unavailable|hyper_util|reqwest|ConnectError|SendRequest/i.test(message)
 }
@@ -150,20 +163,22 @@ export const isRetryableHttpStatus = (status: number) => (
 )
 
 const networkBackoffMs = (attempt: number) => {
-  const base = Math.min(8000, 400 * (2 ** Math.min(attempt, 4)))
+  const base = Math.min(MAX_RETRY_DELAY_MS, 400 * (2 ** Math.min(attempt, 4)))
   return base + Math.floor(Math.random() * 300)
 }
 
-const resolveNetworkRetries = () => MAX_NETWORK_RETRIES
+const retryAfterMs = (value?: string | null) => {
+  if (!value?.trim()) return 0
+  const delay = /^\d+$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - Date.now()
+  return Number.isNaN(delay) ? 0 : Math.max(0, delay)
+}
 
 const applyLiveContext = async (
   messages: any[],
   liveContext?: () => string | Promise<string>,
 ) => {
-  if (!liveContext) return
+  if (!liveContext) return -1
   const text = String(await liveContext() || '').trim()
-  if (!text) return
-  const content = `${LIVE_CONTEXT_MARK}\n${text}`
   const idx = messages.findIndex((item) => (
     item?.role === 'system' && String(item.content || '').startsWith(LIVE_CONTEXT_MARK)
   ))
@@ -171,7 +186,8 @@ const applyLiveContext = async (
     messages.splice(idx, 1)
   }
   // 动态网页状态放在尾部，避免每轮改写长历史前面的缓存前缀。
-  messages.push({ role: 'system', content })
+  if (text) messages.push({ role: 'system', content: `${LIVE_CONTEXT_MARK}\n${text}` })
+  return idx
 }
 
 const sortJson = (value: unknown): unknown => {
@@ -201,43 +217,6 @@ const isRepetitiveToolError = (error: unknown) => {
   return /Repetitive tool calls|相同参数|infinite loops/i.test(message)
 }
 
-const sameToolPayload = (left: any, right: any) => {
-  const leftName = left?.function?.name || left?.name || ''
-  const rightName = right?.function?.name || right?.name || ''
-  if (!leftName || leftName !== rightName) return false
-  if (SINGLETON_TOOLS.has(leftName)) return true
-  const leftArgs = String(left?.function?.arguments || '')
-  const rightArgs = String(right?.function?.arguments || '')
-  if (leftArgs === rightArgs) return true
-  if (!leftArgs || !rightArgs) return true
-  if (leftArgs.startsWith(rightArgs) || rightArgs.startsWith(leftArgs)) return true
-  try {
-    return JSON.stringify(JSON.parse(leftArgs || '{}')) === JSON.stringify(JSON.parse(rightArgs || '{}'))
-  } catch {
-    return false
-  }
-}
-
-const finalizeToolCalls = (toolCalls: any[]) => {
-  const result: any[] = []
-  for (const tc of toolCalls) {
-    const dup = result.find((item) => {
-      if (item.id && tc.id && item.id === tc.id) return true
-      if (item.index != null && tc.index != null && item.index === tc.index) return true
-      return sameToolPayload(item, tc)
-    })
-    if (!dup) {
-      result.push(tc)
-      continue
-    }
-    dup.function = dup.function || { name: '', arguments: '' }
-    if (tc.id && String(dup.id || '').startsWith('tool-')) dup.id = tc.id
-    if (tc.function?.name) dup.function.name = tc.function.name
-    dup.function.arguments = mergeToolArgs(dup.function.arguments || '', tc.function?.arguments || '', 'snapshot')
-  }
-  return result
-}
-
 const normalizeToolCalls = (result: any): any[] => {
   if (Array.isArray(result?.tool_calls) && result.tool_calls.length) return result.tool_calls
   if (Array.isArray(result?.function_calls) && result.function_calls.length) return result.function_calls
@@ -264,9 +243,8 @@ export async function runTextModel(
     : options?.useAgentModel
       ? (modelConfigManager.getSelectedAgentModel() || modelConfigManager.getSelectedTextModel())
       : (modelConfigManager.getSelectedTextModel() || modelConfigManager.getSelectedModel()))
-  // Archive requests have a small output budget and perform no reasoning task.
-  // Clone rather than mutating the selected model or the main Agent's settings.
-  const model = selectedModel && options?.contextSummaryOnly
+  // Short structured responses and summaries can opt out of reasoning for this request only.
+  const model = selectedModel && (options?.contextSummaryOnly || options?.disableThinking)
     ? { ...selectedModel, enableThinking: false } : selectedModel
   if (!model) {
     throw new Error(
@@ -285,7 +263,7 @@ export async function runTextModel(
     throw new Error('未找到模型所属平台')
   }
   const apiKey = modelConfigManager.getPlatformApiKey(platform)
-  if (!apiKey?.trim()) {
+  if (!apiKey?.trim() && !isZEPlatform(platform)) {
     throw new Error('当前平台还没有填写 API Key')
   }
 
@@ -304,9 +282,15 @@ export async function runTextModel(
   }
   // Project old tool payloads while they still have tool roles. Background
   // replay must not turn them into unbounded, apparently user-authored text.
+  const agentLimit = options?.agentTask == null ? Infinity : agentOutputLimit(options.agentTask, model.enableThinking)
+  const contextBudget = resolveContextBudget(model, Math.min(agentLimit, options?.outputTokenLimit ?? Infinity))
+  let sample = options?.previousContext
+  const fixedTokens = estimateContextTokens({ messages: [...messages, { role: 'user', content: options?.userContent ?? prompt }], tools: options?.tools })
+  const imageBudget = historyImageBudget(contextBudget, modelHasVision(model), fixedTokens)
+  const history = projectHistoryImages(options?.history || [], imageBudget)
   const projectedHistory = options?.compactBrowserContext
-    ? compactAgentRequestMessages(options?.history || [], new Set(), resolveContextBudget(model).target, true)
-    : options?.history || []
+    ? compactAgentRequestMessages(history, new Set(), contextBudget.target, true)
+    : history
   const priorHistory = model.enableThinking || model.apiProtocol === 'anthropic' || platform.apiProtocol === 'anthropic'
     ? replayAsBackground(projectedHistory) : projectedHistory
   for (const item of priorHistory) {
@@ -378,12 +362,9 @@ export async function runTextModel(
     baseUrl: platform.baseUrl,
     model: runtimeModelId,
     modelId: runtimeModelId,
-    maxTokens: resolveModelOutputLimit(model),
+    maxTokens: contextBudget.outputReserve,
+    includeUsage: !!options?.onContextSample,
   }
-  if (options?.outputTokenLimit) config.maxTokens = Math.min(Number(config.maxTokens) || options.outputTokenLimit, options.outputTokenLimit)
-  const contextBudget = resolveContextBudget(config)
-  config.maxTokens = contextBudget.outputReserve
-
   const configuredMs = Number(settingsManager.get('modelResponseTimeout') ?? 40) * 1000
   // 调用方显式给了超时就照用（视觉转写等短任务不能被 180s 下限拖死）
   const timeoutMs = options?.timeoutMs
@@ -416,14 +397,21 @@ export async function runTextModel(
   throwIfStopped()
 
 
-  const networkRetries = resolveNetworkRetries()
+  let retriesUsed = 0
+  const waitForRetry = async (delay = 0) => {
+    await waitMs(Math.max(delay, networkBackoffMs(retriesUsed++)), abortController.signal)
+    throwIfStopped()
+    reportRequest()
+  }
   let requestReturnedResponse = false
+  const reportRequest = () => options?.onEvent?.({
+    type: 'request', inputTokens: requestTokens, modelName: model.displayName || runtimeModelId,
+  })
+  const reportResponseEnd = () => options?.onEvent?.({ type: 'response_end' })
   const tauriFetch = async (request: RequestInfo | URL, init: RequestInit = {}) => {
-    let lastError: unknown
-    for (let attempt = 0; attempt <= networkRetries; attempt += 1) {
+    for (;;) {
       throwIfStopped()
       try {
-        if (attempt > 0) options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
         const response = await secureFetch(request as any, {
           ...init,
           // 连接阶段单独加长；默认过短时 CDN 抖一下就会 “error sending request”
@@ -433,39 +421,36 @@ export async function runTextModel(
           credentials: init.credentials ?? 'include',
           signal: init.signal ?? abortController.signal,
         } as any)
-        if (
-          response
-          && isRetryableHttpStatus(response.status)
-          && attempt < networkRetries
-        ) {
+        const retryDelay = retryAfterMs(response?.headers?.get?.('Retry-After'))
+        if (response && isRetryableHttpStatus(response.status)
+          && retriesUsed < MAX_NETWORK_RETRIES && retryDelay <= MAX_RETRY_DELAY_MS) {
           logModelIo({
             kind: 'fetch_retry',
-            hop: attempt + 1,
-            retries: networkRetries,
+            hop: retriesUsed + 1,
+            retries: MAX_NETWORK_RETRIES,
             status: response.status,
             url: String(typeof request === 'string' ? request : (request as Request).url || request),
           })
-          await waitMs(networkBackoffMs(attempt))
+          void response.body?.cancel().catch(() => undefined)
+          await waitForRetry(retryDelay)
           continue
         }
-        requestReturnedResponse = true
+        requestReturnedResponse = !isRetryableHttpStatus(response?.status)
         return response
       } catch (error) {
-        lastError = error
-        if (!isRetryableNetworkError(error, abortController.signal.aborted) || attempt >= networkRetries) {
+        if (!isRetryableNetworkError(error, abortController.signal.aborted) || retriesUsed >= MAX_NETWORK_RETRIES) {
           throw error
         }
         logModelIo({
           kind: 'fetch_retry',
-          hop: attempt + 1,
-          retries: networkRetries,
+          hop: retriesUsed + 1,
+          retries: MAX_NETWORK_RETRIES,
           error: errorText(error),
           url: String(typeof request === 'string' ? request : (request as Request).url || request),
         })
-        await waitMs(networkBackoffMs(attempt))
+        await waitForRetry()
       }
     }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError || '模型网络请求失败'))
   }
 
   let requestTokens = 0
@@ -488,6 +473,13 @@ export async function runTextModel(
   const maxRounds = Math.max(1, options?.maxRounds ?? 1)
   let fullResponse = ''
   const seenToolCalls = new Set<string>()
+  const toolStepIds = createToolStepIds(Boolean(options?.independentToolStepIds), options?.history)
+  let stalledReads = 0
+  const nudgeRepeat = () => {
+    if (!input.messages.some((item: any) => item.role === 'system' && item.content === REPEAT_NUDGE)) {
+      input.messages.push({ role: 'system', content: REPEAT_NUDGE })
+    }
+  }
   let toolsSnapshot = Array.isArray(input.tools) ? input.tools : []
   let gatewayRepeatHits = 0
 
@@ -521,17 +513,29 @@ export async function runTextModel(
       const project = (messages = input.messages) => {
         const projected = options?.compactBrowserContext
           ? compactAgentRequestMessages(messages, toolImageMessages, contextBudget.target) : messages
-        return { ...input, messages: projected.map(({ __agentToolImage, __agentHistory, ...message }: any) => message) }
+        return { ...input, messages: projected.map(({ __agentToolImage, __agentHistory, ...message }: any) => toolStepIds.forProvider(message)) }
       }
-      let request = project()
-      const beforeTokens = estimateContextTokens(request)
+      const measure = (request: ReturnType<typeof project>) => {
+        const raw = estimateContextTokens(request)
+        return { request, raw, tokens: calibratedTokens(raw, model.id, sample) }
+      }
+      const original = measure(project())
+      const beforeTokens = original.tokens
       // Tools and pinned instructions cannot be summarised away. Leave useful
       // history headroom above that floor instead of repeatedly summarising a
       // few observations when the browser tool catalog itself is already large.
       const instructionTokens = estimateContextTokens({ ...input, messages: input.messages.filter(isPinnedContextMessage) })
       const compactAt = Math.min(contextBudget.inputLimit, Math.max(contextBudget.compactAt, instructionTokens + Math.floor(contextBudget.target / 2)))
-      if ((force || (!softCompactionUnavailable && beforeTokens > Math.max(compactAt, nextSoftCompactionAt))) && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext)) {
+      const required = force || beforeTokens > contextBudget.inputLimit
+      if ((required || (!softCompactionUnavailable && beforeTokens > Math.max(compactAt, nextSoftCompactionAt))) && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext)) {
+        if (!required && compactions >= 12) return original
         if (++compactions > 12) throw new Error('上下文反复压缩仍无法继续，已保留执行记录并停止。请缩小任务范围。')
+        const defer = () => {
+          softCompactionUnavailable = true
+          compactions--
+          logModelIo({ kind: 'context_compaction_deferred', beforeTokens })
+          return original
+        }
         emitTurnTranscript('')
         let compacted: any[]
         try {
@@ -541,100 +545,103 @@ export async function runTextModel(
             summarize: prompt => runTextModel(prompt, undefined, { systemPrompt: SUMMARY_SYSTEM, tools: [], maxRounds: 1,
               contextSummaryOnly: true, contextModel: model, outputTokenLimit: Math.min(4096, contextBudget.outputReserve), timeoutMs,
               useAgentModel: options?.useAgentModel, useVisionModel: options?.useVisionModel, signal: abortController.signal,
-              onEvent: event => { if (event.type === 'request' || event.type === 'usage') options?.onEvent?.(event) },
+              onEvent: event => {
+                if (event.type === 'request' || event.type === 'response_end' || event.type === 'usage') options?.onEvent?.(event)
+              },
             }),
           }),
           })
         } catch (error) {
           throwIfStopped()
-          // A token-saving summary must not terminate a task whose complete
-          // request still fits. Keep the original records and defer further
-          // soft attempts; hard overflow still requires successful compaction.
-          if (!force && beforeTokens <= contextBudget.inputLimit && error instanceof Error && error.name === 'ModelOutputLimitError') {
-            softCompactionUnavailable = true
-            compactions--
-            logModelIo({ kind: 'context_compaction_deferred', beforeTokens })
-            return request
-          }
-          throw error
+          // Optional summarisation may fail independently of the main task.
+          // Never bypass cancellation, refusal, execution limits or a real overflow.
+          if (required || abortController.signal.aborted || isModelStopped(error) || error instanceof RunBudgetError ||
+              (error instanceof Error && ['AbortError', 'ModelRefusalError', 'ModelContentFilterError'].includes(error.name))) throw error
+          return defer()
         }
         throwIfStopped()
         if (compacted === input.messages) {
           compactions--
-          if (force || beforeTokens > contextBudget.inputLimit) throw new ContextCapacityError()
-          return request
+          if (required) throw new ContextCapacityError()
+          return original
         }
         const clean = await redactMessages(compacted)
-        const next = project(clean)
-        const afterTokens = estimateContextTokens(next)
+        const next = measure(project(clean))
+        const afterTokens = next.tokens
+        if (!required && afterTokens >= beforeTokens) return defer()
         if (afterTokens >= beforeTokens || afterTokens > contextBudget.inputLimit) throw new ContextCapacityError()
         input.messages = clean
         transcriptFrom = input.messages.length
-        request = next
         // The retained latest batch may itself be large. Require meaningful
         // growth above the actual post-compaction size, not just above the
         // original soft threshold; the hard check below remains unconditional.
         nextSoftCompactionAt = Math.min(contextBudget.inputLimit, afterTokens + Math.max(512, Math.floor(contextBudget.target / 2)))
         options?.onEvent?.({ type: 'context_compacted', beforeTokens, afterTokens })
+        return next
       }
-      if (estimateContextTokens(request) > contextBudget.inputLimit) throw new ContextCapacityError()
-      return request
+      if (beforeTokens > contextBudget.inputLimit) throw new ContextCapacityError()
+      return original
     }
     for (let round = 0; round < maxRounds; round += 1) {
       throwIfStopped()
       armTimeout()
       fullResponse = ''
       onDelta?.('')
+      const removedContext = await applyLiveContext(input.messages, options?.liveContext)
+      if (removedContext >= 0 && removedContext < transcriptFrom) transcriptFrom--
       if (options?.liveTools) {
         const nextTools = await options.liveTools()
-        if (Array.isArray(nextTools) && nextTools.length) {
+        if (Array.isArray(nextTools)) {
           input.tools = nextTools
           toolsSnapshot = nextTools
         }
       }
-      await applyLiveContext(input.messages, options?.liveContext)
       input.messages = await redactMessages(input.messages)
       options?.onEvent?.({ type: 'round_start' })
-      const requestInput = await maintainContext()
+      const { request: requestInput, raw: rawEstimate, tokens } = await maintainContext()
+      const requestTools = options?.validateTools ? toolRegistry(requestInput.tools || []) : undefined
       logModelIo({ kind: 'model_request', round, messages: ioSafeMessages(requestInput.messages) })
-      requestTokens = estimateContextTokens(requestInput)
-      options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
+      requestTokens = tokens
+      reportRequest()
       let result: any
-      let responseRetries = 0
+      retriesUsed = 0
       let requestStartedAt = 0
-      const retryResponse = async () => {
-        await waitMs(networkBackoffMs(responseRetries++))
-        throwIfStopped()
-        options?.onEvent?.({ type: 'request', inputTokens: requestTokens })
-      }
       const requestModel = async () => {
         for (;;) {
           requestReturnedResponse = false
           requestStartedAt = performance.now()
           try {
-            return await processModel(requestInput, config, tauriFetch, abortController.signal)
+            const response = await processModel(requestInput, config, tauriFetch, abortController.signal)
+            // 无论首次请求还是断流后重连，都不能把透传的 HTTP 错误当成模型答复。
+            if (typeof response?.status === 'number' && response.status >= 400 && response.status <= 599) {
+              throw new Error(`模型请求失败（HTTP ${response.status}），请稍后重试。`)
+            }
+            return response
           } catch (error) {
             // Some gateways return JSON or buffer the body before exposing a
             // stream. Retry body-read failures too, but never multiply the
             // fetch connection retries after no response was received.
-            if (!requestReturnedResponse || responseRetries >= MAX_STREAM_NETWORK_RETRIES
+            if (!requestReturnedResponse || retriesUsed >= MAX_NETWORK_RETRIES
               || !isRetryableNetworkError(error, abortController.signal.aborted)) throw error
-            await retryResponse()
+            await waitForRetry()
           }
         }
       }
       try {
         result = await requestModel()
       } catch (error) {
+        if (error instanceof Error && error.name === 'ModelRefusalError') throw error
         if (!overflowRecovered && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext) && isContextOverflow(error)) {
+          reportResponseEnd()
           overflowRecovered = true
           await maintainContext(true)
           continue
         }
         if (isRepetitiveToolError(error) && gatewayRepeatHits < 2) {
+          reportResponseEnd()
           gatewayRepeatHits += 1
           input.tools = toolsSnapshot
-          input.messages.push({ role: 'system', content: REPEAT_NUDGE })
+          nudgeRepeat()
           continue
         }
         if (error instanceof Error && error.name === 'ModelOutputLimitError' && 'providerReasoning' in error
@@ -642,9 +649,6 @@ export async function runTextModel(
         throw error
       }
       throwIfStopped()
-      if (!result) {
-        throw new Error('模型没有返回结果')
-      }
 
       let toolCalls: any[] = []
       let toolPendingSent = false
@@ -706,7 +710,7 @@ export async function runTextModel(
           // Retry only transport failures before visible text, never truncated
           // JSON, provider filtering, cancellation or an already shown answer.
           reportRoundUsage()
-          if (!streamed || fullResponse.trim() || responseRetries >= MAX_STREAM_NETWORK_RETRIES
+          if (!streamed || fullResponse.trim() || retriesUsed >= MAX_NETWORK_RETRIES
             || !isRetryableNetworkError(error, abortController.signal.aborted)) {
             await reportReasoning(reasoning, reasoningDurationMs)
             throw error
@@ -714,14 +718,20 @@ export async function runTextModel(
           toolCalls = []; toolPendingSent = false; roundUsage = undefined
           fullResponse = ''; reasoning = ''; thinkingBlocks = []
           reasoningDurationMs = 0
-          logModelIo({ kind: 'stream_retry', hop: responseRetries + 1 })
-          await retryResponse()
+          logModelIo({ kind: 'stream_retry', hop: retriesUsed + 1 })
+          await waitForRetry()
           result = await requestModel()
         }
       }
+      reportResponseEnd()
+      if (options?.onContextSample) {
+        const live = requestInput.messages.find((item: any) => item.role === 'system' && String(item.content).startsWith(LIVE_CONTEXT_MARK))
+        sample = { modelId: model.id, estimated: rawEstimate, actual: reportedInputTokens(roundUsage),
+          live: live ? estimateContextTokens(live) : 0 }
+        options.onContextSample(sample)
+      }
       reportRoundUsage()
       await reportReasoning(reasoning, reasoningDurationMs)
-      toolCalls = finalizeToolCalls(toolCalls)
       const replayState = { ...(reasoning ? { reasoning_content: reasoning } : {}), ...(thinkingBlocks.length ? { thinking_blocks: thinkingBlocks } : {}) }
       logModelIo({
         kind: 'model_response',
@@ -731,22 +741,33 @@ export async function runTextModel(
         toolCalls: toolCalls.map((tc) => ({ name: tc?.function?.name, args: String(tc?.function?.arguments || '').slice(0, 600) })),
       })
       if (toolCalls.length && options?.executeTool) {
+        const bankWrite = toolCalls.some(tc => changesQuestionBank(tc.function?.name || ''))
         const fresh = toolCalls.filter((tc) => {
           const name = tc.function?.name || ''
           if (!name) return false
-          if (!SINGLETON_TOOLS.has(name)) return true
+          if (bankWrite && name === 'list_folders') return true
+          if (!REPEAT_READ_TOOLS.has(name)) return true
           return !seenToolCalls.has(toolSignature(name, tc.function?.arguments || ''))
         })
         if (!fresh.length) {
+          const name = toolCalls.find(tc => tc.function?.name)?.function.name
+          if (!name) throw new Error('模型没有提供有效的工具名称，未执行任何操作。')
+          stalledReads++
+          options.onEvent?.({ type: 'tool_stalled', name, consecutive: stalledReads })
+          if (stalledReads >= DEFAULT_RUN_LIMITS.noProgressActions) {
+            throw new RunBudgetError('模型连续重复相同的只读查询，未获得新信息。已停止重试并保留原结果。')
+          }
           input.tools = toolsSnapshot
-          input.messages.push({ role: 'system', content: REPEAT_NUDGE })
+          nudgeRepeat()
           continue
         }
+        stalledReads = 0
         toolCalls = fresh
       }
 
       if (!toolCalls.length || !options?.executeTool) {
         const spoken = fullResponse.trim()
+        if (!spoken) throw new Error('模型没有返回可见回答或可执行的工具调用，本次响应未完成。')
         const reminder = await options?.beforeComplete?.(maxRounds - round - 1, spoken)
         throwIfStopped()
         if (reminder) {
@@ -761,9 +782,7 @@ export async function runTextModel(
       }
 
       toolCalls.sort((a, b) => Number(b.function?.name === 'protect_credentials') - Number(a.function?.name === 'protect_credentials'))
-      toolCalls.forEach((tc, index) => {
-        if (!tc.id) tc.id = `tool-${Date.now()}-${index}`
-      })
+      for (const tc of toolCalls) tc.id = toolStepIds.allocate(tc.id)
       input.messages.push({
         role: 'assistant',
         content: fullResponse || '',
@@ -772,6 +791,9 @@ export async function runTextModel(
       })
 
       const lockTail = new Map<string, Promise<void>>()
+      const lockFor = toolBatchLocks(toolCalls.map(tc => tc.function?.name || ''))
+      // 同一条模型回复可能重复发出一批完全相同的题目。每个调用都返回回执，实际只写一次。
+      const saveReceipts = new Map<string, Promise<string>>()
       const toolJobs = toolCalls.map((tc, index) => {
         const call: ModelToolCall = {
           id: String(tc.id),
@@ -780,7 +802,6 @@ export async function runTextModel(
         }
         const run = async () => {
           throwIfStopped()
-          if (call.name) seenToolCalls.add(toolSignature(call.name, call.arguments))
           options.onEvent?.({
             type: 'tool_start',
             id: call.id,
@@ -791,9 +812,26 @@ export async function runTextModel(
           let toolError: string | undefined
           let toolImages: string[] = []
           try {
-            const invalid = options.validateTools ? validateToolCall(input.tools || [], call) : undefined
-            if (invalid) throw new Error(invalid)
-            const raw = await options.executeTool!({ ...call, arguments: redactObject(call.arguments) })
+            let invalid: string | undefined
+            if (requestTools) {
+              const tool = requestTools.get(call.name) ?? await options.resolveAvailableTool?.(call.name)
+              invalid = validateToolCall(tool ? [tool] : [], call, { includeArgumentHint: true })
+            }
+            if (invalid) {
+              options.onEvent?.({ type: 'tool_rejected', name: call.name })
+              throw new Error(invalid)
+            }
+            const execute = () => options.executeTool!({ ...call, arguments: redactObject(call.arguments) })
+            const batchKey = call.name === 'save_questions' ? toolSignature(call.name, call.arguments) : undefined
+            const pending = (batchKey && saveReceipts.get(batchKey)) || execute()
+            if (batchKey) saveReceipts.set(batchKey, pending)
+            const raw = await pending
+            // 校验失败或读取错误后仍允许以相同参数重试。
+            if (REPEAT_READ_TOOLS.has(call.name)) {
+              let receipt
+              try { receipt = JSON.parse(raw) } catch { /* 纯文本也是有效读取结果 */ }
+              if (!receipt?.error && !receipt?.denied && receipt?.ok !== false) seenToolCalls.add(toolSignature(call.name, call.arguments))
+            }
             const taken = takeToolImages(raw)
             toolResult = taken.text
             toolImages = taken.images
@@ -813,7 +851,7 @@ export async function runTextModel(
           armTimeout()
           return { index, call, toolResult, toolImages }
         }
-        const lock = toolCalls.some(tc => tc.function?.name === 'protect_credentials') ? 'credential-registration' : toolExecutionLock(call.name)
+        const lock = lockFor(call.name)
         if (!lock) return run()
         const prev = lockTail.get(lock) || Promise.resolve()
         const curr = prev.then(run, run)
@@ -821,6 +859,10 @@ export async function runTextModel(
         return curr
       })
       const finished = await Promise.all(toolJobs)
+      // 数据写入后，允许在下一轮重新核对目录和题目数量。
+      if (finished.some(item => changesQuestionBank(item.call.name))) {
+        for (const key of seenToolCalls) if (key.startsWith('list_folders:')) seenToolCalls.delete(key)
+      }
       input.messages = await redactMessages(input.messages)
       fullResponse = redactText(fullResponse)
       const visionOk = modelHasVision(model)
@@ -861,10 +903,15 @@ export async function runTextModel(
 
     throw new Error('工具调用次数过多，已停止')
   } catch (error) {
-    logModelIo({ kind: 'model_error', error: error instanceof Error ? error.message : String(error) })
+    reportResponseEnd()
     if (options?.signal?.aborted || isModelStopped(error)) {
       throw new ModelStoppedError()
     }
+    if (error instanceof Error && error.name === 'ModelRefusalError') {
+      const reason = await redactNative(redactText(error.message)).catch(() => '')
+      throw Object.assign(new Error(reason ? '模型拒绝了本次请求。' + reason : '模型拒绝了本次请求。'), { name: error.name })
+    }
+    logModelIo({ kind: 'model_error', error: error instanceof Error ? error.message : String(error) })
     throw formatRunnerError(error)
   } finally {
     stopPause?.()

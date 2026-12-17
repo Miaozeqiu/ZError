@@ -64,6 +64,8 @@ const clearIntervalOf = (id: number) => {
 }
 const LIVE_MS = 200
 const POLL_MS = 1000
+// 网站运行包另有 media.wait 监听结束事件。每 4 秒校准本地进度，仍能在 12 秒内检查三次。
+const PACKAGE_POLL_MS = 4000
 const INTERPOLATE_MS = 12_000
 
 let nextWatchId = 0
@@ -298,6 +300,12 @@ const applyTick = (browserId: string, tick: NativeVideoTick | null) => {
   }
 }
 
+export const finishPackageWatch = (browserId: string, watchId: number, tick: NativeVideoTick) => {
+  const watch = nativeWatches.value[browserId]
+  if (!watch?.handledByTool || watch.watchId !== watchId || watch.ended || !tick.ended || !tick.hasVideo) return
+  applyTick(browserId, tick)
+}
+
 const tickLive = (browserId: string) => {
   const watch = nativeWatches.value[browserId]
   if (!watch) return
@@ -389,10 +397,12 @@ export const startNativeWatch = (
     } : resume ? prev?.locator : undefined),
   }
   nativeWatches.value = { ...nativeWatches.value, [id]: state }
+  const packageWait = Boolean(opts?.handledByTool && opts.readTick)
   timers.set(id, [
     intervalOf(() => tickLive(id), LIVE_MS),
-    intervalOf(() => { void syncTick(id) }, POLL_MS),
+    intervalOf(() => { void syncTick(id) }, packageWait ? PACKAGE_POLL_MS : POLL_MS),
   ])
-  void syncTick(id)
+  // 运行包传入刚读取的播放器状态，无需立即再发一条相同的宿主命令。
+  if (!packageWait || !seed || !Number.isFinite(seed.current)) void syncTick(id)
   return state
 }

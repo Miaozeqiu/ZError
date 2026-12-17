@@ -1,5 +1,5 @@
-import type { QuestionPracticeStats, StudyActivity } from '../../services/app/database'
-import { groupActivitiesIntoSessions, sessionTimeRange } from '../../services/study/timelineAgent'
+import type { QuestionPracticeStats, StudyActivity, StudyTimelineSummary } from '../../services/app/database'
+import { groupActivitiesIntoSessions, parseActivityStamp, sessionTimeRange } from '../../services/study/timelineAgent'
 import type { StudyGraphNode } from './studyGraph'
 
 export type StudyQuestionCounts = {
@@ -8,6 +8,8 @@ export type StudyQuestionCounts = {
   wrong: number
   corrected: number
 }
+
+export type StudyPracticeOverview = StudyQuestionCounts & { total: number }
 
 export const emptyQuestionCounts = (): StudyQuestionCounts => ({
   practiced: 0,
@@ -95,3 +97,18 @@ export const rolledStudyMinutes = (node: StudyGraphNode, leafMinutes: Map<string
   }
   return leafMinutes.get(node.id) || 0
 }
+
+export const studySessions = (summaries: StudyTimelineSummary[]) => summaries
+  .map(({ id, text, start_time, end_time }) => ({
+    id,
+    text,
+    start: parseActivityStamp(start_time),
+    end: parseActivityStamp(end_time),
+  }))
+  .filter(item => item.start > 0 && item.end >= item.start)
+  // A multi-day summary spans breaks. Keep it in the timeline without counting the gaps as study time.
+  .map(item => ({
+    ...item,
+    minutes: item.end - item.start >= 86400000 ? null : Math.max(1, Math.round((item.end - item.start) / 60000)),
+  }))
+  .sort((a, b) => a.start - b.start)

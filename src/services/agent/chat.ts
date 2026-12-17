@@ -34,6 +34,7 @@ export {
 export {
   activeChat,
   activeChatId,
+  activeModelRequests,
   addComposerAttachment,
   addComposerImage,
   attachFileToChat,
@@ -53,6 +54,7 @@ export {
   runningChatCount,
   selectChat,
   setChatListCollapsed,
+  setChatSkipHistoryImages,
   setChatStudySubject,
   stopBrowserAgent,
   stopChat,

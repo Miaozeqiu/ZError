@@ -27,7 +27,7 @@
 
 1. `get_page` 看当前页快照。快照按 iframe 分段，跨域框会标 `cross-origin`。
 2. 用 ref 点中目标，确认网址或页面变了。
-3. 有已验证的增量需要保存时，先用 `read_agent_skill_file` 读取本站文件。已有覆盖则跳过。使用在线仓库或自定义 HTTP 接口时，将增量合并到 `local_experience`，保存完整本地笔记并传入 `base_version`。使用应用内经验的自建网站把增量合并到站点文件并写回完整正文，`exists=false` 时可首次创建。
+3. 保存前本轮须用 `read_agent_skill_file` 读取本站文件。按回执的 `id`、`path` 和 `write_scope` 操作，已有覆盖则跳过。在线仓库或自定义 HTTP 站点的来源正文、参考文件和图谱只读。将增量合并到 `local_experience`，用 `write_agent_skill_file` 将完整本地笔记作为 `content` 写回，`base_version` 填读取时的 `repository_version`。应用内自建站点合并后写回完整正文，`exists=false` 时可首次创建。
 4. 复用已有流程，目标已达到时直接回复。
 
 记录已观察到的页面结构、可靠定位范围、验证结果和失败边界。读取题目时说明怎样把题干与选项限制在同一题目容器内，核对题型、题号及选项数量；不保存这次作业答案、临时 ref、账号、密码或验证码。未经验证的分数推测、字数截断阈值和一次性补救脚本不能当通用步骤。结构不符时重新观察，不能盲用旧经验。

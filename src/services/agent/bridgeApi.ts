@@ -299,7 +299,7 @@ export const runBridgeAction = async (cmd: BridgeCmd) => {
       || null
     const last = session?.messages[session.messages.length - 1]
     const diagnostic = args.diagnostics === true
-    const { resolveContextBudget } = await import('../model/contextBudget')
+    const { agentOutputLimit, resolveContextBudget } = await import('../model/contextBudget')
     const selectedModel = modelConfigManager.getSelectedAgentModel() || modelConfigManager.getSelectedTextModel()
     const { videoWatchFor } = await import('../platform/panelAccess')
     const { hasAgentWait } = await import('./agentWait')
@@ -322,7 +322,7 @@ export const runBridgeAction = async (cmd: BridgeCmd) => {
       ...(diagnostic ? {
         loginFormVisible: Boolean(session && activeChatId.value === session.id
           && document.querySelector('.chat-thread .assistant-turn form[aria-label="网站登录"] input[type="password"]')?.getClientRects().length),
-        contextBudget: resolveContextBudget(selectedModel),
+        contextBudget: resolveContextBudget(selectedModel, agentOutputLimit('')),
         run: last?.run,
         lastStatus: last?.status, taskOutcome: last?.taskOutcome, stopReason: last?.stopReason, waitingForEvent: hasAgentWait(session?.id || ''),
         lastError: args.details === true ? redactText(clip(last?.error || '', 1600)) : undefined,

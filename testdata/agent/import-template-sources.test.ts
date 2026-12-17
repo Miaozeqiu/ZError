@@ -26,3 +26,13 @@ it('历史中只有结果无原始调用或没有有效题目时，拒绝伪造�
  state.session=history();state.session.messages[0].steps[0].result=JSON.stringify({result_id:'previous',count:0})
  await expect(verifiedImportTemplateSource('current','previous')).rejects.toThrow('找不到')
 })
+it('恢复多附件时绑定脚本实际处理的文件，引用冲突时拒绝猜测',async()=>{
+ state.session=history()
+ state.session.attachments=[{kind:'file',fileId:'unrelated',filePath:'/tmp/其他.pdf'},{kind:'file',fileId:'actual',filePath:'/tmp/原文.docx'}]
+ const step=state.session.messages[0].steps[0]
+ await expect(verifiedImportTemplateSource('current','previous')).rejects.toThrow('找不到')
+ step.result=JSON.stringify({result_id:'previous',count:225,file_id:'actual'})
+ expect((await verifiedImportTemplateSource('current','previous')).source.extensions).toEqual(['docx'])
+ state.session.messages[0].transcript[0].tool_calls[0].function.arguments=JSON.stringify({code:source.code,file_id:'unrelated'})
+ await expect(verifiedImportTemplateSource('current','previous')).rejects.toThrow('找不到')
+})

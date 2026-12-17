@@ -188,12 +188,12 @@ describe('校园题库操作权限', () => {
     expect(available()).not.toContain('update_campus_question')
     expect(available()).not.toContain('create_campus_course')
     expect(available()).toContain('check_campus_question_duplicate')
-    expect(buildAgentSystemPrompt()).toContain('上传已关闭')
+    expect(buildAgentSystemPrompt({ topics: new Set(['campus']) })).toContain('上传已关闭')
 
     setAgentPolicy({ campusUpload: true })
     expect(available()).toContain('save_campus_questions')
     expect(available()).not.toContain('update_campus_question')
-    expect(buildAgentSystemPrompt()).toContain('批阅页明确公布的正确答案')
+    expect(buildAgentSystemPrompt({ topics: new Set(['campus']) })).toContain('批阅页明确公布的正确答案')
 
     setAgentPolicy({ campusUpload: false, campusEdit: true })
     expect(available()).not.toContain('save_campus_questions')
