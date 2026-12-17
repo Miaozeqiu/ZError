@@ -740,9 +740,7 @@ input[type="password"].api-key-input::-ms-reveal {
 
 .model-item.active {
   background-color: var(--model-item-active-bg);
-  border-color: var(--model-item-active-border);
   color: var(--model-item-active-text);
-  box-shadow: var(--model-item-active-shadow);
 }
 
 .model-info {
@@ -843,14 +841,6 @@ input[type="password"].api-key-input::-ms-reveal {
   .model-more-button { transition: none; }
   .model-more-button:active { transform: none; }
   .model-dot { animation: none; }
-}
-
-/* 多选模型选中状态 */
-.model-item.active {
-  background-color: var(--model-item-active-bg);
-  border-color: var(--model-item-active-border);
-  color: var(--model-item-active-text);
-  box-shadow: var(--model-item-active-shadow);
 }
 
 /* 空状态样式 */
@@ -974,14 +964,6 @@ input[type="password"].api-key-input::-ms-reveal {
   color: var(--text-secondary, #718096);
   padding: 2px 2px 6px;
   user-select: none;
-}
-
-/* 多选模型选中状态 */
-.model-item.active {
-  background-color: var(--model-item-active-bg);
-  border-color: var(--model-item-active-border);
-  color: var(--model-item-active-text);
-  box-shadow: var(--model-item-active-shadow);
 }
 
 /* 模型图标 */

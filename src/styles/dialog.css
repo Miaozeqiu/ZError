@@ -138,6 +138,104 @@
   opacity: 0.85;
 }
 
+/* 平台与模型配置弹窗 */
+.model-config-panel {
+  --config-button-size: 32px;
+  --close-inset: 16px;
+  /* 外圆角与关闭按钮同心，计入面板的 1px 边框。 */
+  border-radius: calc(1px + var(--close-inset) + var(--config-button-size) / 2);
+  display: flex;
+  flex-direction: column;
+  width: 92vw;
+  max-width: 1400px;
+}
+
+.model-config-panel--compact {
+  max-width: 580px;
+}
+
+.model-config-panel > .dialog-header {
+  padding: var(--close-inset) var(--close-inset) var(--close-inset) 24px;
+  gap: 12px;
+}
+
+.model-config-panel .dialog-close,
+.model-config-footer button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--config-button-size);
+  border-radius: 999px;
+  line-height: 20px;
+}
+
+.model-config-panel .dialog-close {
+  flex: none;
+  width: var(--config-button-size);
+  height: var(--config-button-size);
+  padding: 0;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 7%, var(--platform-config-dialog-bg));
+}
+
+.model-config-panel .dialog-close:hover {
+  background: color-mix(in srgb, var(--text-primary) 13%, var(--platform-config-dialog-bg));
+}
+
+.model-config-panel .dialog-close:focus-visible,
+.model-config-footer button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .model-config-panel .dialog-close,
+  .model-config-footer button {
+    transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 100ms ease;
+  }
+
+  .model-config-panel .dialog-close:active,
+  .model-config-footer button:enabled:active {
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-config-panel .dialog-close,
+  .model-config-footer button {
+    transition: none;
+  }
+}
+
+.model-config-panel > .dialog-body {
+  min-height: 0;
+  padding: 24px 24px 12px;
+}
+
+.model-config-panel .form-label {
+  color: var(--text-primary, #2d3748);
+}
+
+.model-config-footer {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px 18px;
+}
+
+.model-config-footer .account-dialog-footer {
+  margin-inline-start: auto;
+  padding-top: 0;
+}
+
+.model-config-footer button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* --- 表单弹窗布局 --- */
 .account-dialog { width: 440px; max-width: calc(100vw - 32px); }
 .account-dialog-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
@@ -389,82 +487,9 @@
  * 图标选择器样式
  * ============================================================ */
 
-/* 大图标预览区 */
-.icon-display-section {
-  text-align: center;
-  margin-bottom: 24px;
-  padding: 20px;
-  position: relative;
-}
-
-.icon-preview-large {
-  width: 80px;
-  height: 80px;
-  margin: 0 auto 16px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--platform-config-icon-display-bg);
-  border: 2px solid var(--platform-config-icon-display-border);
-  cursor: pointer;
-  position: relative;
-  transition: border-color 0.15s ease;
-}
-
-.icon-expand-badge {
-  position: absolute;
-  bottom: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--platform-config-dialog-bg);
-  border: 1px solid var(--platform-config-icon-display-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--platform-config-dialog-title-text);
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.icon-preview-large:hover .icon-expand-badge {
-  background: var(--platform-config-toggle-button-hover-bg);
-  border-color: var(--platform-config-toggle-button-hover-border);
-}
-
-.toggle-arrow {
-  transition: transform 0.2s ease;
-}
-
-.toggle-arrow.rotated {
-  transform: rotate(180deg);
-}
-
-.icon-image-large {
-  width: 60px;
-  height: 60px;
-  object-fit: contain;
-  border-radius: 8px;
-}
-
-.icon-emoji-large {
-  font-size: 48px;
-  line-height: 1;
-}
-
-.icon-fallback-large {
-  font-size: 24px;
-  font-weight: 600;
-  color: var(--platform-config-icon-fallback-text);
-  background: linear-gradient(135deg, #667eea, #764ba2);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
 /* 图标选择器浮层（Teleport 到 body，需用全局选择器） */
 .icon-picker-content {
+  box-sizing: border-box;
   position: fixed;
   width: min(520px, 80vw);
   z-index: 99999999999;
@@ -512,6 +537,7 @@
 .icon-option {
   width: 40px;
   height: 40px;
+  overflow: hidden;
   border: 1px solid var(--platform-config-icon-option-border, #e2e8f0);
   border-radius: 6px;
   display: flex;
@@ -532,9 +558,9 @@
 }
 
 .icon-option-image {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .emoji-option {

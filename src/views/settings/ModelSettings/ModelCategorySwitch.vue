@@ -1,5 +1,5 @@
 <template>
-  <SegmentedControl v-model="selected" label="模型类别" :options="options" />
+  <SegmentedControl v-model="selected" class="model-category-switch" label="模型类别" :options="options" />
 </template>
 
 <script setup lang="ts">
@@ -22,3 +22,9 @@ watch(() => props.showSummary, (show) => {
   if (!show && selected.value === 'summary') selected.value = 'answer'
 })
 </script>
+
+<style scoped>
+.model-category-switch {
+  --segmented-radius: 999px;
+}
+</style>
