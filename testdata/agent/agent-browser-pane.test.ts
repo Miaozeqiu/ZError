@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 const native = vi.hoisted(() => ({ ensure: vi.fn(), hide: vi.fn(), show: vi.fn(), bounds: vi.fn(), close: vi.fn(), control: vi.fn(), audio: vi.fn(), rect: { x: 300, y: 100, width: 800, height: 450 } }))
 const state = vi.hoisted(() => ({} as Record<string, any>))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({ dialog: null }) }))
 vi.mock('../../src/services/agent/chatStore', async () => {
   const { ref } = await import('vue')
   state.activeId = ref('chat-one')
@@ -17,7 +18,7 @@ vi.mock('../../src/services/agent/agentBrowser', async () => {
     agentBrowserExpanded: state.expanded, currentAgentBrowser: state.tab, currentAgentBrowsers: ref([state.tab.value]),
     currentAgentBrowserOpen: ref(true), agentBrowserHasTasks: ref(false), suspendAgentBrowsers: vi.fn(),
     ensureAgentBrowser: native.ensure, startAgentBrowserWorkspace: vi.fn().mockResolvedValue(undefined),
-    bindChatBrowser: vi.fn(), browserIdsForChat: vi.fn(), refreshAgentBrowsers: vi.fn(),
+    bindChatBrowser: vi.fn(), discardChatBrowser: native.close, refreshAgentBrowsers: vi.fn(),
   }
 })
 vi.mock('../../src/services/browser/appBrowser', async () => {

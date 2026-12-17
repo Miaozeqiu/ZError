@@ -65,22 +65,26 @@ describe('浏览器工具都能分发', () => {
     const url = 'https://example.com/next'
     const navigate = vi.fn().mockResolvedValue(undefined)
     const onNavigation = vi.fn()
+    const syncPeekedUrl = vi.fn()
     const ctx = Object.assign(mockCtx('browser_navigate'), {
       args: { url },
       resolveChaoxingLoginUrl: (target: string) => target,
       navigateBrowserView: navigate,
       evalBrowserView: async () => url,
       onNavigation,
+      syncPeekedUrl,
       wait: async () => { expect(onNavigation).toHaveBeenCalledOnce() },
     })
     expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: true, url })
     expect(navigate).toHaveBeenCalledWith('b1', url)
     expect(onNavigation).toHaveBeenCalledOnce()
+    expect(syncPeekedUrl).toHaveBeenCalledExactlyOnceWith('b1', url)
 
     onNavigation.mockClear()
     navigate.mockRejectedValueOnce(new Error('无法打开网页'))
     await expect(dispatchBrowserTool(ctx)).rejects.toThrow('无法打开网页')
     expect(onNavigation).not.toHaveBeenCalled()
+    expect(syncPeekedUrl).toHaveBeenCalledOnce()
   })
 
   it('注册过的 browser_* 不会回未知工具', async () => {

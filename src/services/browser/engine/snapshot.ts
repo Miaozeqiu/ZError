@@ -3,11 +3,13 @@ import { documentRecord } from '../documents'
 import { callProtocol } from '../protocol'
 import { rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
+import menuTriggers from './menuTriggers.inject.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
 export const SNAPSHOT_SCRIPT = `(function(){
 ${SAME_ORIGIN_FRAMES}
+${menuTriggers}
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -124,11 +126,11 @@ function __zeRole(el){
   if (/^h[1-4]$/.test(tag)) return 'heading';
   return '';
 }
-function __zePath(el){
+function __zePath(el, maxDepth = 5){
   if (el.id) return '#' + __zeEsc(el.id);
   var parts = [];
   var n = el;
-  while (n && n.nodeType === 1 && parts.length < 5 && n.tagName !== 'HTML') {
+  while (n && n.nodeType === 1 && parts.length < maxDepth && n.tagName !== 'HTML') {
     var name = String(n.tagName || '').toLowerCase();
     if (n.id) { parts.unshift('#' + __zeEsc(n.id)); break; }
     var parent = n.parentElement;
@@ -235,6 +237,15 @@ function __zeScanFrame(win, path){
   try { frameHint = __zeFrameHint(win); } catch (eFrameHint) {}
   var seen = {};
   var refs = [];
+  for (const trigger of __zeMenuTriggers(doc, el => {
+    seen[__zePath(el)] = 1;
+    return { by: 'css', value: __zePath(el, Infinity) };
+  })) {
+    const { locator, name, role } = trigger;
+    if (path) locator.framePath = path;
+    if (frameHint) locator.frame = frameHint;
+    refs.push({ id: 'e' + (refs.length + 1), role, name, locator, framePath: path, frameLabel: frameHint });
+  }
   var cap = ${SNAPSHOT_LIMIT};
   var nodes = [];
   try {

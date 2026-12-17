@@ -86,3 +86,20 @@ describe('真实模型 runner 的最终回复检查', () => {
     expect(check.outcome).toBe('incomplete')
   })
 })
+
+it('同一回复重复发出的保存只写一次，保留各自回执，变更后能重新列目录', async () => {
+  const call = (name: string, id: string, args = {}) => ({ id, function: { name, arguments: JSON.stringify(args) } })
+  const batch = { folder_id: 1, questions: [{ question: '甲', answer: '乙' }] }
+  const execute = vi.fn(async (_: { name: string }) => '{"ok":true}')
+  const events: string[] = []
+  mock.fetch.mockResolvedValueOnce({ tool_calls: [call('list_folders', 'f1')] })
+    .mockResolvedValueOnce({ tool_calls: [call('save_questions', 'a', batch), call('save_questions', 'b', batch),
+      call('save_questions', 'c', { ...batch, folder_id: 2 })] })
+    .mockResolvedValueOnce({ tool_calls: [call('list_folders', 'f2')] })
+    .mockResolvedValueOnce({ content: '已检查' })
+  await runTextModel('导入题目并复核', undefined, { tools: [{}], maxRounds: 5, executeTool: execute,
+    onEvent: event => { if (event.type === 'tool_end') events.push(event.id) } })
+  expect(events.sort()).toEqual(['a', 'b', 'c', 'f1', 'f2'])
+  expect(execute.mock.calls.map(([c]) => c.name)).toEqual(['list_folders', 'save_questions', 'save_questions', 'list_folders'])
+  mock.fetch.mockReset()
+})

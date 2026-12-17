@@ -8,9 +8,11 @@ import { websiteCheckpoints } from '../websiteRuntime/checkpoints'
 import { websitePrimaryHost } from '../websiteIdentity'
 import { watch } from 'vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../chatLogin'
-import { agentApprovalState } from '../agentApproval'
+import { pendingAgentApproval } from '../agentApproval'
 import { createRunController } from '../core/controller'
 import { taskStateContext } from '../core/taskContext'
+import { requestsLogin } from '../taskGoals'
+import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
 import { newRun } from '../core/run'
 import { redactObject, redactText } from '../../security/secretRedaction'
 /** 组 prompt + runTextModel + executeChatTool。父入口和子 Agent 共用。 */
@@ -42,7 +44,8 @@ import { parseToolArgs } from '../toolArgs'
 import { createBrowserControlGate } from '../browserControlGate'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
-import { canReviewFinalReply, createTaskCompletionCheck, type AgentTaskOutcome } from '../taskCompletion'
+import { reviewEvidence } from '../observationReview'
+import { canReviewFinalReply, createTaskCompletionCheck, priorActionReceipts, type AgentTaskOutcome } from '../taskCompletion'
 
 export type RunAgentTurnLoopInput = {
   sessionId: string
@@ -143,14 +146,24 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   })
   run.state('running')
   // 旧会话清单供模型参考，只有本轮实际更新的清单才约束本轮。
-  const completion = createTaskCompletionCheck(() => ({
-    todos: liveMessage()?.todos || [],
-    steps: liveMessage()?.steps || [],
-  }))
+  const goalId = liveMessage()?.run?.goalMessageId
+  const goalText = liveSession(sessionId)?.messages.find(row => row.role === 'user' && row.id === goalId)?.content
+  const quietLogin = role === 'parent' && requestsLogin(goalText)
+  const prior = priorActionReceipts(liveSession(sessionId), assistantId)
+  const taskSnapshot = () => {
+    const message = liveMessage()
+    const steps = message?.steps || []
+    const browserId = liveSession(parentSessionId || sessionId)?.browserId || ''
+    const url = browserId ? peekAppBrowserUrl(browserId) : ''
+    return { prior, goalText, todos: message?.todos || [], steps, browserId, url,
+      ...reviewEvidence(goalText, steps, browserId, url) }
+  }
+  const completion = createTaskCompletionCheck(taskSnapshot)
   const visibleText = (text?: string) => Boolean(String(text || '').replace(/\u200B/g, '').trim())
   const stripMarks = (text: string) => redactText(String(text || '').replace(/\u200B/g, ''))
   let consultedSitePath = ''
   let siteActionFailures = 0
+  let agreementDeclined = false
   let awaitingTool = false
   let spokenText = ''
   let roundBase = ''
@@ -244,7 +257,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   const pauseListeners = new Set<(paused: boolean) => void>()
   const updateTimeout = () => pauseListeners.forEach(listener => listener(waitingForVideo || waitingForApproval || runningChapterWorkflow))
   const chatId = parentSessionId || sessionId
-  const stopApprovalWatch = watch(() => agentApprovalState.pending?.sessionId === sessionId
+  const stopApprovalWatch = watch(() => Boolean(pendingAgentApproval(sessionId))
     || chatLoginRequests.has(chatId) || pendingWebsiteVerification.has(chatId), pending => {
     waitingForApproval = pending
     run.state(pending ? 'waiting_user' : waitingForVideo ? 'waiting_video' : 'running')
@@ -279,6 +292,10 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     const modelOptions: RunTextModelOptions = {
       timeoutMs,
       validateTools: true,
+      resolveAvailableTool: input.deferTools
+        ? async name => toolRegistry(await currentCatalog()).get(name)
+        : undefined,
+      independentToolStepIds: true,
       compactBrowserContext: isBrowserChat,
       userContent,
       signal: abort.signal,
@@ -288,14 +305,14 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       useAgentModel: true,
       history,
       maxRounds,
-      liveContext: () => controlGate.liveContext(async () => [startupContext, await liveContext?.() || '', run.context(), taskStateContext(liveSession(sessionId), assistantId)].join('\n')),
+      liveContext: () => controlGate.liveContext(async () => [startupContext, await liveContext?.() || '', run.context(), taskStateContext(liveSession(sessionId), assistantId, prior)].join('\n')),
       beforeComplete: async (remaining, response) => {
         const recovery = !completion.terminal() ? run.beforeComplete() : undefined
         if (recovery) return recovery
         const continuation = await continueVideo()
         const message = liveMessage()
         if (role === 'parent' && response && !continuation && message
-          && !completion.terminal() && canReviewFinalReply({ steps: message.steps, todos: message.todos || [] })
+          && !completion.terminal() && canReviewFinalReply(taskSnapshot())
           && toolRegistry(await currentCatalog()).has('browser_finish')) {
           const receipt = await hostTool('browser_finish', { status: 'done', summary: response.slice(0, 600) })
           if (!receipt.finished && receipt.error) return String(receipt.error)
@@ -314,6 +331,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         })
       },
       executeTool: async (call: ModelToolCall) => {
+        if (agreementDeclined && call.name.startsWith('browser_') && call.name !== 'browser_finish') {
+          return JSON.stringify({ ok: false, denied: true, dispatched: false, reason: 'agreement_declined', error: '用户已取消登录' })
+        }
         if (input.deferTools && call.name === LOAD_AGENT_TOOLS) {
           return run.execute(call, async () => loadAgentTools([...toolRegistry(await currentCatalog()).values()], parseToolArgs(call.arguments).names))
         }
@@ -336,6 +356,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           try { result = await dispatch() }
           finally { runningChapterWorkflow = false; updateTimeout() }
         } else result = await dispatch()
+        if (parseToolArgs(result).reason === 'agreement_declined') agreementDeclined = true
         const finished = call.name === 'browser_finish' ? parseToolArgs(result) : null
         if (role === 'parent' && finished?.ok === true && finished.status === 'watching') {
           const continuation = await continueVideo()
@@ -346,6 +367,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       },
       onEvent: (event) => {
         if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
+        if (event.type === 'tool_rejected') { run.rejected(); return }
+        if (event.type === 'tool_stalled') { run.repeatedRead(event.name); return }
         if (event.type === 'request') {
           activeModelRequests.set(assistantId, event.modelName)
           run.request(event.inputTokens)
@@ -437,7 +460,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           if (event.name === 'browser_finish' && extra?.ok && extra.finished && extra.status === 'done' && ['updated', 'covered'].includes(extra.learning?.decision) && extra.learning?.path) {
             patchMessage(sessionId, assistantId, { skillEvidence: [{ path: extra.learning.path, verifiedAt: Date.now(), browserId: liveSession(sessionId)?.browserId || '', outcome: 'validated' }] })
           }
-          const status: 'failed' | 'done' = event.error || parsedError ? 'failed' : 'done'
+          const receipt = receiptToolName(event.name, extra) || event.name === 'save_questions' ? toolReceipt(extra) : undefined
+          const status: 'failed' | 'done' = event.error || failedToolReceipt(event.name, extra) ? 'failed' : 'done'
           debug({
             type: 'tool_end',
             name: event.name,
@@ -465,6 +489,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
             target: activity.target,
             title: quizTitle || undefined,
             detail: event.error || (typeof parsedError === 'string' ? parsedError : parsedError ? JSON.stringify(parsedError) : undefined),
+            ...(receipt ? { receipt } : {}),
             result: projectToolResult(event.result, TOOL_RESULT_KEEP, event.id),
             finishedAt: Date.now(),
             ...(quizCards.length ? {
@@ -487,7 +512,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     })
     if (pendingWorkflows.length) startupContext = `【网站流程检查点】${JSON.stringify(pendingWorkflows.map(({ id, name, browserId }) => ({ id, name, browserId })))}。结合用户本轮目标决定是否使用 browser_workflows 恢复或丢弃；恢复须先读取实际页面，不能重复已完成的提交。`
     const finalText = await runTextModel(modelPrompt, (delta) => {
-      if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
+      // 登录进度已通过工具状态和输入卡呈现，工具轮的模型旁白留在运行记录。
+      if (quietLogin || abort.signal.aborted || liveMessage()?.status !== 'streaming') return
       streamText(delta)
     }, modelOptions)
 
@@ -495,9 +521,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       return { text: liveContent(), aborted: true }
     }
     const liveNow = liveMessage()?.content || ''
-    const assistantContent = visibleText(liveNow)
+    const assistantContent = quietLogin ? stripMarks(finalText) : visibleText(liveNow)
       ? liveNow
       : joinRound(finalText || '')
+    // 运行状态把未完成与阻塞合并，必须在终态检查点同时保存任务结果，重启后 CLI 才能区分。
+    if (completion.outcome === 'incomplete') patchMessage(sessionId, assistantId, { taskOutcome: completion.outcome })
     await run.finish(completion.outcome === 'blocked' || completion.outcome === 'incomplete' ? 'blocked' : 'completed')
     return { text: assistantContent,
       aborted: false, taskOutcome: completion.outcome }

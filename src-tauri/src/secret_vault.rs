@@ -1,5 +1,6 @@
 //! Sensitive data never goes to ordinary configuration files. The encryption key is
 //! owned by the OS credential store; only ciphertext is written to the app directory.
+mod chat_images;
 mod crypto;
 use crypto::*;
 mod migration;
@@ -843,6 +844,7 @@ fn valid_document(name: &str) -> bool {
         "app_settings",
         "site_accounts",
         "agent_chats",
+        "agent_imports",
         "website_repositories",
         "website_workflows",
         "website_package_state",
@@ -853,6 +855,13 @@ fn valid_document(name: &str) -> bool {
 
 
 pub fn document_read(name: &str, legacy: Option<Value>) -> Result<Value, String> {
+    if name == "agent_chats" {
+        return chat_images::read(|| read_document_inner(name, legacy));
+    }
+    read_document_inner(name, legacy)
+}
+
+fn read_document_inner(name: &str, legacy: Option<Value>) -> Result<Value, String> {
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
@@ -924,20 +933,25 @@ pub fn document_write(name: &str, value: Value) -> Result<Value, String> {
     write_document(name, value, false)
 }
 
-fn write_document(name: &str, mut value: Value, ack_only: bool) -> Result<Value, String> {
+fn write_document(name: &str, value: Value, ack_only: bool) -> Result<Value, String> {
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
-    let data = match name {
+    let save = |mut value: Value| match name {
         "website_workflows" | "website_repositories" | "website_package_state" | "agent_chats" => {
-            write_progress(vault_cache()?, name, value, ack_only, save_vault)?
+            write_progress(vault_cache()?, name, value, ack_only, save_vault)
         }
-        _ => write_vault(|v| {
-            protect_document(v, name, &mut value)?;
-            scrub_stored_chats(v);
-            v.documents.insert(name.into(), value.clone());
+        _ => write_vault(|vault| {
+            protect_document(vault, name, &mut value)?;
+            if name != "agent_imports" { scrub_stored_chats(vault); }
+            vault.documents.insert(name.into(), value.clone());
             Ok(value)
-        })?,
+        }),
+    };
+    let data = if name == "agent_chats" {
+        chat_images::write(value, save)?
+    } else {
+        save(value)?
     };
     retire_legacy(name)?;
     Ok(data)
@@ -949,6 +963,13 @@ async fn storage_task<T: Send + 'static>(
         .await
         .map_err(|_| "安全存储任务中断".to_string())?
 }
+// 新的图片传输格式仅在 IPC 使用，磁盘仍保存原会话数组。
+fn ipc_document_name(name: &str) -> &str {
+    match name {
+        "agent_chats_with_images" => "agent_chats",
+        _ => name,
+    }
+}
 #[tauri::command]
 pub async fn secure_document_read(
     webview: tauri::Webview,
@@ -956,7 +977,7 @@ pub async fn secure_document_read(
     legacy: Option<Value>,
 ) -> Result<Value, String> {
     trusted_webview(&webview)?;
-    storage_task(move || document_read(&name, legacy)).await
+    storage_task(move || document_read(ipc_document_name(&name), legacy)).await
 }
 #[tauri::command]
 pub async fn secure_document_write(
@@ -966,7 +987,7 @@ pub async fn secure_document_write(
     ack_only: Option<bool>,
 ) -> Result<Value, String> {
     trusted_webview(&webview)?;
-    storage_task(move || write_document(&name, value, ack_only.unwrap_or(false))).await
+    storage_task(move || write_document(ipc_document_name(&name), value, ack_only.unwrap_or(false))).await
 }
 #[tauri::command]
 pub async fn secure_redact(webview: tauri::Webview, value: Value, unbound_site_credentials: Option<bool>) -> Result<Value, String> {

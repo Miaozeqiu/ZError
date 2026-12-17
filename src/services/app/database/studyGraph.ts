@@ -66,13 +66,16 @@ export async function renameStudySubject(id: number, name?: string, description?
   return invoke<StudySubject>('rename_study_subject', { id, name, description })
 }
 
-export async function deleteStudySubject(id: number): Promise<void> {
+export async function deleteStudySubject(id: number, expectedSubject?: StudySubject): Promise<void> {
   if (!isTauri()) {
+    if (expectedSubject && !mockStudySubjects.some(row => row.id === id && row.name === expectedSubject.name && row.node_count === expectedSubject.node_count)) {
+      throw new Error('确认后科目已变化，未删除')
+    }
     replaceList(mockStudySubjects, mockStudySubjects.filter((item) => item.id !== id))
     mockStudyGraphs.delete(id)
     return
   }
-  await invoke('delete_study_subject', { id })
+  await invoke('delete_study_subject', { id, expectedSubject })
 }
 
 export async function getStudyGraph(subjectId: number): Promise<StudyGraphPayload> {

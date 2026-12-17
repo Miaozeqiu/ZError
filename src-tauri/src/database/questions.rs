@@ -72,8 +72,26 @@ pub async fn get_paginated_questions(
     importance: Option<i64>,
     mastery: Option<i64>,
     difficulty: Option<i64>,
+    practice_only: Option<bool>,
 ) -> Result<PaginatedAIResponses, String> {
-    let conn = get_conn()?;
+    query_question_page(
+        &get_conn()?, folder_id, pending_correction_only, page, page_size, sort_order,
+        importance, mastery, difficulty, practice_only.unwrap_or(false),
+    )
+}
+
+fn query_question_page(
+    conn: &Connection,
+    folder_id: Option<i64>,
+    pending_correction_only: bool,
+    page: i64,
+    page_size: i64,
+    sort_order: Option<String>,
+    importance: Option<i64>,
+    mastery: Option<i64>,
+    difficulty: Option<i64>,
+    practice: bool,
+) -> Result<PaginatedAIResponses, String> {
     let page = page.max(1);
     let page_size = page_size.clamp(1, 200);
     let offset = (page - 1) * page_size;
@@ -82,32 +100,27 @@ pub async fn get_paginated_questions(
     } else {
         "DESC"
     };
-    let metric_ar = {
+    // 在数据库里先过滤、排序再分页，避免首屏题目遮住后面的薄弱题。
+    let priority = if practice {
+        "CASE COALESCE(ar.Mastery,0) WHEN 1 THEN -1 ELSE COALESCE(ar.Mastery,0) END, "
+    } else { "" };
+    // 总数和分页查询共用过滤条件，避免有无表别名时得到不同结果。
+    let filters = |alias: &str| {
         let mut extra = String::new();
-        if let Some(value) = importance {
-            extra.push_str(&format!(" AND COALESCE(ar.Importance, 0) = {}", value.clamp(0, 3)));
+        for (column, value) in [("Importance", importance), ("Mastery", mastery), ("Difficulty", difficulty)] {
+            if let Some(value) = value {
+                extra.push_str(&format!(" AND COALESCE({alias}{column}, 0) = {}", value.clamp(0, 3)));
+            }
         }
-        if let Some(value) = mastery {
-            extra.push_str(&format!(" AND COALESCE(ar.Mastery, 0) = {}", value.clamp(0, 3)));
-        }
-        if let Some(value) = difficulty {
-            extra.push_str(&format!(" AND COALESCE(ar.Difficulty, 0) = {}", value.clamp(0, 3)));
+        if practice {
+            extra.push_str(&format!(
+                " AND TRIM(COALESCE({alias}Answer,'')) <> '' AND TRIM({alias}Question) <> '' AND COALESCE({alias}IsPendingCorrection,0) = 0"
+            ));
         }
         extra
     };
-    let metric = {
-        let mut extra = String::new();
-        if let Some(value) = importance {
-            extra.push_str(&format!(" AND COALESCE(Importance, 0) = {}", value.clamp(0, 3)));
-        }
-        if let Some(value) = mastery {
-            extra.push_str(&format!(" AND COALESCE(Mastery, 0) = {}", value.clamp(0, 3)));
-        }
-        if let Some(value) = difficulty {
-            extra.push_str(&format!(" AND COALESCE(Difficulty, 0) = {}", value.clamp(0, 3)));
-        }
-        extra
-    };
+    let metric_ar = filters("ar.");
+    let metric = filters("");
 
     let (total, items) = if pending_correction_only {
         let total: i64 = conn
@@ -126,7 +139,7 @@ pub async fn get_paginated_questions(
              FROM AIResponses ar
              LEFT JOIN Folders f ON ar.FolderId = f.Id
              WHERE COALESCE(ar.IsPendingCorrection, 0) = 1{}
-             ORDER BY ar.CreateTime {}
+             ORDER BY {priority}ar.CreateTime {}, ar.Id DESC
              LIMIT ? OFFSET ?",
             metric_ar, sort_direction
         );
@@ -157,7 +170,7 @@ pub async fn get_paginated_questions(
                  FROM AIResponses ar
                  INNER JOIN Folders f ON ar.FolderId = f.Id
                  WHERE ar.FolderId = 0{}
-                 ORDER BY ar.CreateTime {}
+                 ORDER BY {priority}ar.CreateTime {}, ar.Id DESC
                  LIMIT ? OFFSET ?",
                 metric_ar, sort_direction
             );
@@ -208,7 +221,7 @@ pub async fn get_paginated_questions(
                  INNER JOIN folder_tree ft ON ar.FolderId = ft.Id
                  INNER JOIN Folders f ON ar.FolderId = f.Id
                  WHERE 1 = 1{}
-                 ORDER BY ar.CreateTime {}
+                 ORDER BY {priority}ar.CreateTime {}, ar.Id DESC
                  LIMIT ? OFFSET ?",
                 metric_ar, sort_direction
             );
@@ -239,7 +252,7 @@ pub async fn get_paginated_questions(
              FROM AIResponses ar
              LEFT JOIN Folders f ON ar.FolderId = f.Id
              WHERE 1 = 1{}
-             ORDER BY ar.CreateTime {}
+             ORDER BY {priority}ar.CreateTime {}, ar.Id DESC
              LIMIT ? OFFSET ?",
             metric_ar, sort_direction
         );
@@ -589,6 +602,44 @@ pub fn get_configured_save_folder_id(conn: &Connection) -> i64 {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct ImportRow {
+    batch: String,
+    position: u32,
+}
+
+// 一个批次中允许两行原文相同。只有同一行的重试复用原记录。
+fn write_question_once(
+    conn: &mut Connection,
+    row: Option<&ImportRow>,
+    folder_id: i64,
+    write: impl FnOnce(&Connection) -> rusqlite::Result<i64>,
+) -> Result<i64, String> {
+    let Some(row) = row else { return write(conn).map_err(|e| e.to_string()) };
+    if uuid::Uuid::parse_str(&row.batch).is_err() || row.position >= 5000 {
+        return Err("无效的导入批次或行号".into());
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let prior: Option<(i64, i64)> = tx.query_row(
+        "SELECT FolderId, QuestionId FROM AgentImportRows WHERE Batch = ? AND Position = ?",
+        rusqlite::params![row.batch, row.position], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    if let Some((original, id)) = prior {
+        if original != folder_id { return Err("已绑定其他导入目录，请核对原批次".into()); }
+        return Ok(id);
+    }
+    if folder_id != 0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM Folders WHERE Id=?)",
+        [folder_id], |r| r.get::<_,bool>(0)).map_err(|e| e.to_string())? {
+        return Err("目标文件夹已不存在，未写入题目".into());
+    }
+    let id = write(&tx).map_err(|e| e.to_string())?;
+    tx.execute("INSERT INTO AgentImportRows(Batch, Position, FolderId, QuestionId) VALUES (?, ?, ?, ?)",
+        rusqlite::params![row.batch, row.position, folder_id, id]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
 #[tauri::command]
 pub async fn add_question(
     content: String,
@@ -600,8 +651,9 @@ pub async fn add_question(
     importance: Option<i64>,
     mastery: Option<i64>,
     difficulty: Option<i64>,
+    import_row: Option<ImportRow>,
 ) -> Result<AIResponse, String> {
-    let conn = get_conn()?;
+    let mut conn = get_conn()?;
     let is_ai = is_ai.unwrap_or(false);
     let importance = importance.unwrap_or(0).clamp(0, 3);
     let mastery = mastery.unwrap_or(0).clamp(0, 3);
@@ -611,15 +663,15 @@ pub async fn add_question(
         return Err("AI处理结果答案为空，不保存题目".to_string());
     }
 
-    let target_folder_id = get_target_folder_id(&conn, folder_id).map_err(|e| format!("{}", e))?;
-
-    conn.execute(
-        "INSERT INTO AIResponses (Question, Options, Answer, QuestionType, FolderId, IsAi, Importance, Mastery, Difficulty, CreateTime)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
-        rusqlite::params![content, options, answer, question_type, target_folder_id, is_ai, importance, mastery, difficulty],
-    ).map_err(|e| format!("{}", e))?;
-
-    let id = conn.last_insert_rowid();
+    let id = write_question_once(&mut conn, import_row.as_ref(), folder_id, |db| {
+        let target_folder_id = get_target_folder_id(db, folder_id)?;
+        db.execute(
+            "INSERT INTO AIResponses (Question, Options, Answer, QuestionType, FolderId, IsAi, Importance, Mastery, Difficulty, CreateTime)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+            rusqlite::params![content, options, answer, question_type, target_folder_id, is_ai, importance, mastery, difficulty],
+        )?;
+        Ok(db.last_insert_rowid())
+    })?;
 
     // 获取完整的插入数据返回
     let response = conn.query_row(
@@ -823,7 +875,7 @@ pub fn collect_folder_subtree_ids(conn: &Connection, id: i64) -> Result<Vec<i64>
         .prepare(
             "WITH RECURSIVE folder_tree AS (
           SELECT Id FROM Folders WHERE Id = ?
-          UNION ALL
+          UNION
           SELECT f.Id FROM Folders f
           INNER JOIN folder_tree ft ON f.ParentId = ft.Id
           WHERE f.Id != ft.Id AND f.Id != 0
@@ -859,53 +911,6 @@ pub async fn clear_folder_questions(id: i64) -> Result<(), String> {
         )
         .map_err(|e| format!("{}", e))?;
         conn.execute("DELETE FROM AIResponses WHERE FolderId = ?", [fid])
-            .map_err(|e| format!("{}", e))?;
-    }
-
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn delete_folder(id: i64, delete_questions: bool) -> Result<(), String> {
-    let conn = get_conn()?;
-
-    if id == 0 {
-        return Err("默认文件夹不能被删除".to_string());
-    }
-
-    let folder_ids = collect_folder_subtree_ids(&conn, id)?;
-
-    if delete_questions {
-        // 删除所有这些文件夹中的题目
-        for fid in &folder_ids {
-            conn.execute(
-                "DELETE FROM QuestionKnowledgeNodes WHERE QuestionId IN (SELECT Id FROM AIResponses WHERE FolderId = ?)",
-                [fid],
-            )
-            .map_err(|e| format!("{}", e))?;
-            conn.execute("DELETE FROM AIResponses WHERE FolderId = ?", [fid])
-                .map_err(|e| format!("{}", e))?;
-        }
-    } else {
-        // 将题目移到父文件夹或默认文件夹 (0)
-        let parent_id: i64 = conn
-            .query_row("SELECT ParentId FROM Folders WHERE Id = ?", [id], |row| {
-                row.get(0)
-            })
-            .unwrap_or(0);
-
-        for fid in &folder_ids {
-            conn.execute(
-                "UPDATE AIResponses SET FolderId = ? WHERE FolderId = ?",
-                [parent_id, *fid],
-            )
-            .map_err(|e| format!("{}", e))?;
-        }
-    }
-
-    // 删除所有文件夹
-    for fid in &folder_ids {
-        conn.execute("DELETE FROM Folders WHERE Id = ?", [fid])
             .map_err(|e| format!("{}", e))?;
     }
 
@@ -1551,4 +1556,63 @@ pub fn insert_ai_response(
     ).map_err(|e| format!("{}", e))?;
 
     Ok(conn.last_insert_rowid())
+}
+
+#[cfg(test)]
+mod import_batch_tests {
+    use super::*;
+
+    #[test]
+    fn practice_filters_and_ranks_before_paging_including_subfolders() {
+        let path = std::env::temp_dir().join(format!("zerror-practice-{}.db", uuid::Uuid::new_v4()));
+        crate::database::init_database_schema(path.to_str().unwrap()).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        crate::database::question_search::register_functions(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO Folders (Id, Name, ParentId) VALUES (101, '父目录', 0), (102, '子目录', 101);
+             INSERT INTO AIResponses (Question, Answer, FolderId, Mastery, IsPendingCorrection) VALUES
+                ('薄弱题', 'B', 102, 1, 0), ('无答案', ' ', 101, 1, 0),
+                ('待纠错', 'A', 101, 1, 1), ('其他目录', 'B', 0, 1, 0);
+             WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<150)
+             INSERT INTO AIResponses (Question, Answer, FolderId, Mastery)
+             SELECT '已掌握' || n, 'A', 101, 3 FROM rows;"
+        ).unwrap();
+        let query = |folder, practice| query_question_page(
+            &conn, Some(folder), false, 1, 1, None, None, None, None, practice,
+        ).unwrap();
+        let first = query(101, true);
+        assert_eq!(first.total, 151);
+        assert_eq!(first.items[0].question, "薄弱题");
+        assert_eq!(query(101, false).total, 153);
+        assert_eq!(query(0, true).items[0].question, "其他目录");
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn retry_one_row_after_reopen_and_rollback() {
+        let path = std::env::temp_dir().join(format!("zerror-import-{}.db", uuid::Uuid::new_v4()));
+        crate::database::init_database_schema(path.to_str().unwrap()).unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        let mut row = ImportRow { batch: uuid::Uuid::new_v4().to_string(), position: 0 };
+        conn.execute("CREATE TABLE Sample (value TEXT)", []).unwrap();
+        let insert = |db: &Connection| {
+            db.execute("INSERT INTO Sample VALUES ('same question')", [])?;
+            Ok(db.last_insert_rowid())
+        };
+        assert!(write_question_once(&mut conn, Some(&row), 42, insert).is_err());
+        assert_eq!(write_question_once(&mut conn, Some(&row), 0, insert).unwrap(), 1);
+        drop(conn);
+        let mut conn = Connection::open(&path).unwrap();
+        assert_eq!(write_question_once(&mut conn, Some(&row), 0, insert).unwrap(), 1);
+        assert!(write_question_once(&mut conn, Some(&row), 42, insert).is_err());
+        row.position = 1;
+        assert!(write_question_once(&mut conn, Some(&row), 0, |db| {
+            insert(db)?;
+            Err(rusqlite::Error::InvalidQuery)
+        }).is_err());
+        assert_eq!(write_question_once(&mut conn, Some(&row), 0, insert).unwrap(), 2);
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
 }

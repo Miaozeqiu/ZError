@@ -40,10 +40,13 @@ export interface AgentChatAttachment {
   kind?: 'file' | 'folder' | 'image'
   filePath: string
   fileName: string
+  fileId?: string
   folderId?: number
   folderName?: string
   folderPath?: string
   imageUrl?: string
+  /** 已加密的图片附件引用，旧记录只包含 imageUrl。 */
+  imageRef?: { id: string }
   mimeType?: string
 }
 
@@ -95,7 +98,7 @@ export interface AgentChatMessage {
   awaitingVideo?: boolean
   /** 消息生成结束与任务实际完成分别记录；旧消息没有此字段。 */
   taskOutcome?: 'completed' | 'blocked' | 'incomplete'
-  stopReason?: 'user' | 'browser-takeover'
+  stopReason?: 'user' | 'browser-takeover' | 'steer'
   error?: string
 }
 
@@ -142,6 +145,8 @@ export interface AgentChatSession {
   jobs?: AgentSubagentJob[]
   homework?: HomeworkProgress[]
   contextSummary?: AgentContextSummary
+  /** 仅本会话回放历史时跳过图片，用户本轮新附的图片仍正常发送。 */
+  skipHistoryImages?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -158,6 +163,10 @@ export type AgentContextUsage = {
   tools: number
   summary: number
   history: number
+  toolResults: number
+  historyImages: number
+  historyImageCount: number
+  pendingImages: number
   study: number
   draft: number
   images: number

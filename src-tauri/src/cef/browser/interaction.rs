@@ -1,63 +1,22 @@
 //! interaction implementation; the parent module preserves the public facade.
 use super::*;
 
-pub(super) fn virtual_mouse_script(kind: &str, x: f64, y: f64, label: &str) -> String {
-  let kind = serde_json::to_string(kind).unwrap_or_else(|_| "\"click\"".into());
-  let label = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".into());
-  format!(
-    "(function(){{\n{VIRTUAL_MOUSE}\n  var x = {x};\n  var y = {y};\n  __zeEnsureMouse().act({kind}, x, y, {label});\n  return true;\n}})()"
-  )
-}
-
-pub(super) fn virtual_mouse_enabled() -> bool {
-  match std::env::var("ZERROR_VIRTUAL_MOUSE") {
-    Ok(value) if value == "0" || value.eq_ignore_ascii_case("false") => false,
-    Ok(value) if value == "1" || value.eq_ignore_ascii_case("true") => true,
-    _ => cfg!(debug_assertions),
-  }
-}
-
-pub(super) async fn show_virtual_mouse(
+async fn show_virtual_mouse(
   conn: &CdpConn,
   session: Option<&str>,
   kind: &str,
   x: f64,
   y: f64,
-  label: &str,
 ) {
-  if !virtual_mouse_enabled() {
+  if std::env::var("ZERROR_VIRTUAL_MOUSE").is_ok_and(|value| value == "0" || value.eq_ignore_ascii_case("false")) {
     return;
   }
-  let _ = conn
-    .evaluate(&virtual_mouse_script(kind, x, y, label), session)
-    .await;
+  // 绘制沿用实际输入的 target 和坐标；页面忙时跳过提示，继续投递原有鼠标事件。
+  let _ = conn.call_ms("Runtime.evaluate", json!({
+    "expression": crate::browser_cursor::cursor_script(kind, x, y),
+  }), session, 120).await;
 }
 
-/// Playwright 式真实点击：先在顶层画出虚拟鼠标，再按下 / 抬起。
-/// x/y 是顶层 page 视口 CSS 像素（与 getBoundingClientRect 换算到 top 后一致）。
-/// 指针本身 pointer-events:none，点下去时不要藏，藏了再画经常在 iframe 里超时，之后就再也出不来。
-pub(super) async fn click_point(
-  conn: &CdpConn,
-  x: f64,
-  y: f64,
-  session: Option<&str>,
-  label: &str,
-  button: &str,
-  click_count: i64,
-) -> Result<(), String> {
-  let kind = if button == "right" {
-    "right"
-  } else if click_count >= 2 {
-    "dblclick"
-  } else {
-    "click"
-  };
-  show_virtual_mouse(conn, None, kind, x, y, label).await;
-  tokio::time::sleep(std::time::Duration::from_millis(240)).await;
-  dispatch_click(conn, x, y, session, button, click_count).await
-}
-
-/// 只发 CDP 鼠标，不往页里画虚拟指针。
 pub(crate) async fn dispatch_click(
   conn: &CdpConn,
   x: f64,
@@ -80,6 +39,7 @@ pub(crate) async fn dispatch_click(
     })
   };
   conn.call("Input.dispatchMouseEvent", ev("mouseMoved", "none", 0, 1), session).await?;
+  show_virtual_mouse(conn, session, "click", x, y).await;
   tokio::time::sleep(std::time::Duration::from_millis(16)).await;
   let times = if click_count >= 2 { 2 } else { 1 };
   for count in 1..=times {
@@ -325,7 +285,7 @@ pub(super) async fn click_found(
   if verify_label && !looks_like_selector(fallback) && !label.is_empty() && !click_label_matches(fallback, &label) {
     return Ok(miss(format!("点到的是「{label}」，不是「{fallback}」")));
   }
-  click_point(conn, x, y, session.as_deref(), &label, button, click_count).await?;
+  dispatch_click(conn, x, y, session.as_deref(), button, click_count).await?;
   Ok(CdpActResult {
     ok: true,
     error: None,
@@ -384,7 +344,7 @@ pub async fn cdp_fill(_app: AppHandle, id: String, selector: String, text: Strin
       hint: None,
     });
   };
-  click_point(&page.conn, x, y, session.as_deref(), "输入", "left", 1).await?;
+  dispatch_click(&page.conn, x, y, session.as_deref(), "left", 1).await?;
   type_focused(&page.conn, session.as_deref(), &text).await?;
   tokio::time::sleep(std::time::Duration::from_millis(80)).await;
   let check = page.conn
@@ -450,7 +410,7 @@ pub async fn cdp_fill_box(
       hint: None,
     });
   };
-  click_point(&page.conn, x, y, session.as_deref(), "输入", "left", 1).await?;
+  dispatch_click(&page.conn, x, y, session.as_deref(), "left", 1).await?;
   tokio::time::sleep(std::time::Duration::from_millis(40)).await;
   type_focused(&page.conn, session.as_deref(), &text).await?;
   tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -502,21 +462,7 @@ pub async fn cdp_hover(
   let Some((x, y)) = x.zip(y) else {
     return Ok(miss(format!("没有找到「{label}」")));
   };
-  show_virtual_mouse(&page.conn, None, "move", x, y, &label).await;
-  page.conn
-    .call(
-      "Input.dispatchMouseEvent",
-      json!({
-        "type": "mouseMoved",
-        "x": x,
-        "y": y,
-        "button": "none",
-        "buttons": 0,
-        "pointerType": "mouse",
-      }),
-      session.as_deref(),
-    )
-    .await?;
+  dispatch_mouse_move(&page.conn, x, y, session.as_deref()).await?;
   Ok(CdpActResult {
     ok: true,
     error: None,
@@ -526,6 +472,24 @@ pub async fn cdp_hover(
     length: None,
     hint: None,
   })
+}
+
+async fn dispatch_mouse_move(conn: &CdpConn, x: f64, y: f64, session: Option<&str>) -> Result<(), String> {
+  conn.call("Input.dispatchMouseEvent", crate::browser_pointer::mouse_move(x, y), session).await?;
+  show_virtual_mouse(conn, session, "move", x, y).await;
+  Ok(())
+}
+
+pub async fn cdp_hover_at(id: &str, args: &Value) -> Result<Value, String> {
+  let page = bind_page(id).await?;
+  let session = page.session.as_deref();
+  let live = page.conn.evaluate(crate::browser_pointer::VIEWPORT, session).await?;
+  let (x, y) = match crate::browser_pointer::viewport_point(args, &live) {
+    Ok(point) => point,
+    Err(error) => return Ok(json!({"ok":false,"dispatched":false,"reason":"stale","error":error})),
+  };
+  dispatch_mouse_move(&page.conn, x, y, session).await?;
+  Ok(json!({"ok":true,"dispatched":true,"input":"native"}))
 }
 
 pub async fn cdp_scroll(_app: AppHandle, id: String, amount: f64) -> Result<CdpActResult, String> {
@@ -539,7 +503,7 @@ pub async fn cdp_scroll(_app: AppHandle, id: String, amount: f64) -> Result<CdpA
     .unwrap_or(json!({ "x": 400, "y": 300 }));
   let x = pos.get("x").and_then(|v| v.as_f64()).unwrap_or(400.0);
   let y = pos.get("y").and_then(|v| v.as_f64()).unwrap_or(300.0);
-  show_virtual_mouse(&conn, None, "scroll", x, y, "滚动").await;
+  show_virtual_mouse(&conn, session.as_deref(), "scroll", x, y).await;
   conn
     .call(
       "Input.dispatchMouseEvent",
@@ -565,33 +529,24 @@ pub async fn cdp_scroll(_app: AppHandle, id: String, amount: f64) -> Result<CdpA
   })
 }
 
-pub(super) fn key_spec(raw: &str) -> Option<(&'static str, &'static str, i64)> {
-  Some(match raw {
-    "Enter" | "Return" => ("Enter", "Enter", 13),
-    "Tab" => ("Tab", "Tab", 9),
-    "Escape" | "Esc" => ("Escape", "Escape", 27),
-    "Backspace" => ("Backspace", "Backspace", 8),
-    "Delete" => ("Delete", "Delete", 46),
-    "ArrowUp" | "Up" => ("ArrowUp", "ArrowUp", 38),
-    "ArrowDown" | "Down" => ("ArrowDown", "ArrowDown", 40),
-    "ArrowLeft" | "Left" => ("ArrowLeft", "ArrowLeft", 37),
-    "ArrowRight" | "Right" => ("ArrowRight", "ArrowRight", 39),
-    "Space" | " " => (" ", "Space", 32),
-    _ => return None,
-  })
+pub async fn cdp_press(_app: AppHandle, id: String, key: String) -> Result<CdpActResult, String> {
+  press_key(&id, &key, 0).await
 }
 
-pub async fn cdp_press(_app: AppHandle, id: String, key: String) -> Result<CdpActResult, String> {
+pub async fn press_key(id: &str, raw: &str, modifiers: u32) -> Result<CdpActResult, String> {
   let (conn, session) = page_session(&id).await?;
-  let Some((name, code, vk)) = key_spec(key.trim()) else {
-    return Ok(miss(format!("还不支持按「{key}」")));
-  };
-  key_event(&conn, session.as_deref(), "keyDown", name, code, 0, vk).await?;
-  key_event(&conn, session.as_deref(), "keyUp", name, code, 0, vk).await?;
+  let key = crate::browser_keys::resolve(raw, modifiers)?;
+  let down = conn.call("Input.dispatchKeyEvent", json!({
+    "type":"keyDown", "key":key.name, "code":key.code, "modifiers":key.modifiers,
+    "windowsVirtualKeyCode":key.vk, "nativeVirtualKeyCode":key.vk, "text":key.text(),
+  }), session.as_deref()).await;
+  let up = key_event(&conn, session.as_deref(), "keyUp", &key.name, &key.code, key.modifiers, key.vk).await;
+  down?;
+  up?;
   Ok(CdpActResult {
     ok: true,
     error: None,
-    text: Some(key),
+    text: Some(raw.into()),
     snapshot: None,
     filled: None,
     length: None,
@@ -703,11 +658,16 @@ pub(crate) async fn visible_control_backend(conn: &CdpConn, session: Option<&str
 }
 
 pub(super) async fn check_node_state(page: &PageBind, backend: i64, session: Option<&str>) -> Result<Value, String> {
+  check_node(page, backend, session, None).await
+}
+
+async fn check_node(page: &PageBind, backend: i64, session: Option<&str>, wanted: Option<bool>) -> Result<Value, String> {
   let resolved = page.conn.call("DOM.resolveNode", json!({ "backendNodeId": backend }), session).await?;
   let object = resolved.pointer("/object/objectId").and_then(Value::as_str).ok_or("选项节点已失效")?;
   let result = page.conn.call("Runtime.callFunctionOn", json!({
     "objectId": object, "returnByValue": true,
-    "functionDeclaration": r#"function(){
+    "arguments": [{"value": wanted}],
+    "functionDeclaration": r#"function(wanted){
       var el=this, input=null;
       if(el.matches && el.matches('input[type=checkbox],input[type=radio]')) input=el;
       else if(el.control && /^(checkbox|radio)$/.test(el.control.type)) input=el.control;
@@ -723,8 +683,17 @@ pub(super) async fn check_node_state(page: &PageBind, backend: i64, session: Opt
       if(kind!=='checkbox' && kind!=='radio') return {supported:false};
       var state=input?!!input.checked:el.getAttribute('aria-checked');
       if(!input && state!=='true' && state!=='false') return {supported:false};
-      return {supported:true,kind:kind,connected:!!el.isConnected,
-        checked:input?state:state==='true', disabled:input?input.disabled:el.getAttribute('aria-disabled')==='true'};
+      var checked=input?state:state==='true';
+      var disabled=input?input.matches(':disabled'):el.getAttribute('aria-disabled')==='true';
+      var dispatched=false;
+      // 标签文案里可能有协议链接。只激活关联输入或 ARIA 控件本身。
+      if(typeof wanted==='boolean' && el.isConnected && !disabled && checked!==wanted && !(kind==='radio' && !wanted)){
+        var control=input||el;
+        if(typeof control.click!=='function' || (!input && el.matches('a[href]'))) return {supported:false};
+        control.click();
+        dispatched=true;
+      }
+      return {supported:true,kind:kind,connected:!!el.isConnected,checked:checked,disabled:disabled,dispatched:dispatched};
     }"#
   }), session).await;
   let _ = page.conn.call("Runtime.releaseObject", json!({ "objectId": object }), session).await;
@@ -746,18 +715,25 @@ pub(super) async fn wait_checked(page: &PageBind, backend: i64, session: Option<
   }
 }
 
-pub async fn cdp_set_checked(app: AppHandle, id: String, backend: i64, session: Option<String>, checked: bool) -> Result<Value, String> {
+pub async fn cdp_set_checked(_app: AppHandle, id: String, backend: i64, session: Option<String>, checked: bool) -> Result<Value, String> {
   let page = bind_page(&id).await?;
   let sid = session.or_else(|| page.session.clone());
-  let state = check_node_state(&page, backend, sid.as_deref()).await?;
-  if state["supported"] != true || state["connected"] != true { return Ok(json!({"ok":false,"error":"目标不是可读取状态的复选框或单选框"})); }
-  if state["checked"].as_bool() == Some(checked) { return Ok(json!({"ok":true,"checked":checked,"already":true})); }
-  if state["disabled"] == true { return Ok(json!({"ok":false,"error":"选项已禁用"})); }
-  if state["kind"] == "radio" && !checked { return Ok(json!({"ok":false,"error":"单选项不能直接取消，请选择同组另一项"})); }
-  let result = cdp_click_node(app, id, backend, sid.clone(), None, None).await?;
-  if !result.ok { return Ok(json!({"ok":false,"error":result.error})); }
+  let state = check_node(&page, backend, sid.as_deref(), Some(checked)).await?;
+  if state["dispatched"] != true {
+    if state["supported"] == true && state["connected"] == true && state["checked"].as_bool() == Some(checked) {
+      return Ok(json!({"ok":true,"checked":checked,"already":true,"dispatched":false}));
+    }
+    let error = if state["disabled"] == true {
+      "选项已禁用"
+    } else if state["kind"] == "radio" && !checked {
+      "单选项不能直接取消，请选择同组另一项"
+    } else {
+      "目标不是可操作的复选框或单选框"
+    };
+    return Ok(json!({"ok":false,"dispatched":false,"reason":"invalid","error":error}));
+  }
   let ok = wait_checked(&page, backend, sid.as_deref(), checked).await?;
-  Ok(json!({"ok":ok,"checked":if ok {Some(checked)} else {None},"error":if ok {None} else {Some("点击后未达到预期选中状态，请重新读取页面确认，不要盲目重复点击")} }))
+  Ok(json!({"ok":ok,"dispatched":true,"checked":if ok {Some(checked)} else {None},"error":if ok {None} else {Some("点击后未达到预期选中状态，请重新读取页面确认，不要盲目重复点击")} }))
 }
 
 pub async fn cdp_click_node(
@@ -767,6 +743,49 @@ pub async fn cdp_click_node(
   session: Option<String>,
   button: Option<String>,
   click_count: Option<i64>,
+) -> Result<CdpActResult, String> {
+  let button = if button.as_deref() == Some("right") { "right" } else { "left" };
+  let count = click_count.unwrap_or(1).clamp(1, 2);
+  cdp_pointer_on_node(id, backend, session, PointerAction::Click { button, count }).await
+}
+
+pub async fn cdp_hover_node(id: String, backend: i64, session: Option<String>) -> Result<CdpActResult, String> {
+  cdp_pointer_on_node(id, backend, session, PointerAction::Hover).await
+}
+
+pub(super) async fn drag_nodes(page: &PageBind, session: Option<&str>, from: i64, to: i64) -> Result<Value, String> {
+  async fn point(page: &PageBind, session: Option<&str>, node: i64) -> Result<(f64, f64), String> {
+    let model = page.conn.call("DOM.getBoxModel",json!({"backendNodeId":node}),session).await?;
+    let quad = model.pointer("/model/content").and_then(Value::as_array).ok_or("拖放目标不可见")?;
+    let values: Vec<_> = quad.iter().filter_map(Value::as_f64).collect();
+    if values.len() != 8 { return Err("拖放目标不可见".into()); }
+    let x = values.iter().step_by(2).sum::<f64>() / 4.0;
+    let y = values.iter().skip(1).step_by(2).sum::<f64>() / 4.0;
+    if let Some(error) = click_landed_elsewhere(&page.conn, session, node, x, y).await { return Err(error); }
+    Ok((x, y))
+  }
+  if from == to { return Ok(json!({"ok":false,"reason":"invalid","error":"请选择不同的拖拽起点和终点"})); }
+  let start = point(page, session, from).await?;
+  let end = point(page, session, to).await?;
+  show_virtual_mouse(&page.conn, session, "click", start.0, start.1).await;
+  for event in crate::browser_pointer::drag_events(start, end) {
+    if let Err(error) = page.conn.call_ms("Input.dispatchMouseEvent", event, session, 1400).await {
+      let _ = page.conn.call_ms("Input.dispatchMouseEvent", crate::browser_pointer::release_outside(), session, 250).await;
+      return Err(error);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+  }
+  show_virtual_mouse(&page.conn, session, "move", end.0, end.1).await;
+  Ok(json!({"ok":true,"dispatched":true}))
+}
+
+enum PointerAction {
+  Click { button: &'static str, count: i64 },
+  Hover,
+}
+
+async fn cdp_pointer_on_node(
+  id: String, backend: i64, session: Option<String>, action: PointerAction,
 ) -> Result<CdpActResult, String> {
   if backend <= 0 {
     return Ok(miss("缺少 backendNodeId".into()));
@@ -788,9 +807,9 @@ pub async fn cdp_click_node(
     let model = page.conn.call("DOM.getBoxModel", json!({ "backendNodeId": backend }), sid.as_deref()).await?;
     let nums: Vec<f64> = model.pointer("/model/content").and_then(Value::as_array)
       .map(|quad| quad.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-    if nums.len() != 8 { return Ok(miss("元素没有可点的盒子".into())); }
+    if nums.len() != 8 { return Ok(miss("元素没有可操作的盒子".into())); }
     if previous.as_ref().is_some_and(|before| before.iter().zip(&nums).all(|(a,b)| (a-b).abs() < 0.5)) { break nums; }
-    if started.elapsed() >= std::time::Duration::from_millis(1000) { return Ok(miss("元素位置尚未稳定，请重新定位后再点".into())); }
+    if started.elapsed() >= std::time::Duration::from_millis(1000) { return Ok(miss("元素位置尚未稳定，请重新定位".into())); }
     previous = Some(nums);
     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
   };
@@ -804,19 +823,22 @@ pub async fn cdp_click_node(
     .and_then(|v| v.as_str().map(str::to_string))
     .unwrap_or_default();
   if vis == "hidden" {
-    return Ok(miss("浏览器当前不可见，点击不会送达".into()));
+    return Ok(miss("浏览器当前不可见，鼠标事件无法送达".into()));
   }
   if let Some(cover) = click_landed_elsewhere(&page.conn, sid.as_deref(), backend, x, y).await {
-    return Ok(miss(format!("点击没有打进目标，落在了{cover}")));
+    return Ok(miss(format!("无法将鼠标移到目标：{cover}")));
   }
-  let btn = if button.as_deref() == Some("right") { "right" } else { "left" };
-  let count = click_count.unwrap_or(1).clamp(1, 2);
-  let before = check_node_state(&page, backend, sid.as_deref()).await?;
-  dispatch_click(&page.conn, x, y, sid.as_deref(), btn, count).await?;
-  if btn == "left" && count == 1 && before["supported"] == true {
-    let want = before["kind"] == "radio" || before["checked"] != true;
-    if !wait_checked(&page, backend, sid.as_deref(), want).await? {
-      return Ok(miss("鼠标事件已发送，但选项状态未改变；请重新读取页面确认".into()));
+  match action {
+    PointerAction::Hover => dispatch_mouse_move(&page.conn, x, y, sid.as_deref()).await?,
+    PointerAction::Click { button, count } => {
+      let before = check_node_state(&page, backend, sid.as_deref()).await?;
+      dispatch_click(&page.conn, x, y, sid.as_deref(), button, count).await?;
+      if button == "left" && count == 1 && before["supported"] == true {
+        let want = before["kind"] == "radio" || before["checked"] != true;
+        if !wait_checked(&page, backend, sid.as_deref(), want).await? {
+          return Ok(miss("鼠标事件已发送，但选项状态未改变；请重新读取页面确认".into()));
+        }
+      }
     }
   }
   Ok(CdpActResult {

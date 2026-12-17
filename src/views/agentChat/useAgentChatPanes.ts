@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 import { activeChat, hydrateQuizCards, isChatBusy, type AgentQuizAttempt, type AgentQuizAttemptRef } from '../../services/agent/chat'
 import { hasHomeworkAnswer } from '../../services/agent/homeworkProgress'
 import { databaseService } from '../../services/app/database'
@@ -15,21 +15,21 @@ import {
   stepQuizCards,
 } from './threadDisplay'
 
-const mdQuizCache = ref<Record<string, QuizCard[]>>({})
+const mdQuizCache = shallowReactive(new WeakMap<object, QuizCard[]>())
 
 export const fallbackQuizCards = (message: Parameters<typeof stepQuizCards>[0]) => {
   if (stepQuizCards(message).length) return []
   const parsed = parseMarkdownQuizzes(message.content)
   if (!parsed.length) return []
-  return mdQuizCache.value[message.id] || parsed
+  return mdQuizCache.get(message) || parsed
 }
 
 export const hydrateMessageQuiz = async (message: Parameters<typeof stepQuizCards>[0]) => {
   if (message.role !== 'assistant' || message.status === 'streaming') return
-  if (stepQuizCards(message).length || mdQuizCache.value[message.id]) return
+  if (stepQuizCards(message).length || mdQuizCache.get(message)) return
   const parsed = parseMarkdownQuizzes(message.content)
   if (!parsed.length) return
-  mdQuizCache.value[message.id] = await hydrateQuizCards(parsed)
+  mdQuizCache.set(message, await hydrateQuizCards(parsed))
 }
 
 export const openedWriteStepId = ref<string | null>(null)

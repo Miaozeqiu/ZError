@@ -1,5 +1,7 @@
 mod images;
 pub use images::*;
+mod agent_documents;
+pub use agent_documents::*;
 mod documents;
 pub use documents::*;
 mod fonts;

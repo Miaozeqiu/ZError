@@ -33,12 +33,15 @@ export const taskElapsedLabel = (message: AgentChatMessage) => {
 
 export const quizCardsFor = (step: ImportTaskStep): QuizCard[] => {
   const stored = getQuizCards(step.id)
-  if (stored.length) return stored
-  return parseQuizCards(step.preview || [])
+  const preview = step.preview || []
+  // 旧网关可能在不同对话中复用调用 ID。只在题号与本次快照一致时使用全文缓存。
+  if (stored.length && (!preview.length || (stored.length === preview.length && preview.every((row, i) =>
+    row.question_id === stored[i]?.question_id && stored[i]?.question.startsWith(row.question || ''))))) return stored
+  return parseQuizCards(preview)
 }
 
 export const quizTitleFor = (step?: ImportTaskStep, stepId?: string) =>
-  getQuizTitle(step?.id || stepId || '', '') || step?.title || '练习'
+  step?.title || getQuizTitle(step?.id || stepId || '', '') || '练习'
 
 export const isBrowseQuizStep = (step?: ImportTaskStep) =>
   step?.name === 'list_campus_questions'
@@ -73,22 +76,9 @@ export const typeTagKind = (type?: string) => {
   return 'other'
 }
 
-export const visibleSteps = (steps: ImportTaskStep[]) => {
-  const items: ImportTaskStep[] = []
-  for (const step of steps) {
-    if (step.name === 'evaluate_study_progress') continue
-    const singleton = step.name === 'get_file_info' || step.name === 'list_folders'
-    const dup = singleton ? items.find((item) => item.name === step.name) : null
-    if (!dup) {
-      items.push(step)
-      continue
-    }
-    if (step.status === 'done' || step.status === 'failed') {
-      items[items.indexOf(dup)] = { ...dup, ...step, id: dup.id }
-    }
-  }
-  return items
-}
+// 每次调用有独立回执，连续工具调用由时间线分组展示。
+export const visibleSteps = (steps: ImportTaskStep[]) =>
+  steps.filter(step => step.name !== 'evaluate_study_progress')
 
 type ToolActivityEntry = { key: string; message: AgentChatMessage; step: ImportTaskStep }
 type ToolActivityGroup = { key: string; entries: ToolActivityEntry[]; failed: number; running: boolean }

@@ -2,6 +2,7 @@ import { handleSitePageTool } from '../../browser/siteCapabilities'
 import { mediaRefOf, watchFollowHint } from '../../browser/watchToolHelpers'
 import { courseRunFor } from '../../browser/courseRunner'
 import { nativeWatchFor } from '../../browser/videoWatch'
+import { rememberPointerScreenshot } from '../../browser/engine/pointer'
 
 export const rejectHostedWait = (until: string, seconds: number, hosted: boolean) =>
   hosted && (until === 'fn' || until === 'selector') && seconds > 20
@@ -18,6 +19,7 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
     resolveRefLocator,
     waitMs,
     screenshotBrowserView,
+    callProtocol,
     collectPageCaptchaHits,
     materializeCaptchaImages,
     captchaScreenshotHint,
@@ -34,7 +36,11 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
       const state = await getBrowserState(browserId).catch(() => null)
       const hits = await collectPageCaptchaHits(browserId).catch(() => [])
       if (hits.length) await waitMs(60)
+      const before = await callProtocol?.(browserId, 'pointer_viewport').catch(() => null)
       const shot = await screenshotBrowserView(browserId)
+      const after = before && await callProtocol(browserId, 'pointer_viewport').catch(() => null)
+      const screenshotId = after && JSON.stringify(before) === JSON.stringify(after)
+        ? rememberPointerScreenshot(browserId, sessionId, after) : undefined
       const extras = await materializeCaptchaImages(hits, shot.image).catch(() => ({ images: [] as string[], maxlength: 0 }))
       // 截图不刷新快照/ref；否则模型手中仍是截图前的编号，却在后台全部失效。
       const captchaHint = captchaScreenshotHint(extras.images.length, extras.maxlength)
@@ -43,6 +49,7 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
         url: shot.url || state?.url || '',
         title: state?.title || '',
         image: shot.image,
+        ...(screenshotId ? { screenshot_id: screenshotId, coordinate_space: '主图视口归一化坐标。左上为 (0,0)，右下趋近 (1000,1000)。截图无 ref 时用于 browser_hover.point。' } : {}),
         images: extras.images.length ? extras.images : undefined,
         captcha: extras.images.length ? { count: extras.images.length, maxlength: extras.maxlength || undefined } : undefined,
         hint: [captchaHint, '截图保留上一份快照的 ref；布局或页面变化后重新 get_page。'].filter(Boolean).join(' '),

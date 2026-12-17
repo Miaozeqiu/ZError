@@ -15,6 +15,9 @@ export const sameWorkflowInput = (one: unknown, two: unknown) => stable(one) ===
 
 export function createWebsiteCheckpointStore(io: { read: () => Promise<Document | null>; write: (value: Document) => Promise<unknown> }) {
   let pending: Promise<unknown> = Promise.resolve()
+  // 只缓存会话标识，避免历史超过软上限后每次写入都重新加载完整网站工作流。
+  let cachedSessionIds: Set<string> | undefined
+  const sessionIdsOf = (document: Document) => new Set(document.entries.map(entry => entry.sessionId))
   const read = async (): Promise<Document> => {
     const document = await io.read()
     if (!document) return { version: 1, entries: [] }
@@ -37,11 +40,20 @@ export function createWebsiteCheckpointStore(io: { read: () => Promise<Document 
       update(document)
       if (document.entries.length > 16 || bytes(document) > 8 * 1024 * 1024) throw new Error('网站检查点存储已满，请先处理未完成流程')
       await io.write(document)
+      cachedSessionIds = sessionIdsOf(document)
     })
     pending = next
     return next
   }
   return {
+    sessionIds: async () => {
+      await pending.catch(() => undefined)
+      if (!cachedSessionIds) {
+        const document = await read()
+        cachedSessionIds ??= sessionIdsOf(document)
+      }
+      return new Set(cachedSessionIds)
+    },
     list: async (sessionId: string) => { await pending.catch(() => undefined); return (await read()).entries.filter(entry => entry.sessionId === sessionId) },
     setSubmissions: (sessionId: string, id: string, browserId: string, revision: string, grant: WorkflowSubmissions | null) => change(document => {
       const entry = document.entries.find(item => item.id === id && item.sessionId === sessionId)

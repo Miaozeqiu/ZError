@@ -7,6 +7,9 @@ import { observedJson } from '../../browser/engine'
 import { explainEvalError, videoSnapshotNote } from '../../browser/eval'
 import { cachedPageSnap, invalidatePageSnap } from '../../browser/engine/pageSnap'
 import { rememberPageRefs } from '../../browser/engine/refs'
+import { BROWSER_KEY_MODIFIERS, BROWSER_PRESS_KEYS } from '../toolDefs/browserPrimitiveTools'
+import { attachActionSnapshot } from '../../browser/engine/wait'
+import { hoverScreenshotPoint } from '../../browser/engine/pointer'
 
 export const handleActTools = async (ctx: Record<string, any>): Promise<string | null> => {
   const {
@@ -28,6 +31,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     cssSelectorFromArgs,
     looksLikeCssSelector,
     resolveRefLocator,
+    actOnBrowser,
     clickByLocator,
     clickBrowserText,
     observeAfterClick,
@@ -37,7 +41,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     evaluate,
     inspectEvalScript,
     listCachedPageRefs,
-    scrollBrowserView,
     getBrowserState: _gs,
     evalBrowserFrames,
     withBudget,
@@ -45,21 +48,86 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
   } = ctx
   if (name === 'browser_press') {
     const key = String(args.key || '')
-    if (!['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(key)) {
-      return JSON.stringify({ ok: false, error: '不支持的按键' })
+    const modifiers = args.modifiers ?? []
+    if (!BROWSER_PRESS_KEYS.includes(key) || !Array.isArray(modifiers) || modifiers.some(mod => !BROWSER_KEY_MODIFIERS.includes(mod)) || new Set(modifiers).size !== modifiers.length) {
+      return JSON.stringify({ ok: false, reason: 'invalid', error: '不支持的按键或修饰键' })
     }
     const from = await currentUrl(browserId)
-    const result = await callProtocol(browserId, 'press', { key })
+    const result = await callProtocol(browserId, 'press', { key, ...(modifiers.length ? { modifiers } : {}) })
     return JSON.stringify(await observeAfterClick(browserId, asObject(result), from))
+  }
+  if (name === 'browser_select_option' || name === 'browser_scroll' || name === 'browser_drag') {
+    const action = name === 'browser_select_option' ? 'select' : name === 'browser_scroll' ? 'scroll' : 'drag'
+    const ref = String((action === 'drag' ? args.from_ref : args.ref) || '').trim()
+    const selector = String(args.selector || '').trim()
+    const frame = String(args.frame || '').trim() || undefined
+    const invalid = (error: string) => JSON.stringify({ ok: false, reason: 'invalid', error })
+    if (action === 'select' && (typeof args.value === 'string') === Array.isArray(args.values)) return invalid('请选择 value 或 values 中的一项')
+    if ((ref && (selector || frame)) || (frame && !selector) || (action !== 'scroll' && !ref && !selector)) return invalid('请使用当前快照的 ref，或使用已核实的 selector 和可选 frame')
+    const locator: BrowserLocator | undefined = ref ? await resolveRefLocator(browserId, ref) : selector ? { by: 'css', value: selector, frame } : undefined
+    const other: BrowserLocator | undefined = action === 'drag' ? await resolveRefLocator(browserId, String(args.to_ref || '')) : undefined
+    if ((ref && !locator) || (action === 'drag' && !other)) return observedJson(browserId, { ok: false, reason: 'invalid', requiresRefresh: true, error: '拖放或控件的 ref 已失效，请使用新快照' })
+    const delta = (amount: unknown, fallback: number) => Number.isFinite(Number(amount)) ? Math.max(-20000, Math.min(20000, Number(amount))) : fallback
+    const params = action === 'scroll' ? { x: delta(args.horizontal, 0), y: delta(args.amount, args.horizontal == null ? 600 : 0) }
+      : action === 'drag' ? { mode: args.mode === 'pointer' ? 'pointer' : 'html' } : { value: args.value, values: args.values }
+    const result = await ctx.runElementAction(browserId, action, params, locator, other)
+    return observedJson(browserId, result, locator?.frameId || locator?.frame || locator?.framePath)
   }
   if (name === 'browser_set_checked') {
     const from = await currentUrl(browserId)
-    return JSON.stringify(await handleCheckTool(browserId, args, async () => {
+    return JSON.stringify(await handleCheckTool(browserId, args, async item => {
       await wait(0)
       if (await currentUrl(browserId) !== from) throw new Error('页面已跳转，停止本批操作，请重新读取页面')
+      return ctx.authorizeCheck?.(item, from)
     }))
   }
+  if (name === 'browser_upload') {
+    const ref = String(args.ref || '').trim()
+    const selector = String(args.selector || '').trim()
+    const frame = String(args.frame || '').trim() || undefined
+    if ((!ref && !selector) || (ref && (selector || frame))) return JSON.stringify({ ok: false, reason: 'invalid', error: '用 ref，或 selector 和可选 frame 指定文件输入框' })
+    const locator = ref ? await resolveRefLocator(browserId, ref) : { by: 'css', value: selector, frame }
+    if (!locator) return observedJson(browserId, { ok: false, reason: 'invalid', requiresRefresh: true, error: '请使用新快照定位文件控件' })
+    const result = await ctx.runFileUpload(browserId, locator, ctx.signal)
+    const dialog = await ctx.currentBrowserDialog(browserId)
+    return dialog ? JSON.stringify({ ...result, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' })
+      : observedJson(browserId, result, locator.frameId || locator.frame || locator.framePath)
+  }
+  if (name === 'browser_hover') {
+    const ref = String(args.ref || '').trim()
+    const selector = String(args.selector || '').trim()
+    const frame = String(args.frame || '').trim() || undefined
+    const point = args.point as Record<string, unknown> | undefined
+    if ([ref, selector, point].filter(Boolean).length !== 1 || (frame && !selector)) {
+      return JSON.stringify({ ok: false, reason: 'invalid', error: '请只使用 ref、selector 或截图坐标 point 中的一种，frame 只与 selector 一起使用。' })
+    }
+    const locator: BrowserLocator | null = ref
+      ? await resolveRefLocator(browserId, ref)
+      : selector ? { by: 'css', value: selector, frame } : null
+    if (!locator && !point) return observedJson(browserId, { ok: false, reason: 'invalid', requiresRefresh: true,
+      error: `当前快照没有 ref ${ref}，请使用新快照中的 ref。` })
+
+    const initial = cachedPageSnap(browserId)
+    const acted = asObject(point ? await hoverScreenshotPoint(browserId, sessionId, point, ctx.signal)
+      : await actOnBrowser(browserId, { op: 'hover', locator }))
+    if (acted.requiresRefresh) { invalidatePageSnap(browserId); rememberPageRefs(browserId, []) }
+    if (!acted.ok && point && !acted.requiresRefresh) return JSON.stringify(acted)
+    if (acted.ok) await wait(250)
+    const observed = await attachActionSnapshot(browserId, { ...acted, ok: acted.ok === true },
+      locator?.frameId || acted.frameId || locator?.frame || locator?.framePath, Boolean(point))
+    const latest = cachedPageSnap(browserId)
+    if (!acted.ok || observed.snapshotStale || !initial || !latest || latest === initial || latest.url !== initial.url) return JSON.stringify(observed)
+    // 对比控件本身，快照 ref 重编号不会让旧控件看起来像刚出现。
+    const key = (item: typeof latest.refs[number]) => JSON.stringify([item.locator.frameId || item.framePath || '', item.role, item.name, item.locator.backend || item.locator.value])
+    const old = new Set(initial.refs.map(key))
+    const revealed = latest.refs.filter(item => ['menuitem', 'link', 'button'].includes(item.role) && !item.disabled && !old.has(key(item)))
+      .slice(0, 10).map(item => ({ ref: item.id, role: item.role, name: item.name }))
+    return JSON.stringify(revealed.length ? { ...observed, revealed } : observed)
+  }
   const textOnlyClick = name === 'browser_click' && !String(args.ref || '').trim() && !String(args.selector || '').trim() && Boolean(String(args.text || '').trim())
+  if (name === 'browser_click' && (args.button === 'right' || args.click_count === 2) && (textOnlyClick || args.effect === 'accept_terms' || (args.button === 'right' && args.click_count === 2))) {
+    return JSON.stringify({ ok: false, reason: 'invalid', error: '右键或双击需提供 ref 或 selector，且不能用于勾选协议。' })
+  }
   if (name === 'browser_click' && !textOnlyClick) {
     const from = await currentUrl(browserId)
     const ref = String(args.ref || '').trim()
@@ -70,7 +138,9 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const missHint = () => formatMissRefsHint(browserId, 'click')
     const runClick = async (locator: BrowserLocator) => {
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
-      const acted = await clickByLocator(browserId, target)
+      const acted = args.button === 'right' || args.click_count === 2
+        ? await actOnBrowser(browserId, { op: args.button === 'right' ? 'rightclick' : 'dblclick', locator: target })
+        : await clickByLocator(browserId, target)
       if (acted.requiresRefresh) { invalidatePageSnap(browserId); rememberPageRefs(browserId, []) }
       const seen = await observeAfterClick(browserId, acted, from, acted.requiresRefresh ? undefined : target.frameId || acted.frameId || target.frame || target.framePath)
       return JSON.stringify(acted.ok ? seen : { ...seen, hint: [seen.hint, missHint()].filter(Boolean).join(' ') })
@@ -207,10 +277,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
       })
     }
     return runFill({ by: 'css', value: css, nth, frame })
-  }
-  if (name === 'browser_scroll') {
-    const amount = Number(args.amount)
-    return JSON.stringify(await scrollBrowserView(browserId, Number.isFinite(amount) ? amount : 600))
   }
   if (name === 'browser_eval') {
     // Validation runs before native dispatch. Returning an explicit rejection

@@ -12,8 +12,8 @@ import { offerImportedTemplate } from '../../src/services/agent/importTemplateOf
 import { fileImportToolHandlers } from '../../src/services/agent/toolHandlers/fileImport'
 import { clearQuestionImportResults, stageQuestionImport } from '../../src/services/agent/questionImport'
 const state=vi.hoisted(()=>({message:null as any,stored:null as any,fail:false}))
-vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(async(name:string)=>name==='stat_local_file'?{size:100}:['1. 原文题目','【答案】A'])}))
-vi.mock('../../src/services/security/secureStore',()=>({readSecureDocument:async()=>null,writeSecureDocument:async(_name:string,value:any)=>{
+vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(async(_name:string,args:any)=>args.action==='stat_local_file'?{size:100}:['1. 原文题目','【答案】A'])}))
+vi.mock('../../src/services/security/secureStore',()=>({isNativeSecureStore:()=>false,readSecureDocument:async()=>null,writeSecureDocument:async(_name:string,value:any)=>{
  if(state.fail)throw new Error('写入失败');state.stored=JSON.parse(JSON.stringify(value));return state.stored
 }}))
 vi.mock('../../src/services/agent/chatStore',()=>({liveSession:()=>({messages:[state.message]}),patchMessage:(_s:string,_m:string,patch:any)=>Object.assign(state.message,patch),flushChatCheckpoint:async()=>{}}))
@@ -72,8 +72,8 @@ it('文件概况只携带有界的模板摘要，不把算法源码带入模型�
  app=createApp({render:()=>h(AgentImportSettings)});app.mount(root)
  const {saveImportTemplate}=await import('../../src/services/agent/importTemplates')
  for(let index=0;index<6;index++) await saveImportTemplate({...source,name:`排版${index}`,code:`${source.code} // ${index}`})
- const ctx={attachment:()=>null} as any
- const info=JSON.parse(await fileImportToolHandlers.get_file_info!({args:{path:'/tmp/摘要.docx'},ctx,call:{} as any}))
+ const ctx={sessionId:'refresh',abort:new AbortController().signal,attachment:()=>({kind:'file',fileName:'摘要.docx',filePath:'/tmp/摘要.docx',fileId:'doc-id'})} as any
+ const info=JSON.parse(await fileImportToolHandlers.get_file_info!({args:{file_id:'doc-id'},ctx,call:{} as any}))
  expect(info.import_templates.total).toBe(6)
  expect(info.import_templates.templates).toHaveLength(5)
  expect(info.import_templates.templates.every((item:any)=>!('code' in item))).toBe(true)

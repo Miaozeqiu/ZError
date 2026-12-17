@@ -1,11 +1,40 @@
-import { estimateContextTokens, estimateTextTokens } from './contextBudget'
+import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
 import { projectToolResult } from './toolResultProjection'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
-const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_type', 'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework'])
+const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_hover', 'browser_type',
+  'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework',
+  'browser_select_option', 'browser_scroll', 'browser_drag', 'browser_upload'])
 
 export const estimateRequestTextTokens = estimateTextTokens
 export const isToolImageMessage = (message: any) => message?.__agentToolImage === true
+
+// 历史图可降级为原消息引用。本轮用户附件、工具截图和后续操作仍有独立空间。
+export function historyImageSlots(budget: ReturnType<typeof resolveContextBudget>, hasVision: boolean, reserved: number) {
+  if (!hasVision) return 0
+  const spare = Math.min(budget.target * 0.5, budget.inputLimit - reserved)
+  return Math.max(0, Math.floor(spare / IMAGE_CONTEXT_TOKENS))
+}
+
+/** 按消息整组保留最近图片，不让模型误以为一组多图里的某张就是全部。保留原文和消息 ID。 */
+export function projectHistoryImages<T extends { role: string; content?: unknown }>(history: T[], slots: number): T[] {
+  const result = history.slice()
+  for (let i = result.length - 1; i >= 0; i--) {
+    const item = result[i]
+    if (item.role !== 'user' || !Array.isArray(item.content)) continue
+    const text = item.content.filter(part => part?.type !== 'image_url')
+    const count = item.content.length - text.length
+    if (!count) continue
+    if (count <= slots) { slots -= count; continue }
+    slots = 0
+    const note = '【历史消息中的 ' + count + ' 张图片未随本次请求发送，原图仍在对应消息中。请参考已有识别结果，不猜测图片内容。】'
+    const content = text.every(part => part?.type === 'text')
+      ? [...text.map(part => part.text), note].join('\n')
+      : [...text, { type: 'text', text: note }]
+    result[i] = { ...item, content }
+  }
+  return result
+}
 
 const parseObject = (text: unknown): Record<string, any> | null => {
   try {

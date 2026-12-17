@@ -16,7 +16,14 @@ export const websiteHandlers = {
   },
   'websites.install': async (p, context) => {
     const repo = await import('../../agent/websiteRepository')
-    const candidates = await repo.previewWebsiteRepository(webUrl(p.url))
+    const url = webUrl(p.url)
+    if (p.host !== undefined) {
+      const host = hostName(p.host)
+      await context.assertActive()
+      await repo.setWebsiteExperienceUrl(host, url)
+      return { installed: host }
+    }
+    const candidates = await repo.previewWebsiteRepository(url)
     if (candidates.length !== 1) throw new Error(candidates.length ? '发现多个经验，请在软件中选择' : 'Open 中未找到匹配的网站经验')
     await context.assertActive(); await repo.importWebsiteRepository(candidates[0])
     return { installed: candidates[0].website.host }

@@ -3,8 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
+use std::{cell::Cell, time::Instant};
 
 use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, MainThreadOnly};
+#[cfg(target_os = "macos")]
+use objc2::DeclaredClass;
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 use objc2_web_kit::{
   WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -37,6 +41,8 @@ pub struct WryNavigationDelegateIvars {
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent)>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
+  #[cfg(target_os = "macos")]
+  pub content_process_reload_after: Cell<Option<Instant>>,
 }
 
 define_class!(
@@ -45,6 +51,14 @@ define_class!(
   #[thread_kind = MainThreadOnly]
   #[ivars = WryNavigationDelegateIvars]
   pub struct WryNavigationDelegate;
+
+  #[cfg(target_os = "macos")]
+  impl WryNavigationDelegate {
+    #[unsafe(method(zerrorEnableContentProcessRecovery))]
+    fn enable_content_process_recovery(&self) {
+      self.ivars().content_process_reload_after.set(Some(Instant::now()));
+    }
+  }
 
   unsafe impl NSObjectProtocol for WryNavigationDelegate {}
 
@@ -152,6 +166,8 @@ impl WryNavigationDelegate {
         download_delegate,
         on_page_load_handler,
         on_web_content_process_terminate_handler,
+        #[cfg(target_os = "macos")]
+        content_process_reload_after: Cell::new(None),
       });
 
     unsafe { msg_send![super(delegate), init] }

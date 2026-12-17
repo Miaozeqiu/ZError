@@ -1,5 +1,6 @@
 import type { ImportTemplateSource } from './importTemplateTypes'
 import { parseQuestions, type ExtractedQuestion } from './import'
+import { isNativeSecureStore, readSecureDocument, writeSecureDocument } from '../security/secureStore'
 
 export function validateImportQuestions(raw: unknown, max = 5000): ExtractedQuestion[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > max) throw new Error(`questions 必须是包含 1–${max} 道题的数组`)
@@ -13,31 +14,157 @@ export function validateImportQuestions(raw: unknown, max = 5000): ExtractedQues
 }
 
 type ImportResult = {
-  sessionId: string; questions: ExtractedQuestion[]; createdAt: number; bytes: number
-  source?: ImportTemplateSource; templateHandled?: boolean; folderId?: number; subjectId?: number; questionIds: number[]; running: boolean
+  id: string
+  sessionId: string
+  questions: ExtractedQuestion[]
+  total: number
+  missingAnswers: number
+  createdAt: number
+  bytes: number
+  source?: ImportTemplateSource
+  batchOriginals?: Set<ExtractedQuestion>
+  templateHandled?: boolean
+  folderId?: number
+  subjectId?: number
+  questionIds: number[]
+  directKey?: string
+  startedAt?: number
+  running: boolean
+  completed: boolean
 }
 const results = new Map<string, ImportResult>()
 const MAX_BYTES = 16_000_000
+const MAX_RECEIPTS = 128
+const TTL_MS = 60 * 60_000
+
+// 仅在开始入库后持久化。解析预览仍仅在内存中保留一小时。
+const RECOVERY_MS = 7 * 24 * TTL_MS
+const expired = (item: ImportResult, now: number) =>
+  now - (item.startedAt ?? item.createdAt) > (item.folderId == null ? TTL_MS : RECOVERY_MS)
+type StoredImport = Omit<ImportResult, 'batchOriginals'> & { originalIndices?: number[] }
+let loaded: Promise<void> | undefined
+
+export function restoreImportJournal() {
+  if (loaded) return loaded
+  loaded = readSecureDocument<StoredImport[]>('agent_imports').then(entries => {
+    for (const { originalIndices, ...item } of entries || []) {
+      if (results.has(item.id) || expired(item, Date.now())) continue
+      const batchOriginals = originalIndices && new Set(originalIndices.map(i => item.questions[i]!))
+      results.set(item.id, { ...item, running: false, batchOriginals })
+    }
+  }).catch(error => { loaded = undefined; throw error })
+  return loaded
+}
+
+export async function saveImportJournal() {
+  await restoreImportJournal()
+  const entries: StoredImport[] = []
+  for (const { batchOriginals, ...item } of results.values()) {
+    if (item.folderId == null || expired(item, Date.now())) continue
+    const originalIndices = batchOriginals && item.questions.flatMap((q, i) => batchOriginals.has(q) ? [i] : [])
+    entries.push({ ...item, running: false, originalIndices })
+  }
+  await writeSecureDocument('agent_imports', entries)
+}
 
 export const clearQuestionImportResults = (sessionId: string) => {
-  for (const [id, item] of results) if (item.sessionId === sessionId && !item.running) results.delete(id)
+  const remove = () => {
+    let dirty = false
+    for (const [id, item] of results) {
+      if (item.sessionId !== sessionId) continue
+      results.delete(id)
+      if (item.folderId != null) dirty = true
+    }
+    return dirty
+  }
+  const dirty = remove()
+  if (loaded || (typeof window !== 'undefined' && isNativeSecureStore())) {
+    return restoreImportJournal().then(() => (remove() || dirty) ? saveImportJournal() : undefined)
+  }
+}
+
+// 同一目标的跨轮重试复用批次。新目标允许有意再次导入相同原文。
+export async function directImportKey(goal: string, questions: ExtractedQuestion[], folder: number, subject?: number) {
+  const source = JSON.stringify([goal, folder, subject, questions])
+  if (!crypto.subtle) {
+    // 浏览器预览没有加密存储。桌面端不能把整批题目当作摘要写进回执。
+    if (typeof window !== 'undefined' && isNativeSecureStore()) throw new Error('暂时无法生成导入批次摘要，尚未写入题目')
+    return source
+  }
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
+}
+export function existingQuestionBatch(sessionId: string, key: string) {
+  return [...results.values()].find(item => item.sessionId === sessionId && item.directKey === key && !expired(item, Date.now()))
+}
+
+// 完成后只保留幂等回执和可单独保存的算法。模板处理失败时仍允许用原引用重试。
+export function compactQuestionImport(item: ImportResult) {
+  if (item.completed || item.questionIds.length !== item.total || (item.source && !item.templateHandled)) return
+  item.completed = true
+  item.questions = []
+  item.questionIds = []
+  item.batchOriginals?.clear()
+  item.bytes = (item.source?.code.length || 0) * 2
+}
+
+function reserveImportSlot(sessionId: string, bytes: number, batch: boolean) {
+  const now = Date.now()
+  const receipts: string[] = []
+  let activeBytes = 0, receiptBytes = 0, active = 0, inSession = 0
+  for (const [id, item] of results) {
+    if (!item.running && expired(item, now)) {
+      results.delete(id)
+      continue
+    }
+    if (!item.running) compactQuestionImport(item)
+    if (item.completed && !item.running) {
+      receipts.push(id)
+      receiptBytes += item.bytes
+    } else {
+      active++
+      activeBytes += item.bytes
+      // 脚本暂存满额时仍允许分批写入，两者共享全局条数和内存上限。
+      if (item.sessionId === sessionId && Boolean(item.batchOriginals) === batch) inSession++
+    }
+  }
+  // 仅回收最旧的已完成记录，不能挤掉正在保存或可续传的部分结果。
+  if (active >= 32 || inSession >= 8) throw new Error('待导入结果过多，请先保存已有结果或清理该对话')
+  if (activeBytes + bytes > MAX_BYTES) throw new Error('待导入结果过大，请先保存已有结果或分段处理')
+  for (const id of receipts) {
+    if (results.size - active <= MAX_RECEIPTS && activeBytes + receiptBytes + bytes <= MAX_BYTES) break
+    receiptBytes -= results.get(id)!.bytes
+    results.delete(id)
+  }
+}
+
+function stageImport(sessionId: string, questions: ExtractedQuestion[], source?: ImportTemplateSource, batchOriginals?: Set<ExtractedQuestion>) {
+  const bytes = (JSON.stringify(questions).length + (source?.code.length || 0)) * 2
+  if (bytes > 4_000_000) throw new Error('解析结果过大，请分段处理')
+  reserveImportSlot(sessionId, bytes, Boolean(batchOriginals))
+  const staged: ImportResult = {
+    id: crypto.randomUUID(), sessionId, questions, total: questions.length,
+    missingAnswers: questions.filter(item => !item.answer).length, source, batchOriginals,
+    createdAt: Date.now(), bytes, questionIds: [], running: false, completed: false,
+  }
+  results.set(staged.id, staged)
+  return staged
+}
+
+export function stageQuestionBatch(sessionId: string, questions: ExtractedQuestion[], material: string) {
+  const compact = (text: string) => text.normalize('NFKC').replace(/\s+/g, '')
+  const text = compact(material)
+  // 只记录本轮材料中匹配的无答案原题，续传时不再使用新一轮的附件或工具结果推断。
+  const originals = questions.filter(item => !item.answer && text.includes(compact(item.question)))
+  return stageImport(sessionId, questions, undefined, new Set(originals))
 }
 
 export function stageQuestionImport(sessionId: string, raw: unknown, source?: ImportTemplateSource) {
   const questions = validateImportQuestions(raw)
-  const bytes = (JSON.stringify(questions).length + (source?.code.length || 0)) * 2
-  if (bytes > 4_000_000) throw new Error('解析结果过大，请分段处理')
-  for (const [id, item] of results) if (!item.running && Date.now() - item.createdAt > 60 * 60_000) results.delete(id)
-  const used = [...results.values()].reduce((sum, item) => sum + item.bytes, 0)
-  // 不静默丢弃已保存一部分的检查点；容量不足时让调用方分段或清理会话。
-  if (results.size >= 32 || used + bytes > MAX_BYTES || [...results.values()].filter(item => item.sessionId === sessionId).length >= 8) {
-    throw new Error('待导入结果过多，请先保存已有结果或清理该对话')
-  }
-  const resultId = crypto.randomUUID()
-  results.set(resultId, { sessionId, questions, source, createdAt: Date.now(), bytes, questionIds: [], running: false })
+  const staged = stageImport(sessionId, questions, source)
   return {
-    result_id: resultId, count: questions.length,
-    missing_answers: questions.filter(item => !item.answer).length,
+    result_id: staged.id, count: questions.length,
+    missing_answers: staged.missingAnswers,
     preview: questions.slice(0, 2).map(item => ({ question: item.question.slice(0, 240), options: item.options?.slice(0, 360), answer: item.answer.slice(0, 120) })),
     saved: 0, template_saved: Boolean(source?.templateId), template_id: source?.templateId,
     next: source?.templateId
@@ -48,8 +175,8 @@ export function stageQuestionImport(sessionId: string, raw: unknown, source?: Im
 
 export function questionImportResult(sessionId: string, id: string) {
   const item = results.get(id)
-  if (!item || item.sessionId !== sessionId || (!item.running && Date.now() - item.createdAt > 60 * 60_000)) {
-    throw new Error('解析结果不存在、已过期或不属于当前对话，请重新运行脚本')
+  if (!item || item.sessionId !== sessionId || (!item.running && expired(item, Date.now()))) {
+    throw new Error('解析结果不存在、已过期或不属于当前对话，请先核对已入库的题目再重新解析，避免重复导入')
   }
   return item
 }

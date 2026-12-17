@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,9 +23,12 @@ const walk = (dir: string, out: string[] = []) => {
 }
 
 describe('browser tool names', () => {
-  it('模型能看见的 browser_* 都是已注册工具', () => {
+  it('模型能看见的 browser_* 都是已注册工具', async () => {
+    vi.stubGlobal('navigator', { platform: 'Win32' })
+    vi.resetModules()
+    const windowsTools = await import('../../src/services/agent/toolDefs/browserPrimitiveTools').finally(() => vi.unstubAllGlobals())
     const registered = new Set(
-      [...BROWSER_PRIMITIVE_TOOLS.map((tool) => tool.function.name), ...WEBSITE_HOST_TOOLS.map(tool => tool.function.name)],
+      [...windowsTools.BROWSER_PRIMITIVE_TOOLS.map(tool => tool.function.name), ...WEBSITE_HOST_TOOLS.map(tool => tool.function.name)],
     )
     const allow = new Set([
       'browser_id',

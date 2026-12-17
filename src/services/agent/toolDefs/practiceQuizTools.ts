@@ -34,7 +34,7 @@ export const PRACTICE_QUIZ_TOOLS = [
         properties: {
           folder_id: { type: 'integer', description: '本地题库目标文件夹 Id；沿用上下文，未知时先查目录并自行选择或创建，不要求用户指定' },
           folder_name: { type: 'string', description: '文件夹名称，不知道 Id 时可用' },
-          result_id: { type: 'string', description: '当前会话 run_file_script 返回的解析结果，传此字段时不传 questions' },
+          result_id: { type: 'string', description: '当前会话 run_file_script 的解析结果，或 save_questions 未完成时返回的续传引用。沿用原目录，不要重发 questions。' },
           questions: {
             type: 'array', minItems: 1, maxItems: 20,
             items: {

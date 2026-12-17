@@ -54,6 +54,7 @@ export {
   runningChatCount,
   selectChat,
   setChatListCollapsed,
+  setChatSkipHistoryImages,
   setChatStudySubject,
   stopBrowserAgent,
   stopChat,

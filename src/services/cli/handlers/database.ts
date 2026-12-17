@@ -7,7 +7,11 @@ export const folderHandlers = {
   'folders.list': async () => invoke('get_folders'),
   'folders.add': async p => ({ id: await invoke('add_folder', { name: requiredText(p.name, 'name'), parentId: p.parentId || 0 }) }),
   'folders.rename': async p => { await invoke('rename_folder', { id: p.id, newName: requiredText(p.name, 'name') }); return { id: p.id, saved: true } },
-  'folders.delete': async p => { await invoke('delete_folder', { id: p.id, deleteQuestions: p.deleteQuestions ?? false }); return { id: p.id, saved: true } },
+  'folders.delete': async (p, context) => {
+    const { deleteQuestionFolder } = await import('../../agent/folderDeletion')
+    const result = await deleteQuestionFolder(p.id, undefined, p.deleteQuestions === true, { cliConfirmed: p.confirm, assertActive: context.assertActive })
+    return { ...result, saved: true }
+  },
 } satisfies CliHandlerGroup<'folders'>
 export const questionHandlers = {
   'questions.list': async p => invoke('get_paginated_questions', { ...pageArgs(p), importance: null, mastery: null, difficulty: null }),

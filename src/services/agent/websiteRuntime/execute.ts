@@ -20,7 +20,8 @@ const objectSchema = (properties: Record<string, unknown>, required: string[] = 
 })
 const string = { type: 'string' }
 const target = { ref: string }
-const clickEffect = { type: 'string', enum: ['interact', 'draft', 'submit', 'accept_terms'] }
+const effect = { type: 'string', enum: ['interact', 'draft', 'submit'] }
+const clickEffect = { ...effect, enum: [...effect.enum, 'accept_terms'] }
 const document = objectSchema({ frameId: string, loaderId: string, url: string }, ['frameId', 'loaderId', 'url'])
 const locator = { selector: string, nth: { type: 'integer', minimum: 1, maximum: 100 } }
 const element = { document, ...locator }
@@ -33,9 +34,9 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'resource.read': { scoped: true, mutates: false, schema: objectSchema({ id: string, offset: { type: 'integer', minimum: 0, maximum: 1048576 }, length: { type: 'integer', minimum: 1, maximum: 8192 } }, ['id', 'offset', 'length']) },
   'browser.observe': { tool: 'browser_get_page', mutates: false, schema: objectSchema({}) },
   'browser.navigate': { tool: 'browser_navigate', mutates: true, schema: objectSchema({ url: string }, ['url']) },
-  'browser.click': { tool: 'browser_click', mutates: true, schema: objectSchema(target, ['ref']) },
+  'browser.click': { tool: 'browser_click', mutates: true, schema: objectSchema({ ...target, effect: clickEffect }, ['ref']) },
   'browser.fill': { tool: 'browser_type', mutates: true, schema: objectSchema({ ...target, text: string }, ['ref', 'text']) },
-  'browser.press': { tool: 'browser_press', mutates: true, schema: objectSchema({ key: { type: 'string', enum: ['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] } }, ['key']) },
+  'browser.press': { tool: 'browser_press', mutates: true, schema: objectSchema({ effect, key: { type: 'string', enum: ['Enter', 'Tab', 'Escape', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] } }, ['key']) },
   'browser.scroll': { tool: 'browser_scroll', mutates: true, schema: objectSchema({ amount: { type: 'integer', minimum: -10000, maximum: 10000 } }, ['amount']) },
   'browser.wait': { mutates: false, schema: objectSchema({ ms: { type: 'integer', minimum: 0, maximum: 30000 } }, ['ms']) },
   'page.wait': { mutates: false, schema: objectSchema({ timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['timeoutMs']) },

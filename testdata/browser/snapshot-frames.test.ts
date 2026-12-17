@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { buildLocateBoxScript } from '../../src/services/browser/engine/locate'
 import { formatAriaSnapshot, SNAPSHOT_SCRIPT, type SnapFrameInfo } from '../../src/services/browser/engine/snapshot'
 import type { PageRef } from '../../src/services/browser/engine/refs'
+import { nativeCollector } from './nativeCollector'
 
 const install = (win: DOMWindow) => {
   win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
@@ -41,6 +42,33 @@ describe('多层 iframe 快照', () => {
       expect(task.locator.by).toBe('css')
       expect(task.locator.value).toContain('[title="Listening skills"]')
       expect(dom.window.document.querySelector(task.locator.value)).toBe(dom.window.document.querySelector('.pc-task'))
+    } finally { dom.window.close() }
+  })
+
+  it('给系统 WebView 和 CEF 快照中无文字的头像下拉区分配可悬停引用', () => {
+    const dom = new JSDOM(`<!doctype html><body>
+      <a href="/profile" role="menuitem">个人中心</a>
+      <div class="ant-dropdown-trigger header-user-trigger">
+        <div class="Header_avatar__test"><img alt=""></div>
+      </div>
+      <div id="more" aria-haspopup="menu" title="更多"></div>
+      <button aria-haspopup="menu">其他操作</button>
+      <div aria-hidden="true"><div class="ant-dropdown-trigger"><div class="avatar"></div></div></div>
+      <div class="avatar"><img alt=""></div>
+    </body>`, { url: 'https://fixture.example/', runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      const nativeRefs: PageRef[] = dom.window.eval(nativeCollector('COLLECT_DOM'))
+      const browserRefs: PageRef[] = dom.window.eval(SNAPSHOT_SCRIPT).refs
+      for (const refs of [browserRefs, nativeRefs]) {
+        const menu = refs.filter(ref => ref.name === '账户菜单')
+        expect(menu).toHaveLength(1)
+        expect(menu[0].locator.by).toBe('css')
+        expect(dom.window.document.querySelector(menu[0].locator.value)).toBe(dom.window.document.querySelector('.header-user-trigger'))
+        expect(refs.filter(ref => ref.name === '更多')).toHaveLength(1)
+        expect(refs.filter(ref => ref.name === '其他操作')).toHaveLength(1)
+        expect(refs.some(ref => ref.name === '个人中心')).toBe(true)
+      }
     } finally { dom.window.close() }
   })
 

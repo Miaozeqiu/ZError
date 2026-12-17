@@ -2,9 +2,10 @@ import { expect, it, vi } from 'vitest'
 import type { AgentChatMessage } from '../../src/services/agent/chatTypes'
 import { newRun, traceRun } from '../../src/services/agent/core/run'
 import { normalizeToolMessage } from '../../src/services/agent/toolMessage'
-import { assistantTurnToHistory } from '../../src/services/agent/modelHistory'
+import { assistantTurnToHistory, buildModelHistory, messageHistoryText } from '../../src/services/agent/modelHistory'
+import { estimateContextTokens } from '../../src/services/model/contextBudget'
 vi.mock('../../src/services/agent/chat', () => ({ isFileAttachment: () => false, isImageAttachment: () => false }))
-import { assistantTimeline } from '../../src/views/agentChat/threadDisplay'
+import { assistantTimeline, threadTurns } from '../../src/views/agentChat/threadDisplay'
 
 const legacy = (): AgentChatMessage => {
   const id = 'b72d8bcc-995f-45d2-8a5b-da18f8212de7'
@@ -55,4 +56,39 @@ it('新工具消息只呈现活动，不把网页 HTML 交给 Markdown 渲染', 
   }] }
   expect(assistantTimeline(message)).toMatchObject([{ type: 'step' }])
   expect(assistantTurnToHistory(message).at(-1)).toMatchObject({ role: 'tool', content: old.content })
+})
+
+it('连续命令行读题只投影简短回执，原始题目仍存于本地记录', () => {
+  const payload = '一段题目材料和选项'.repeat(120)
+  const rows: AgentChatMessage[] = Array.from({ length: 25 }, (_, i) => ({
+    ...legacy(), id: `course-${i}`, kind: 'tool', content: '', status: 'done',
+    steps: [{
+      id: `step-${i}`, kind: 'tool', name: 'browser_site_example__lesson_exercise', label: '读取题目', status: 'done', startedAt: 1,
+      arguments: JSON.stringify({ material: payload }),
+      result: JSON.stringify({ ok: true, result: { title: '专项阅读', progress: '已完成', material: payload } }),
+    }],
+  }))
+  const projected = buildModelHistory(rows)
+  const replay = rows.flatMap(row => assistantTurnToHistory(row))
+  expect(projected).toHaveLength(1)
+  expect(projected[0].content).toContain('25 次操作')
+  expect(projected[0].content).toContain('专项阅读 · 已完成')
+  expect(projected[0].content).not.toContain(payload)
+  expect(messageHistoryText(rows[0])).not.toContain(payload)
+  expect(rows[0].steps[0].result).toContain(payload)
+  expect(estimateContextTokens(projected)).toBeLessThan(estimateContextTokens(replay) / 20)
+})
+
+it('时间线保留两个文件的独立查询结果，折叠组统计正确', () => {
+  const message: AgentChatMessage = {
+    ...legacy(), content: '', run: undefined,
+    steps: [
+      { id: 'a', name: 'get_file_info', label: 'a.csv', startedAt: 1, status: 'done' },
+      { id: 'b', name: 'get_file_info', label: 'b.csv', startedAt: 2, status: 'failed' },
+    ],
+  }
+  expect(threadTurns([message])[0].timeline).toMatchObject([
+    { type: 'step', step: { id: 'a', status: 'done' }, groupHead: { entries: [{ step: { id: 'a' } }, { step: { id: 'b' } }], failed: 1 } },
+    { type: 'step', step: { id: 'b', status: 'failed' } },
+  ])
 })

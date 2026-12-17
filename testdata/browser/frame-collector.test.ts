@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs'
 import { JSDOM, type DOMWindow } from 'jsdom'
 import { describe, expect, it } from 'vitest'
+import { nativeCollector } from './nativeCollector'
 
 // 测运行时实际使用的脚本，避免只验证另一份 TS 快照实现。
-const rust = readFileSync('src-tauri/src/cef/browser.rs', 'utf8')
-const collector = rust.split('const COLLECT_FRAMES: &str = r#"')[1].split('"#;')[0]
+const collector = nativeCollector('COLLECT_FRAMES')
 const install = (win: DOMWindow) => {
   Object.defineProperty(win.document, 'readyState', { configurable: true, get: () => 'complete' })
   win.HTMLElement.prototype.getBoundingClientRect = function () {

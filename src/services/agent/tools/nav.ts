@@ -16,6 +16,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     currentUrl,
     graphUrlOf,
     liveHref,
+    syncPeekedUrl,
     notePageProbe,
     readBrowserPage,
     getBrowserState,
@@ -39,6 +40,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     const state = await getBrowserState(browserId).catch(() => null)
     const item = listAppBrowsers().find((browser) => browser.id === browserId)
     const url = String(state?.url || item?.url || '')
+    if (state?.url) syncPeekedUrl?.(browserId, url)
     const graphUrl = await graphUrlOf(browserId, url)
     const { siteGraphAgentSnap } = await import('../../browser/siteGraph')
     await experienceHostForPage(url).catch(() => undefined)
@@ -140,6 +142,10 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       })
     }
   }
+  if (name === 'browser_open_tab' || name === 'browser_close_tab') {
+    try { return JSON.stringify(await ctx.manageBrowserTab()) }
+    catch (error) { return JSON.stringify({ ok: false, reason: 'invalid', error: String(error) }) }
+  }
   if (name === 'browser_navigate') {
     const url = String(args.url || '').trim()
     if (!url) return JSON.stringify({ error: '缺少网址' })
@@ -206,6 +212,8 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         want: target,
       })
     }
+    // 工具目录从当前标签网址装配。导航已确认后同步地址，避免下一轮仍沿用起始页。
+    syncPeekedUrl?.(browserId, landed)
     await experienceHostForPage(landed).catch(() => undefined)
     const note = pageHostOf(landed) !== pageHostOf(target)
       ? `已到同站 ${pageHostOf(landed)}，路径发生变化。请根据当前网址和页面内容核对导航结果。`

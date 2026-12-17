@@ -375,7 +375,8 @@
                 </div>
                 <div v-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-thinking" role="status">正在监控视频，等待完成后继续任务</div>
                 <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
-                <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
+                <div v-if="message.status === 'done' && message.taskOutcome === 'incomplete'" class="chat-stopped" role="status">任务未全部完成，可继续处理</div>
+                <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'steer' ? '已按补充要求调整任务' : message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
                 <template v-if="message.error && hasTurnError(message)">
                   <div class="chat-error">{{ message.error }}</div>
                   <ModelResponseHint :message="message.error" />
@@ -520,7 +521,7 @@ const hasTurnFooter = (message: AgentChatMessage) => Boolean(
   hasTurnError(message)
   || message.importTemplateOffers?.length || homeworkByMessage.value.has(message.id)
   || (message.content.trim() && fallbackQuizCards(message).length)
-  || (message.status === 'done' && message.taskOutcome === 'blocked')
+  || (message.status === 'done' && (message.taskOutcome === 'blocked' || message.taskOutcome === 'incomplete'))
   || (message.status === 'streaming' && (loginRequest.value || waitingForWebsiteVerification.value || message.awaitingVideo
     || (message.run?.status !== 'waiting_user' && activeModelRequests.has(message.id))))
 )

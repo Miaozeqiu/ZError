@@ -39,7 +39,7 @@ export const CLI_METHODS = {
   'server.start': command('按网络配置启动题库 HTTP 服务'),
   'server.stop': command('停止题库 HTTP 服务'),
   'agent.list': command('对话列表与任务状态'),
-  'agent.run': command('发送任务，返回对话 ID', { text, sessionId: text }, ['text']),
+  'agent.run': command('发送任务，file 可附加本地文档，返回对话 ID', { text, sessionId: text, file: text }, ['text']),
   'agent.status': command('对话状态；messageId 指定要查询的任务', { id: text, messageId: text }, ['id']),
   'agent.confirm_submission': command('核对当前任务的单次网站提交卡后确认提交。仅适用于 agent.status 返回的待确认网站提交。', {
     id: text, messageId: text, approvalId: text, confirm: { type: 'boolean', enum: [true] },
@@ -58,11 +58,11 @@ export const CLI_METHODS = {
   'browser.state': command('标签页状态', { id: text }, ['id']),
   'browser.show': command('在前台显示指定对话的当前标签，不新建或导航', { id: text, sessionId: text }, ['id', 'sessionId']),
   'websites.list': command('已安装的网站经验'),
-  'websites.install': command('从 Open 安装网址对应的经验', { url: text }, ['url']),
+  'websites.install': command('安装网址对应的经验。指定 host 时，将 url 作为该网站的经验 JSON 地址', { url: text, host: text }, ['url']),
   'websites.refresh': command('更新已安装的网站经验', { host: text }, ['host']),
   'websites.remove': command('移除网站及其本地配置、账号与经验；默认必需仓库受保护', { host: text, confirm: { type: 'boolean', enum: [true] } }, ['host', 'confirm']),
   'tools.list': command('工具目录与参数；网站工具按网址加载', { url: text }),
-  'tools.run': command('直接执行工具，复用对话、审批和操作校验，返回任务 ID', { name: text, args: { type: 'object' }, sessionId: text }, ['name', 'args']),
+  'tools.run': command('直接执行工具，删除目录或科目须传对应 ID 和顶层 confirm=true，返回任务 ID', { name: text, args: { type: 'object' }, sessionId: text, file: text, confirm: {type:'boolean', enum:[true]} }, ['name', 'args']),
   'tools.result': command('读取完整工具结果；大于 2 MiB 时返回明确错误', { id: text, messageId: text }, ['id']),
 } as const
 
@@ -83,11 +83,22 @@ export type CliHandler<M extends CliMethod> = (params: CliParams<M>, context: Cl
 export type CliHandlers = { [M in CliMethod]: CliHandler<M> }
 export type CliHandlerGroup<P extends string> = Pick<CliHandlers, Extract<CliMethod, `${P}.${string}`>>
 
+export function validateCliToolScope(p: CliParams<'tools.run'>) {
+  const target = p.name === 'delete_folder' ? 'folder_id' : p.name === 'delete_subject' ? 'subject_id' : null
+  if (target && (p.confirm !== true || !Number.isSafeInteger(p.args[target]) || Number(p.args[target]) < 1)) {
+    throw new Error(`删除操作需要明确的 ${target} 和命令顶层 confirm=true`)
+  }
+  if (p.file !== undefined && (!['get_file_info','read_range','run_file_script'].includes(p.name) || p.args.file_id != null || p.args.path != null)) {
+    throw new Error('file 只能显式附加给文档读取工具，不能与 file_id 或路径混用')
+  }
+}
+
 export function validateCliRequest(method: string, params: unknown): asserts method is CliMethod {
   if (!Object.hasOwn(CLI_METHODS, method)) throw new Error('未知 CLI 方法，请运行 zerror methods')
   const entry = CLI_METHODS[method as keyof typeof CLI_METHODS]
   const error = validateToolCall([{ type: 'function', function: { name: method, parameters: entry.parameters } }], { name: method, arguments: JSON.stringify(params) })
   if (error) throw new Error(error)
+  if (method === 'tools.run') validateCliToolScope(params as CliParams<'tools.run'>)
 }
 
 export const safeCliOutput = (value: unknown): unknown => {

@@ -4,7 +4,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::Duration,
 };
-use tauri::{LogicalPosition, LogicalSize, Rect, Webview};
+use tauri::{LogicalPosition, LogicalSize, Manager, Rect, Webview};
 use tokio::sync::oneshot;
 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::EnableWindow};
@@ -12,6 +12,61 @@ use windows_core::{Interface, PCWSTR};
 use zeroize::Zeroizing;
 
 use crate::browser_geometry::{PAGE_H, PAGE_W};
+
+pub(crate) async fn install_dialog_handler(view: &Webview, id: String) -> Result<(), String> {
+    use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::*, ScriptDialogOpeningEventHandler};
+    use windows_core::PWSTR;
+    struct HeldDialog(ICoreWebView2Deferral);
+    impl Drop for HeldDialog {
+        fn drop(&mut self) { let _ = unsafe { self.0.Complete() }; }
+    }
+    let app = view.app_handle().clone();
+    let (send, receive) = oneshot::channel();
+    view.with_webview(move |platform| {
+        let result = (|| unsafe {
+            let core = platform.controller().CoreWebView2()?;
+            core.Settings()?.SetAreDefaultScriptDialogsEnabled(crate::browser_control::user_input_allowed(&id))?;
+            let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()); };
+                let mut kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT;
+                let mut uri = PWSTR::null();
+                let mut message = PWSTR::null();
+                let mut initial = PWSTR::null();
+                args.Kind(&mut kind)?;
+                args.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                args.Message(&mut message)?;
+                let message = take_pwstr(message);
+                let name = match kind {
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM => "confirm",
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT => "prompt",
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => "beforeunload",
+                    _ => "alert",
+                };
+                if name == "prompt" { args.DefaultText(&mut initial)?; }
+                let initial = take_pwstr(initial);
+                let held = HeldDialog(args.GetDeferral()?);
+                crate::browser_events::open_dialog(&app, &id, name, &uri, &message, &initial,
+                    Box::new(move |accept, value| {
+                        let _held = held;
+                        if accept {
+                            if name == "prompt" {
+                                let text: Vec<u16> = value.encode_utf16().chain([0]).collect();
+                                args.SetResultText(PCWSTR(text.as_ptr())).map_err(|error| error.to_string())?;
+                            }
+                            args.Accept().map_err(|error| error.to_string())?;
+                        }
+                        Ok(())
+                    }));
+                Ok(())
+            }));
+            core.add_ScriptDialogOpening(&handler, &mut 0i64)?;
+            Ok::<_, windows_core::Error>(())
+        })().map_err(|error| error.to_string());
+        let _ = send.send(result);
+    }).map_err(|error| error.to_string())?;
+    receive.await.map_err(|error| error.to_string())?
+}
 
 pub(crate) async fn call(
     webview: &Webview,
@@ -199,6 +254,10 @@ pub(crate) async fn refresh_browser_input(webview: &Webview, id: String) -> Resu
     let (send, receive) = oneshot::channel();
     webview
         .with_webview(move |platform| {
+            let settings = unsafe { platform.controller().CoreWebView2().and_then(|core| core.Settings()) };
+            if let Ok(settings) = settings {
+                let _ = unsafe { settings.SetAreDefaultScriptDialogsEnabled(crate::browser_control::user_input_allowed(&id)) };
+            }
             let result = browser_host(&platform).map(|host| {
                 let preview = presentations()
                     .lock()

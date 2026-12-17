@@ -171,6 +171,23 @@ describe('站点 Skill 写入的真实工具入口', () => {
     expect(await run('新内容')).toMatchObject({ denied: true, id: 'site-learn', path })
     expect(api.write).not.toHaveBeenCalled()
   })
+  it('先确认策略下，真实确认队列等到用户明确允许才写入本站经验', async () => {
+    const approval = await vi.importActual<typeof import('../../src/services/agent/agentApproval')>('../../src/services/agent/agentApproval')
+    api.approve.mockImplementationOnce(approval.requestAgentApproval)
+    vi.useFakeTimers()
+    try {
+      const task = run('本次新增的经验')
+      await vi.waitFor(() => expect(approval.pendingAgentApproval('chat')?.detail).toContain(path))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(api.write).not.toHaveBeenCalled()
+      approval.resolveAgentApproval('chat', approval.pendingAgentApproval('chat')!.id, true)
+      await expect(task).resolves.toMatchObject({ ok: true })
+      expect(api.write).toHaveBeenCalledExactlyOnceWith('site-learn', path, '本次新增的经验', 'revision:1')
+    } finally {
+      approval.cancelApprovalsForSession('chat')
+      vi.useRealTimers()
+    }
+  })
   it('真实 finish 入口无需学习声明或读取经验即可完成', async () => {
     vi.mocked(collectFinishEvidence).mockResolvedValue({ url: 'https://www.zjooc.cn/work' })
     vi.mocked(judgeFinish).mockReturnValue({ ok: true, status: 'done', summary: '任务已提交' })

@@ -1,5 +1,7 @@
 import type { ImportTaskStep } from '../app/importTasks'
-import type { AgentChatMessage, AgentTranscriptItem } from './chatTypes'
+import type { AgentChatAttachment, AgentChatMessage, AgentTranscriptItem } from './chatTypes'
+import { describeFileAttachments, expandFolderTokens, isFolderAttachment, isImageAttachment, parseFolderTokens } from './folderTokens'
+import { projectHistoryImages } from '../model/agentRequestContext'
 import { projectToolResult } from '../model/toolResultProjection'
 import { isWebsiteHostCommand } from './websiteRuntime/protocol'
 import { normalizeToolMessage } from './toolMessage'
@@ -124,20 +126,83 @@ export const assistantTurnToHistory = (
   return limits ? clipTranscript(out, limits) : out
 }
 
+const describeFolders = (items?: AgentChatAttachment[]) => {
+  const folders = (items || []).filter(isFolderAttachment)
+  if (!folders.length) return ''
+  const lines = folders.map((item) => {
+    const path = item.folderPath || item.folderName || item.fileName || '文件夹'
+    return `- ${path}（folder_id=${item.folderId}）`
+  })
+  return `\n\n指定文件夹：\n${lines.join('\n')}`
+}
+
+export const modelUserContent = (text: string, items?: AgentChatAttachment[]) => {
+  const expanded = expandFolderTokens(text, items)
+  const mentioned = new Set(parseFolderTokens(text).map((item) => item.folderId))
+  const extra = (items || []).filter((item) => (
+    isFolderAttachment(item)
+    && item.folderId != null
+    && !mentioned.has(item.folderId)
+  ))
+  return `${expanded}${describeFolders(extra)}${describeFileAttachments(items)}`
+}
+
+const toMultimodalUserContent = (text: string, items?: AgentChatAttachment[]) => {
+  const modelPrompt = modelUserContent(text, items)
+  const images = (items || []).filter((item) => isImageAttachment(item) && item.imageUrl)
+  if (!images.length) return modelPrompt
+  return [
+    ...images.map((item) => ({
+      type: 'image_url',
+      image_url: { url: item.imageUrl, detail: 'high' },
+    })),
+    { type: 'text', text: modelPrompt },
+  ]
+}
+
+const directToolSummary = (message: AgentChatMessage) => {
+  const step = message.steps.at(-1)
+  if (!step) return `- 命令行任务 · ${message.status} · 消息ID ${message.id}`
+  let details = ''
+  try {
+    const result = JSON.parse(step.result || '{}')?.result
+    details = [result?.title, result?.progress, result?.next, result?.status]
+      .filter(value => typeof value === 'string')
+      .map(value => clipToolText(value.replace(/\s+/g, ' '), 70)).join(' · ')
+  } catch { /* 原回执仍可从本地历史检索。 */ }
+  return `- ${step.name} · ${step.status}${details ? ' · ' + details : ''} · 消息ID ${message.id}`
+}
+
+// 浮层估算和实际请求都从这一份历史副本生成，当前输入由发送流程单独追加。
 export const buildModelHistory = (
   messages: AgentChatMessage[],
-  mapUser?: (message: AgentChatMessage) => unknown,
+  skipHistoryImages = false,
 ): ModelHistoryItem[] => {
   const assistantAt = messages
-    .map((message, index) => (message.role === 'assistant' ? index : -1))
+    .map((message, index) => (message.role === 'assistant' && message.kind !== 'tool' ? index : -1))
     .filter((index) => index >= 0)
   const recentStart = assistantAt.length <= RECENT_ASSISTANT_TURNS
     ? 0
     : assistantAt[assistantAt.length - RECENT_ASSISTANT_TURNS]
   const out: ModelHistoryItem[] = []
+  let directCount = 0
+  let recentDirect: AgentChatMessage[] = []
+  const flushDirect = () => {
+    if (!directCount) return
+    const lines = recentDirect.map(directToolSummary)
+    out.push({ role: 'assistant', content: [`【命令行工具记录】${directCount} 次操作。使用对话历史工具查看完整回执。`, ...lines].join('\n') })
+    directCount = 0
+    recentDirect = []
+  }
   messages.forEach((message, index) => {
+    if (message.role === 'assistant' && message.kind === 'tool') {
+      directCount++
+      recentDirect = [...recentDirect.slice(-2), message]
+      return
+    }
+    flushDirect()
     if (message.role === 'user') {
-      const content = mapUser ? mapUser(message) : (message.modelContent || message.content)
+      const content = toMultimodalUserContent(`【消息ID：${message.id}】\n${message.modelContent || message.content}`, message.attachments)
       if (content) out.push({ role: 'user', content })
       return
     }
@@ -146,7 +211,8 @@ export const buildModelHistory = (
       ? { args: TOOL_ARGS_KEEP, result: TOOL_RESULT_KEEP }
       : { args: TOOL_ARGS_OLD, result: TOOL_RESULT_OLD }))
   })
-  return out
+  flushDirect()
+  return skipHistoryImages ? projectHistoryImages(out, 0) : out
 }
 
 const transcriptAsText = (items: AgentTranscriptItem[]) => {
@@ -171,6 +237,7 @@ const transcriptAsText = (items: AgentTranscriptItem[]) => {
 }
 
 export const messageHistoryText = (message: AgentChatMessage) => {
+  if (message.kind === 'tool') return directToolSummary(message)
   message = normalizeToolMessage(message)
   if (message.transcript?.length) {
     const spoken = String(message.content || '').trim()

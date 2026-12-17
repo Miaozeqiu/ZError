@@ -11,10 +11,13 @@ describe('持久网站流程检查点', () => {
     await Promise.all([store.save(entry()), store.save(entry('two', 'other-chat'))])
     store = createWebsiteCheckpointStore(io)
     expect(await store.list('chat')).toEqual([entry()])
+    expect(await store.sessionIds()).toEqual(new Set(['chat', 'other-chat']))
     await store.removeSession('chat')
+    expect(await store.sessionIds()).toEqual(new Set(['other-chat']))
     expect(await store.list('other-chat')).toEqual([entry('two', 'other-chat')])
     await store.removeHost('academy.example')
     expect(document.entries).toEqual([])
+    expect(await store.sessionIds()).toEqual(new Set())
     expect(sameWorkflowInput({ a: 1, b: { x: 2 } }, { b: { x: 2 }, a: 1 })).toBe(true)
   })
   it('自动提交只跟随同一流程及版本，运行包状态无法扩大授权', async () => {

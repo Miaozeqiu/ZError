@@ -8,13 +8,19 @@ mod browser_theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod browser_login;
 pub mod browser_control;
+mod browser_cursor;
 pub mod browser_geometry;
+mod browser_keys;
+mod browser_pointer;
+mod browser_events;
 #[cfg(target_os = "macos")]
 pub mod cdp_client;
 #[cfg(target_os = "macos")]
 pub mod cef;
 #[cfg(target_os = "macos")]
 pub mod cef_runtime;
+#[cfg(target_os = "macos")]
+mod macos_webview;
 #[cfg(target_os = "macos")]
 mod macos_wheel;
 pub mod commands;
@@ -25,6 +31,8 @@ pub mod logger;
 mod linux_elevation;
 #[cfg(target_os = "linux")]
 mod linux_documents;
+#[cfg(target_os = "linux")]
+mod linux_input;
 mod model_response;
 mod speech;
 pub mod server;
@@ -51,6 +59,7 @@ pub use commands::{
     app_update_target, can_native_updater_install, clear_macos_quarantine, clear_request_logs,
     convert_doc_to_docx, create_directory,
     fetch_image_as_base64, file_exists, get_daily_request_counts, get_request_logs, get_username,
+    grant_agent_document, read_agent_document, revoke_agent_documents,
     greet, load_cjk_system_font, open_cache_dir, open_devtools, open_url_content_window, read_config, read_doc_range,
     reveal_in_file_manager,
     read_docx_range, read_excel_headers, read_excel_range, read_file_bytes, read_file_range,
@@ -194,9 +203,9 @@ pub fn run() {
         .manage(speech::Speech::default())
         .invoke_handler(tauri::generate_handler![
             speech::speech_prepare,
+            speech::speech_transcribe_media,
             speech::speech_record,
             speech::speech_stop,
-            speech::speech_transcribe_media,
             speech::synthesis::speech_synthesize,
             crate::cli::broker::cli_connect,
             crate::cli::broker::cli_take,
@@ -225,6 +234,9 @@ pub fn run() {
             request_admin_elevation,
             read_file_text,
             read_file_bytes,
+            grant_agent_document,
+            read_agent_document,
+            revoke_agent_documents,
             stat_local_file,
             read_excel_headers,
             read_excel_range,
@@ -309,6 +321,7 @@ pub fn run() {
             delete_question,
             delete_questions,
             clear_folder_questions,
+            preview_folder_deletion,
             delete_folder,
             rename_folder,
             move_folder,
@@ -333,6 +346,7 @@ pub fn run() {
             crate::app_browser::browser_engine,
             crate::app_browser::browser_capabilities,
             crate::app_browser::browser_protocol,
+            crate::app_browser::browser_user_dialog,
             crate::browser_control::browser_control_register,
             crate::browser_control::browser_control_set,
             crate::app_browser::browser_screenshot,
@@ -487,6 +501,9 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             if let Ok(ref window) = _main {
+                if let Err(error) = crate::macos_webview::enable_content_process_recovery(window) {
+                    eprintln!("主界面 WebKit 崩溃恢复初始化失败：{error}");
+                }
                 if let Err(error) = crate::macos_wheel::install(window) {
                     eprintln!("Failed to install app-local wheel smoothing: {error}");
                 }

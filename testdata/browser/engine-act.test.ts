@@ -152,3 +152,16 @@ describe('uncertain clicks', () => {
     expect(invoke.mock.calls.filter(call => call[1].op === 'find_wait')).toHaveLength(0)
   })
 })
+
+it('moves to a pinned frame node without a coordinate or click fallback when the document changed', async () => {
+  invoke.mockReset().mockImplementation(async (_cmd, payload) => {
+    if (payload.op === 'find') return { ok: true, x: 20, y: 30, backend: 123, session: 'child-session', frameId: 'child', loaderId: 'document' }
+    if (payload.op === 'hover_node') return { ok: false, reason: 'invalid', retry: false, requiresRefresh: true, error: '目标 frame 文档已更换' }
+    throw new Error(`unexpected op: ${payload.op}`)
+  })
+  const { actOnBrowser } = await import('../../src/services/browser/engine/act')
+  const locator = { by: 'role' as const, value: 'button', name: '菜单', backend: 123, frameId: 'child', loaderId: 'document' }
+  expect(await actOnBrowser('b', { op: 'hover', locator })).toMatchObject({ ok: false, requiresRefresh: true })
+  expect(invoke.mock.calls.map(call => call[1].op)).toEqual(['find', 'hover_node'])
+  expect(invoke.mock.calls[1][1].args).toEqual({ backend: 123, session: 'child-session', frameId: 'child', loaderId: 'document' })
+})

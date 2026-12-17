@@ -56,11 +56,53 @@ describe('encrypted document bridge', () => {
     value.content = 'second'
     const second = store.writeSecureDocument('agent_chats', value, { ackOnly: true })
     await expect(first).resolves.toBeUndefined()
-    expect(bridge).toHaveBeenNthCalledWith(1, 'secure_document_write', { name: 'agent_chats', value: { content: 'first' }, ackOnly: true })
+    expect(bridge).toHaveBeenNthCalledWith(1, 'secure_document_write', { name: 'agent_chats_with_images', value: { content: 'first' }, ackOnly: true })
     await expect(second).rejects.toThrow('disk full')
     expect(store.secureStorageState.error).toBeTruthy()
     await store.writeSecureDocument('agent_chats', value, { ackOnly: true })
     expect(store.secureStorageState.error).toBe('')
+  })
+  it('图片只随首次提交加密，后续检查点只发送引用', async () => {
+    const store = await import('../../src/services/security/secureStore')
+    const images = { img: 'data:image/png;base64,YQ==' }
+    const sessions = [{ messages: [{ attachments: [{ imageRef: { id: 'img' } }] }] }]
+    const first = store.writeSecureDocument('agent_chats', sessions, images)
+    images.img = 'changed'
+    await first
+    expect(bridge).toHaveBeenCalledWith('secure_document_write', {
+      name: 'agent_chats_with_images', value: { sessions, images: { img: 'data:image/png;base64,YQ==' } },
+    })
+    await store.writeSecureDocument('agent_chats', sessions)
+    expect(bridge).toHaveBeenLastCalledWith('secure_document_write', { name: 'agent_chats_with_images', value: sessions })
+    await store.readSecureDocument('agent_chats')
+    expect(bridge).toHaveBeenLastCalledWith('secure_document_read', { name: 'agent_chats_with_images', legacy: null })
+  })
+  it('旧版原生端拒绝带图写入时提示重启，未知的会话格式不会被覆盖', async () => {
+    const store = await import('../../src/services/security/secureStore')
+    bridge.mockRejectedValueOnce('无效的存储名称')
+    await expect(store.writeSecureDocument('agent_chats', [], { img: 'data:image/png;base64,YQ==' })).rejects.toThrow()
+    expect(store.secureStorageState.error).toContain('版本不一致')
+    bridge.mockRejectedValueOnce('无效的存储名称')
+    await expect(store.readSecureDocument('agent_chats')).rejects.toThrow('VERSION_MISMATCH')
+    await expect(store.writeSecureDocument('agent_chats', [{ attachments: [{ imageRef: { id: 'img' } }] }])).rejects.toThrow('阻止覆盖')
+    bridge.mockResolvedValueOnce({ sessions: [] })
+    await expect(store.readSecureDocument('agent_chats')).rejects.toThrow('会话存储格式无效')
+    await expect(store.writeSecureDocument('agent_chats', [])).rejects.toThrow('阻止覆盖')
+    expect(bridge).toHaveBeenCalledTimes(3)
+  })
+  it('浏览器预览在内存还原图片，删除全部引用后清理数据', async () => {
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+    const store = await import('../../src/services/security/secureStore')
+    const images = { img: 'data:image/png;base64,YQ==' }
+    const sessions = [{ messages: [{ attachments: [{ imageRef: { id: 'img' } }] }] }]
+    await store.writeSecureDocument('agent_chats', sessions, images)
+    await store.writeSecureDocument('agent_chats', sessions)
+    expect(JSON.stringify(await store.readSecureDocument('agent_chats'))).toContain(images.img)
+    await store.writeSecureDocument('agent_chats', [])
+    await store.writeSecureDocument('agent_chats', sessions)
+    expect(JSON.stringify(await store.readSecureDocument('agent_chats'))).not.toContain(images.img)
+    expect(localStorage.length).toBe(0)
+    expect(bridge).not.toHaveBeenCalled()
   })
   it('uses session-only memory in browser previews rather than a plaintext fallback', async () => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__')

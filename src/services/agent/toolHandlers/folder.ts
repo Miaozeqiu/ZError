@@ -2,14 +2,20 @@ import { databaseService } from '../../app/database'
 import { parseDifficulty, parseImportance, parseMastery } from '../../../utils/question/questionMetrics'
 import type { ChatToolHandler } from '../toolContext'
 import {
-  clipToolResult,
   notifyFoldersChanged,
   parseQuestionIds,
-  rememberListed,
   resolveFolder,
+  resolveWriteFolder,
   summarizeQuestion,
-  withPractice,
 } from '../toolShared'
+import { questionPage, questionRange, questionText } from './questionPages'
+
+const writeParent = async (args: { parent_id?: number; parent_name?: string }, allowRoot = false) => {
+  if (allowRoot && args.parent_id === undefined && args.parent_name === undefined) return { id: 0, name: '最外层' }
+  const parent = await resolveWriteFolder(args.parent_id, args.parent_name)
+  if (!parent) throw new Error('请指定准确的父文件夹，最外层请传 parent_id=0')
+  return parent
+}
 
 export const folderToolHandlers: Record<string, ChatToolHandler> = {
   list_folders: async () => {
@@ -43,14 +49,9 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
   create_folder: async ({ args }) => {
     const name = String(args.name || '').trim()
     if (!name) return JSON.stringify({ error: '文件夹名称不能为空' })
-    let parentId = Number.isFinite(Number(args.parent_id)) ? Number(args.parent_id) : 0
-    if (args.parent_name && !Number.isFinite(Number(args.parent_id))) {
-      const parent = await resolveFolder(undefined, args.parent_name)
-      if (!parent) return JSON.stringify({ error: `没有找到父文件夹「${args.parent_name}」` })
-      parentId = parent.id
-    }
+    const parent = await writeParent(args, true)
+    const parentId = parent.id
     const id = await databaseService.createFolder(name, parentId)
-    const parent = await resolveFolder(parentId)
     notifyFoldersChanged(id)
     return JSON.stringify({
       id,
@@ -62,7 +63,7 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   rename_folder: async ({ args }) => {
-    const folder = await resolveFolder(args.folder_id, args.folder_name)
+    const folder = await resolveWriteFolder(args.folder_id, args.folder_name)
     if (!folder) return JSON.stringify({ error: '没有找到这个文件夹' })
     if (folder.id === 0) return JSON.stringify({ error: '默认文件夹不能重命名' })
     const newName = String(args.new_name || '').trim()
@@ -78,17 +79,12 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   move_folder: async ({ args }) => {
-    const folder = await resolveFolder(args.folder_id, args.folder_name)
+    const folder = await resolveWriteFolder(args.folder_id, args.folder_name)
     if (!folder) return JSON.stringify({ error: '没有找到要移动的文件夹' })
     if (folder.id === 0) return JSON.stringify({ error: '默认文件夹不能移动' })
-    let parentId = Number.isFinite(Number(args.parent_id)) ? Number(args.parent_id) : 0
-    if (args.parent_name && !Number.isFinite(Number(args.parent_id))) {
-      const parent = await resolveFolder(undefined, args.parent_name)
-      if (!parent) return JSON.stringify({ error: `没有找到目标文件夹「${args.parent_name}」` })
-      parentId = parent.id
-    }
+    const parent = await writeParent(args)
+    const parentId = parent.id
     await databaseService.moveFolder(folder.id, parentId)
-    const parent = await resolveFolder(parentId)
     notifyFoldersChanged(folder.id)
     return JSON.stringify({
       id: folder.id,
@@ -99,28 +95,28 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
     })
   },
 
-  delete_folder: async ({ args }) => {
-    const folder = await resolveFolder(args.folder_id, args.folder_name)
-    if (!folder) return JSON.stringify({ error: '没有找到要删除的文件夹' })
-    if (folder.id === 0) return JSON.stringify({ error: '默认文件夹不能删除' })
-    const deleteQuestions = args.delete_questions === true
-    await databaseService.deleteFolder(folder.id, deleteQuestions)
-    notifyFoldersChanged(0)
-    return JSON.stringify({
-      id: folder.id,
-      name: folder.name,
-      deleteQuestions,
-      message: deleteQuestions
-        ? `已删除「${folder.name}」及其题目`
-        : `已删除「${folder.name}」，题目已回到默认文件夹`,
-    })
+  delete_folder: async ({ args, ctx, call }) => {
+    const { deleteQuestionFolder } = await import('../folderDeletion')
+    const approval = ctx.cliDeleteCallId === call.id && Boolean(call.id)
+      ? { cliConfirmed: true as const, assertActive: async () => ctx.abort.throwIfAborted() }
+      : { chat: ctx }
+    return JSON.stringify(await deleteQuestionFolder(args.folder_id, args.folder_name, args.delete_questions === true, approval))
   },
 
   list_questions: async ({ args, ctx }) => {
-    const folder = (await resolveFolder(args.folder_id, args.folder_name)) || await resolveFolder(0)
+    if (args.question_id != null) {
+      const scoped = args.folder_id != null || Boolean(args.folder_name)
+      const folder = scoped ? await resolveFolder(args.folder_id, args.folder_name) : null
+      if (scoped && !folder) return JSON.stringify({ error: '没有找到这个文件夹' })
+      return questionText(args.question_id, args.offset, folder?.id)
+    }
+    const folder = args.folder_id != null || args.folder_name
+      ? await resolveFolder(args.folder_id, args.folder_name)
+      : await resolveFolder(0)
     if (!folder) return JSON.stringify({ error: '没有找到这个文件夹' })
-    const page = Math.max(1, Number(args.page) || 1)
-    const pageSize = Math.min(40, Math.max(1, Number(args.page_size) || 20))
+    const range = questionRange(args, 20)
+    const { page, pageSize, offset } = range
+    const meta = { ...range, folderId: folder.id, folderName: folder.name, includeSubfolders: args.include_subfolders === true }
     const importance = args.importance == null ? undefined : parseImportance(args.importance)
     const mastery = args.mastery == null ? undefined : parseMastery(args.mastery)
     const difficulty = args.difficulty == null ? undefined : parseDifficulty(args.difficulty)
@@ -129,20 +125,7 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
       if (args.importance != null) all = all.filter((item) => (item.importance || 0) === importance)
       if (args.mastery != null) all = all.filter((item) => (item.mastery || 0) === mastery)
       if (args.difficulty != null) all = all.filter((item) => (item.difficulty || 0) === difficulty)
-      const start = (page - 1) * pageSize
-      const items = all.slice(start, start + pageSize)
-      rememberListed(ctx.sessionId, items)
-      return clipToolResult(JSON.stringify({
-        folderId: folder.id,
-        folderName: folder.name,
-        includeSubfolders: true,
-        page,
-        pageSize,
-        total: all.length,
-        count: items.length,
-        hasMore: start + items.length < all.length,
-        questions: await withPractice(items),
-      }))
+      return questionPage(ctx.sessionId, all.slice(offset, offset + pageSize), { ...meta, total: all.length })
     }
     const result = await databaseService.getPaginatedQuestions({
       folderId: folder.id,
@@ -152,18 +135,7 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
       mastery: args.mastery == null ? undefined : mastery,
       difficulty: args.difficulty == null ? undefined : difficulty,
     })
-    rememberListed(ctx.sessionId, result.items)
-    return clipToolResult(JSON.stringify({
-      folderId: folder.id,
-      folderName: folder.name,
-      includeSubfolders: false,
-      page,
-      pageSize,
-      total: result.total,
-      count: result.items.length,
-      hasMore: page * pageSize < result.total,
-      questions: await withPractice(result.items),
-    }))
+    return questionPage(ctx.sessionId, result.items.slice(offset % pageSize), { ...meta, total: result.total })
   },
 
   search_questions: async ({ args, ctx }) => {
@@ -175,25 +147,21 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
     if ((args.folder_id != null || args.folder_name) && !folder) {
       return JSON.stringify({ error: '没有找到这个文件夹' })
     }
-    const found = await databaseService.searchQuestionsByTitle(keyword, folder?.id)
-    const items = found.slice(0, 40)
-    rememberListed(ctx.sessionId, items)
-    return clipToolResult(JSON.stringify({
-      keyword,
-      folderId: folder?.id,
-      folderName: folder?.name,
-      total: found.length,
-      count: items.length,
-      hasMore: found.length > items.length,
-      questions: await withPractice(items),
-    }))
+    const range = questionRange(args, 40)
+    const { page, pageSize, offset } = range
+    const result = await databaseService.searchQuestionsPage({
+      keyword, folderId: folder?.id, page, pageSize, pendingCorrectionOnly: false, sortOrder: 'desc',
+    })
+    return questionPage(ctx.sessionId, result.items.slice(offset % pageSize), {
+      ...range, keyword, folderId: folder?.id, folderName: folder?.name, total: result.total,
+    })
   },
 
   move_questions: async ({ args }) => {
-    const target = await resolveFolder(args.folder_id, args.folder_name)
+    const target = await resolveWriteFolder(args.folder_id, args.folder_name)
     if (!target) return JSON.stringify({ error: '没有找到目标文件夹' })
     const source = args.source_folder_id != null || args.source_folder_name
-      ? await resolveFolder(args.source_folder_id, args.source_folder_name)
+      ? await resolveWriteFolder(args.source_folder_id, args.source_folder_name)
       : null
     if ((args.source_folder_id != null || args.source_folder_name) && !source) {
       return JSON.stringify({ error: '没有找到源文件夹' })

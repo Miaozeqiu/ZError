@@ -36,9 +36,12 @@
       "tests": [
         "testdata/release/data-flows.test.ts",
         "testdata/agent/quiz-explain.test.ts",
+        "testdata/agent/quiz-scope.test.ts",
+        "testdata/agent/question-pages.test.ts",
         "testdata/agent/file-reading.test.ts",
         "testdata/agent/data-script.test.ts",
         "testdata/agent/question-file-import.test.ts",
+        "testdata/agent/import-journal.test.ts",
         "testdata/agent/data-script-worker.test.ts",
         "testdata/agent/import-templates.test.ts",
         "testdata/agent/import-template-ui.test.ts",
@@ -53,7 +56,14 @@
       "tests": [
         "testdata/agent/run-core.test.ts",
         "testdata/agent/task-completion.test.ts",
+        "testdata/agent/finish-gate.test.ts",
+        "testdata/agent/watch-continuation.test.ts",
+        "testdata/agent/tool-discovery.test.ts",
+        "testdata/agent/tool-message.test.ts",
         "testdata/agent/runtime-lifecycle.test.ts",
+        "testdata/agent/chat-storage.test.ts",
+        "testdata/agent/chat-first-send.test.ts",
+        "testdata/agent/context-details.test.ts",
         "testdata/cli/tasks.test.ts",
         "testdata/agent/file-drop.test.ts",
         "testdata/agent/composer-attachments.test.ts",
@@ -81,6 +91,7 @@
       "name": "Open 网站包分发、安装、更新与权限",
       "tests": [
         "testdata/agent/website-runtime-open.test.ts",
+        "testdata/agent/website-runtime-page-automations.test.ts",
         "testdata/agent/website-runtime-services.test.ts",
         "testdata/agent/website-repository-registry.test.ts",
         "testdata/agent/layer-boundary.test.ts"
@@ -92,6 +103,10 @@
       "tests": [
         "testdata/security/",
         "testdata/agent/agent-approval.test.ts",
+        "testdata/agent/attachment-grants.test.ts",
+        "testdata/agent/operation-scope.test.ts",
+        "testdata/agent/submit-policy.test.ts",
+        "testdata/agent/site-learning-write.test.ts",
         "testdata/agent/chat-login.test.ts"
       ]
     },

@@ -11,7 +11,7 @@ export type PageRef = {
   locator: BrowserLocator
 }
 
-type CachedLocator = BrowserLocator & { checked?: boolean; disabled?: boolean }
+type CachedLocator = BrowserLocator & { visibleName?: string; checked?: boolean; disabled?: boolean }
 const cache = new Map<string, Record<string, CachedLocator>>()
 
 export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
@@ -24,6 +24,7 @@ export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
       by: ref.locator.by,
       value: ref.locator.value,
       name: ref.locator.name,
+      visibleName: ref.name,
       exact: ref.locator.exact,
       nth: ref.locator.nth,
       frame: ref.locator.frame,
@@ -42,19 +43,23 @@ export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
 export const listCachedPageRefs = (browserId: string): PageRef[] => {
   const map = cache.get(browserId)
   if (!map) return []
-  return Object.entries(map).map(([id, locator]) => ({
+  return Object.entries(map).map(([id, { visibleName, ...locator }]) => ({
     id,
     role: String(locator.role || ''),
-    name: String(locator.name || (locator.by === 'text' || locator.by === 'label' ? locator.value : '') || ''),
+    name: String(visibleName || locator.name || (locator.by === 'text' || locator.by === 'label' ? locator.value : '') || ''),
     checked: locator.checked,
     disabled: locator.disabled,
     locator: { ...locator },
   }))
 }
 
-export const locatorFromCache = (browserId: string, ref: string) => (
-  cache.get(browserId)?.[String(ref || '').trim()] || null
-)
+export const locatorFromCache = (browserId: string, ref: string) => {
+  const cached = cache.get(browserId)?.[String(ref || '').trim()]
+  if (!cached) return null
+  // 快照上的可见名称用于审批判断，不改变实际定位条件。
+  const { visibleName: _visibleName, ...locator } = cached
+  return locator
+}
 
 const SNAPSHOT_REF = /^e\d+$/i
 

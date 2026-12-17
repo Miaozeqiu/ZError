@@ -8,12 +8,15 @@ import { fileImportToolHandlers } from '../../src/services/agent/toolHandlers/fi
 import { clearFileCaches } from '../../src/services/agent/import'
 import { clearQuestionImportResults, questionImportResult, stageQuestionImport } from '../../src/services/agent/questionImport'
 import { databaseService } from '../../src/services/app/database'
+import { addQuestion } from '../../src/services/app/database/questions'
+import { verifiedImportTemplateSource } from '../../src/services/agent/importTemplateSources'
 import { associateQuestionsToKnowledge } from '../../src/services/study/questionKnowledge'
 import { validateToolCall } from '../../src/services/agent/core/tools'
 import { FOLDER_QUESTION_TOOLS } from '../../src/services/agent/toolDefs/folderQuestionTools'
 import { PRACTICE_QUIZ_TOOLS } from '../../src/services/agent/toolDefs/practiceQuizTools'
 import type { ChatToolContext } from '../../src/services/agent/toolContext'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('../../src/services/app/database/env', () => ({ isTauri: () => true }))
 vi.mock('../../src/services/app/database', () => ({ databaseService: { addQuestion: vi.fn(), getFolders: vi.fn() } }))
 vi.mock('../../src/services/study/questionKnowledge', () => ({ associateQuestionsToKnowledge: vi.fn() }))
 const script = readFileSync('testdata/agent/fixtures/questionDocumentScript.js', 'utf8')
@@ -23,7 +26,7 @@ let afterSave: (()=>void) | undefined
 const paragraphs = ['题库概览', ...Array.from({ length: 225 }, (_, i) => [`${i + 1}. 测试题目${i+1}？`, 'A. 甲', 'B. 乙✓', '【答案】B【解析】依据原文']).flat()]
 const context = (signal = new AbortController().signal): ChatToolContext => ({
   sessionId: 'import-test', assistantId: 'test-message', abort: signal,
-  browserId: () => '', attachment: () => ({ kind: 'file', filePath: 'fixture.docx', fileName: 'fixture.docx', folderId: 7 }),
+  browserId: () => '', attachment: () => ({ kind: 'file', filePath: 'fixture.docx', fileId: 'fixture', fileName: 'fixture.docx', folderId: 7 }),
   folders: () => [], studySubjectId: () => undefined,
   setStudySubject: vi.fn(), markDrawingGraph: vi.fn(), scheduleEval: vi.fn(),
 })
@@ -33,7 +36,7 @@ beforeEach(() => {
   clearFileCaches(); clearQuestionImportResults('import-test'); rows = []; failAt = Infinity; afterSave = undefined
   vi.stubGlobal('window', { dispatchEvent: vi.fn() })
   vi.stubGlobal('CustomEvent', class { constructor(public type: string, public detail?: any) {} })
-  vi.mocked(invoke).mockImplementation(async (name, args: any) => name === 'stat_local_file' ? { size: 84000 } as any : paragraphs.slice(args.start, args.end + 1) as any)
+  vi.mocked(invoke).mockImplementation(async (name, args: any) => args.action === 'stat_local_file' ? { size: 84000 } as any : paragraphs.slice(args.start, args.end + 1) as any)
   vi.mocked(databaseService.getFolders).mockResolvedValue([{ id: 7, name: '目标文件夹' }] as any)
   vi.mocked(databaseService.addQuestion).mockImplementation(async item => {
     if (rows.length === failAt) throw new Error('测试写入失败')
@@ -64,10 +67,32 @@ describe('文件 → Agent 脚本或逐批工具 → 题库', () => {
   })
   it('分段识题后多批保存，同样只写入有效的指定目标', async () => {
     const items = Array.from({ length:43 }, (_, i) => ({ question:`批次题${i}`, answer: i === 0 ? '' : 'A' }))
-    for (let i=0;i<items.length;i+=20) expect((await call('save_questions', { questions:items.slice(i,i+20),folder_id:7 })).complete).toBe(true)
-    expect(rows).toHaveLength(43); expect(rows[0].answer).toBe('')
+    const ctx = { ...context(), currentFileRanges: () => items.map(item => item.question) }
+    for (let i=0;i<items.length;i+=20) expect((await call('save_questions', { questions:items.slice(i,i+20),folder_id:7 }, ctx)).complete).toBe(true)
+    expect(rows).toHaveLength(43); expect(rows[0]).toMatchObject({ answer: '', isAi: 0 })
     await expect(call('save_questions', { questions:[{question:'新题',answer:'A'}],folder_id:99 })).rejects.toThrow('找不到目标')
     expect(rows).toHaveLength(43)
+  })
+  it('文档题经真实入库适配器保留空答案，生成题仍交给原生 AI 校验', async () => {
+    vi.mocked(databaseService.addQuestion).mockImplementation(addQuestion)
+    const inputs: any[] = []
+    vi.mocked(invoke).mockImplementation(async (name, args: any) => {
+      expect(name).toBe('add_question')
+      inputs.push(args)
+      return { id: inputs.length } as any
+    })
+    const questions = [{ question: '无原文答案', answer: '' }, { question: '原文有答案', answer: 'A' }]
+    const parsed = stageQuestionImport('import-test', questions)
+    expect(await call('save_questions', { result_id: parsed.result_id })).toMatchObject({ complete: true, missing_answers: 1 })
+    const ctx = { ...context(), currentFileRanges: () => ['1. 无原', '文 答案\n2. 原文有答案 A'] }
+    expect(await call('save_questions', { questions }, ctx)).toMatchObject({ complete: true, missing_answers: 1 })
+    await saveQuestions([{ question: '生成练习题', answer: '' }], 7)
+    await call('save_questions', { questions: [{ question: '未在材料中出现的题', answer: '' }] }, ctx)
+    // 附件还在，后续回合却没有读取记录，不能继承文档来源。
+    await call('save_questions', { questions }, { ...context(), assistantId: 'new-turn' })
+    expect(inputs.map(item => [item.answer, item.isAi])).toEqual([
+      ['', false], ['A', false], ['', false], ['A', true], ['', true], ['', true], ['', true], ['A', true],
+    ])
   })
   it('验证失败不丢弃坏题后假报成功，也不静默导入前 20 道', async () => {
     await expect(call('save_questions', { questions:[{question:'好题',answer:'A'}, {question:'缺答案字段'}] })).rejects.toThrow('第 2')
@@ -82,6 +107,53 @@ describe('文件 → Agent 脚本或逐批工具 → 题库', () => {
     failAt = Infinity
     expect(await call('save_questions', { result_id:parsed.result_id })).toMatchObject({ saved:184,total_saved:225,complete:true })
     expect(new Set(rows.map(row=>row.content)).size).toBe(225)
+  })
+  it('直接分批写入中途失败，用同一引用在原目录续传并保持幂等', async () => {
+    const questions = Array.from({ length: 20 }, (_, i) => ({ question: `批次第${i + 1}题`, answer: 'A' }))
+    failAt = 6
+    const partial = await call('save_questions', { questions, folder_id: 7 })
+    expect(partial).toMatchObject({
+      result_id: expect.any(String), saved: 6, total_saved: 6, remaining: 14, complete: false, next_index: 6,
+    })
+    expect(partial.message).toContain(partial.result_id)
+    expect(partial.message).toContain('原文件夹续传')
+    const resume = { result_id: partial.result_id }
+    failAt = Infinity
+    vi.mocked(databaseService.getFolders).mockResolvedValue([{ id: 7, name: '目标文件夹' }, { id: 8, name: '其他文件夹' }] as any)
+    await expect(call('save_questions', { ...resume, folder_id: 8 })).rejects.toThrow('绑定原文件夹')
+    await expect(call('save_questions', resume, { ...context(), sessionId: 'other' })).rejects.toThrow('不属于当前对话')
+    expect(await call('save_questions', resume, { ...context(), attachment: () => null })).toMatchObject({
+      ...resume, folderId: 7, saved: 14, total_saved: 20, remaining: 0, complete: true,
+    })
+    expect(await call('save_questions', resume)).toMatchObject({ ...resume, saved: 0, total_saved: 20, complete: true })
+    expect(rows.map(item => item.content)).toEqual(questions.map(item => item.question))
+  })
+  it('直接分批续传沿用首次核对的材料来源，生成题不能借新回合的原文放宽校验', async () => {
+    const questions = [{ question: '已完成', answer: 'A' }, { question: '材料题', answer: '' }, { question: '生成题', answer: '' }]
+    failAt = 1
+    const { result_id } = await call('save_questions', { questions }, { ...context(), currentFileRanges: () => ['材料题'] })
+    vi.mocked(databaseService.addQuestion).mockImplementation(async item => {
+      if (item.isAi && !item.answer) throw new Error('AI处理结果答案为空，不保存题目')
+      rows.push(item)
+      return { ...item, id: rows.length } as any
+    })
+    const next = { ...context(), currentFileRanges: () => ['生成题'] }
+    const result = await call('save_questions', { result_id }, next)
+    expect(result).toMatchObject({
+      result_id, saved: 1, total_saved: 2, remaining: 1, error: expect.stringContaining('答案为空'), complete: false,
+    })
+    expect(await call('save_questions', { result_id }, next)).toMatchObject({ saved: 0, total_saved: 2, complete: false })
+    expect(rows.map(item => item.content)).toEqual(['已完成', '材料题'])
+  })
+  it('脚本额度用满仍可分批导入，多个成功批次不占用待保存额度', async () => {
+    const questions = [{ question: '脚本待保存', answer: 'C' }]
+    const pending = Array.from({ length: 8 }, () => stageQuestionImport('import-test', questions))
+    for (let i = 0; i < 10; i++) {
+      const result = await call('save_questions', { questions: [{ question: `直接写入${i}`, answer: 'A' }] })
+      expect(result).toMatchObject({ complete: true, saved: 1 })
+    }
+    for (const { result_id } of pending) expect(questionImportResult('import-test', result_id).completed).toBe(false)
+    expect(rows).toHaveLength(10)
   })
   it('取消保存后保留真实进度，可用新请求继续', async () => {
     const parsed = await call('run_file_script', { code:script }); const controller = new AbortController()
@@ -113,6 +185,56 @@ describe('文件 → Agent 脚本或逐批工具 → 题库', () => {
     clearQuestionImportResults('import-test')
     expect(() => questionImportResult('import-test', ids[0])).toThrow('不存在')
   })
+  it('已完成的脚本不挤占待保存额度，回执仍可重放，算法仍可单独保存', async () => {
+    const source = { code: script, name: '试题排版', description: '', extensions: ['docx'] }
+    const questions = [{ question: '第一题', answer: 'A' }, { question: '第二题', answer: '' }]
+    const ids: string[] = []
+    for (let i = 0; i < 9; i++) {
+      const { result_id } = stageQuestionImport('import-test', questions, source)
+      ids.push(result_id)
+      expect(await call('save_questions', { result_id })).toMatchObject({ saved: 2, complete: true })
+    }
+    const first = ids[0]
+    expect(questionImportResult('import-test', first)).toMatchObject({ questions: [], questionIds: [], total: 2 })
+    expect(await verifiedImportTemplateSource('import-test', first)).toEqual({ source, count: 2 })
+    expect(await call('save_questions', { result_id: first })).toMatchObject({
+      saved: 0, total_saved: 2, total: 2, next_index: 2, missing_answers: 1, remaining: 0, complete: true,
+    })
+    expect(rows).toHaveLength(18)
+    expect(() => questionImportResult('other', first)).toThrow('不属于当前对话')
+    for (let i = 0; i < 8; i++) stageQuestionImport('import-test', questions)
+    expect(() => stageQuestionImport('import-test', questions)).toThrow('结果过多')
+  })
+  it('模板处理失败后允许重试，重试只处理模板，不重复写入题目', async () => {
+    const { offerImportedTemplate } = await import('../../src/services/agent/importTemplateOffers')
+    vi.mocked(offerImportedTemplate).mockClear().mockRejectedValueOnce(new Error('本地存储暂不可用'))
+    const { result_id } = stageQuestionImport('import-test', [{ question: '原文', answer: 'A' }], {
+      code: script, name: '试题排版', description: '', extensions: ['docx'],
+    })
+    expect(await call('save_questions', { result_id })).toMatchObject({ complete: true, template: { status: 'failed' } })
+    expect(questionImportResult('import-test', result_id).completed).toBe(false)
+    expect(await call('save_questions', { result_id })).toMatchObject({ saved: 0, total_saved: 1, complete: true })
+    expect(questionImportResult('import-test', result_id).completed).toBe(true)
+    expect(offerImportedTemplate).toHaveBeenCalledTimes(2)
+    expect(rows).toHaveLength(1)
+  })
+  it('大量已完成的回执不会挤掉部分写入的检查点', async () => {
+    const questions = [{ question: '第一道', answer: 'A' }, { question: '第二道', answer: 'B' }]
+    const partial = stageQuestionImport('import-test', questions)
+    failAt = 1
+    expect(await call('save_questions', partial)).toMatchObject({ complete: false, saved: 1 })
+    failAt = Infinity
+    const ids: string[] = []
+    for (let index = 0; index < 130; index++) {
+      const { result_id } = stageQuestionImport('import-test', [questions[0]])
+      await call('save_questions', { result_id })
+      ids.push(result_id)
+    }
+    expect(() => questionImportResult('import-test', ids[0])).toThrow('已过期')
+    expect(await call('save_questions', { result_id: ids.at(-1) })).toMatchObject({ complete: true, saved: 0 })
+    expect(await call('save_questions', partial)).toMatchObject({ complete: true, saved: 1, total_saved: 2 })
+    expect(rows.at(-1).content).toBe('第二道')
+  })
 })
 
 it('没有关联目标时要求 Agent 自行查看和创建本地目录，不静默写入默认目录',async()=>{
@@ -143,6 +265,32 @@ it('已保存模板可以按引用执行，先校验适用格式再解析，不�
     expect(parsed.count).toBe(225)
     expect(questionImportResult('import-test',parsed.result_id).source).toMatchObject({templateId:'saved-parser',code:script})
     await expect(call('run_file_script',{template_id:'saved-parser',code:script})).rejects.toThrow('只能提供一个')
-    await expect(call('run_file_script',{template_id:'saved-parser',path:'other.csv'})).rejects.toThrow('不适用于')
+    const other = context()
+    other.attachment = () => ({kind:'file',filePath:'other.csv', fileId:'csv-test',fileName:'other.csv'})
+    await expect(call('run_file_script',{template_id:'saved-parser',file_id:'csv-test'},other)).rejects.toThrow('不适用于')
   } finally { get.mockRestore() }
+})
+
+it('停止后即使跨模型轮次原样重发，沿用原目标的批次并只写余下的行',async()=>{
+  const controller = new AbortController()
+  const batch = { questions: [{question:'第一题',answer:'A'},{question:'第二题',answer:'B'}] }
+  const receipts: any[] = []
+  const extra = { importGoalId: 'goal-1', checkpointImport: async (r:any) => { receipts.push(r) } }
+  afterSave = () => controller.abort()
+  const paused = await call('save_questions', batch, {...context(controller.signal), ...extra})
+  expect(receipts[0]).toMatchObject({total_saved:0,remaining:2})
+  expect(receipts[1]).toMatchObject({result_id:paused.result_id,total_saved:1,remaining:1})
+  afterSave = undefined
+  const next = {...context(), ...extra, assistantId:'another'}
+  expect(await call('save_questions', batch, next)).toMatchObject({result_id:paused.result_id,saved:1,complete:true})
+  expect(rows.map(item=>item.content)).toEqual(['第一题','第二题'])
+  expect(rows.map(item=>item.importRow.position)).toEqual([0,1])
+  expect(await call('save_questions', batch, next)).toMatchObject({saved:0,complete:true})
+  expect(await call('save_questions', batch, {...next,importGoalId:'goal-2'})).toMatchObject({saved:2})
+})
+
+it('写前检查点失败不派发入库',async()=>{
+  const ctx = {...context(),checkpointImport:async()=>{throw new Error('存储失败')}}
+  await expect(call('save_questions',{questions:[{question:'一',answer:'A'}]},ctx)).rejects.toThrow('存储失败')
+  expect(rows).toHaveLength(0)
 })

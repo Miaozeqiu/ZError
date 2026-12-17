@@ -1,12 +1,14 @@
+import { clearTurnQueue } from './turnInbox'
+import { releaseQuizSteps } from '../../utils/question/quizPractice'
 import { MAX_AGENT_IMAGES as MAX_COMPOSER_IMAGES } from './attachmentFiles'
 import { interruptRun } from './core/run'
 /** 会话列表、持久化、作曲栏。发送循环在 chatLoop.ts，不要把模型调用写回这里。 */
-import { computed, reactive, ref, toRaw, watch } from 'vue'
-import { readSecureDocument, writeSecureDocument } from '../security/secureStore'
-import { redactObject } from '../security/secretRedaction'
+import { computed, reactive, ref, watch } from 'vue'
+import { readSecureDocument } from '../security/secureStore'
+import { CHAT_HISTORY_LIMIT, createChatPersistence, disposableChatIds } from './chatPersistence'
 import { browserControlState } from '../browser/control'
 import { saveTemporaryBrowsers } from '../browser/appBrowser'
-import type { ImportStepPreview, ImportTaskStep } from '../app/importTasks'
+import type { ImportTaskStep } from '../app/importTasks'
 import { dropAllWatchQueues } from '../platform'
 import { cancelApprovalsForSession } from './agentApproval'
 import { wakeAgentWait } from './agentWait'
@@ -47,44 +49,33 @@ export const setChatListCollapsed = (value: boolean) => {
   }
 }
 
-const clipPreview = (preview?: ImportStepPreview[]) => {
-  if (!preview?.length) return preview
-  return preview.slice(0, 40).map((item) => ({
-    question: String(item.question || '').slice(0, 180),
-    options: item.options ? String(item.options).slice(0, 160) : '',
-    answer: String(item.answer || '').slice(0, 80),
-    question_type: item.question_type ? String(item.question_type).slice(0, 12) : '',
-    question_id: (item as ImportStepPreview & { question_id?: number }).question_id,
-    explanation: (item as ImportStepPreview & { explanation?: string }).explanation
-      ? String((item as ImportStepPreview & { explanation?: string }).explanation).slice(0, 160)
-      : undefined,
-  }))
+const chatDocuments = createChatPersistence()
+let pendingSave = Promise.resolve()
+
+const pruneHistory = async () => {
+  // 独立的网站检查点可能仍在等待恢复，读取失败时宁可暂时保留更多会话。
+  const workflows = await import('./websiteRuntime/checkpoints').then(mod => mod.websiteCheckpoints.sessionIds()).catch(() => null)
+  if (!workflows) return
+  const expired = new Set(disposableChatIds(sessions.value, activeId.value, chatAborts, workflows))
+  if (!expired.size) return
+  sessions.value = sessions.value.filter(session => {
+    if (!expired.has(session.id)) return true
+    releaseChatResources(session)
+    return false
+  })
 }
 
-const stripImageData = (items?: AgentChatAttachment[]) =>
-  items?.map((item) => (item.imageUrl ? { ...item, imageUrl: undefined } : item))
-
 const persist = (writeTranscript = true) => {
-  const toPayload = (stripImages: boolean) =>
-    toRaw(sessions.value).filter((session) => !session.parentId).sort((a, b) => Number(sessionIsStreaming(b)) - Number(sessionIsStreaming(a)) || b.updatedAt - a.updatedAt).slice(0, 30).map((session) => ({
-      ...session,
-      attachments: stripImages ? stripImageData(session.attachments) : session.attachments,
-      messages: session.messages.map((message) => ({
-        ...message,
-        attachments: stripImages ? stripImageData(message.attachments) : message.attachments,
-        steps: message.steps.map((step) => ({
-          ...step,
-          preview: clipPreview(step.preview),
-          arguments: step.arguments,
-          result: step.result,
-        })),
-        // Full redacted text is the history source. Only request projections are clipped.
-        transcript: message.transcript,
-      })),
-    }))
-  const saved = chatStoreReady.then(() => writeSecureDocument('agent_chats', redactObject(toPayload(false)), { ackOnly: true }))
-  // Routine autosave reports failures through secureStorageState; explicit checkpoints await and propagate them.
-  void saved.catch(() => undefined)
+  // 保持检查点的写入顺序。只有上次提交成功后，新快照才能引用上次写入的附件。
+  const saved = pendingSave.then(async () => {
+    await chatStoreReady
+    if (sessions.value.length > CHAT_HISTORY_LIMIT) await pruneHistory()
+    const snapshot = sessions.value.filter(session => !session.parentId)
+      .sort((a, b) => Number(sessionIsStreaming(b)) - Number(sessionIsStreaming(a)) || b.updatedAt - a.updatedAt)
+    await chatDocuments.save(snapshot)
+  })
+  // 显式检查点向调用者抛错，日常自动保存失败由安全存储提示，下次仍可重试。
+  pendingSave = saved.catch(() => undefined)
   if (!writeTranscript) return saved
   const latestBrowser = sessions.value
     .filter((session) => session.browserId && !session.parentId)
@@ -99,7 +90,7 @@ const loadPersisted = async () => {
     if (!parsed) return
     if (!Array.isArray(parsed)) return
     const restored = parsed.filter(session => !sessions.value.some(existing => existing.id === session.id))
-      .filter(session => !session.parentId).slice(0, 30).map((session): AgentChatSession => ({
+      .filter(session => !session.parentId).map((session): AgentChatSession => ({
       ...session,
       attachments: Array.isArray(session.attachments) ? session.attachments : undefined,
       studySubjectId: Number(session.studySubjectId) > 0 ? Number(session.studySubjectId) : undefined,
@@ -123,7 +114,8 @@ const loadPersisted = async () => {
         error: message.status === 'streaming' && message.run?.status !== 'completed' && message.run?.status !== 'blocked' ? '应用关闭时对话中断；可发送“继续”核对页面后恢复。' : message.error,
       })),
     }))
-    sessions.value = [...sessions.value, ...restored].slice(0, 30)
+    restored.forEach(chatDocuments.restore)
+    sessions.value = [...sessions.value, ...restored]
     const draftSelected = activeId.value === null && newChatDraft.value
     if (!draftSelected && !sessions.value.some(session => session.id === activeId.value)) {
       activeId.value = sessions.value[0]?.id || null
@@ -271,12 +263,6 @@ export const addStep = (sessionId: string, messageId: string, step: ImportTaskSt
   const message = session?.messages.find((item) => item.id === messageId)
   if (!session || !message) return
   if (message.steps.some((item) => item.id === step.id)) return
-  if (
-    (step.name === 'get_file_info' || step.name === 'list_folders')
-    && message.steps.some((item) => item.name === step.name)
-  ) {
-    return
-  }
   message.steps.push({
     ...step,
     atContentLength: typeof step.atContentLength === 'number' ? step.atContentLength : message.content.length,
@@ -390,6 +376,10 @@ export const selectChat = (id: string | null) => {
   activeId.value = nextId
 }
 
+export const setChatSkipHistoryImages = (sessionId: string, skip: boolean) => {
+  patchSession(sessionId, session => ({ ...session, skipHistoryImages: skip }))
+}
+
 export const setChatStudySubject = (subjectId?: number | null, sessionId?: string) => {
   const nextId = Number(subjectId) > 0 ? Number(subjectId) : undefined
   const id = sessionId || activeChatId.value || ensureNewChatDraft().id
@@ -423,8 +413,7 @@ export const commitNewChatDraft = () => {
   const session = ensureNewChatDraft()
   const browserIds = [...new Set([...(session.browserIds || []), session.browserId || ''].filter(Boolean))]
   if (browserIds.length) saveTemporaryBrowsers(browserIds)
-  for (const old of sessions.value.slice(39)) removeChat(old.id)
-  sessions.value = [session, ...sessions.value].slice(0, 40)
+  sessions.value = [session, ...sessions.value]
   activeId.value = session.id
   newChatDraft.value = null
   return session
@@ -433,10 +422,9 @@ export const commitNewChatDraft = () => {
 export const createChat = (init?: NewChatOptions) => {
   if (init?.activate !== false) composerAttachments.value = []
   const session = makeChatSession(init)
-  for (const old of sessions.value.slice(39)) removeChat(old.id)
-  sessions.value = [session, ...sessions.value].slice(0, 40)
+  sessions.value = [session, ...sessions.value]
   if (init?.activate !== false) activeId.value = session.id
-  persistSoon()
+  persistSoon(sessions.value.length > CHAT_HISTORY_LIMIT)
   return session
 }
 
@@ -489,6 +477,7 @@ export const finalizeStopped = (sessionId: string, messageId: string, reason: Ag
 export const stopChat = (id?: string, reason: AgentChatMessage['stopReason'] = 'user') => {
   const sessionId = id || activeId.value
   if (!sessionId || sessionId === newChatDraft.value?.id) return
+  if (reason !== 'steer') clearTurnQueue(sessionId)
   const abort = chatAborts.get(sessionId)
   const session = sessions.value.find((item) => item.id === sessionId)
   const message = session?.messages.find((item) => item.status === 'streaming')
@@ -496,7 +485,8 @@ export const stopChat = (id?: string, reason: AgentChatMessage['stopReason'] = '
   persistSoon(true)
   void import('./subagent/owner').then(({ abortChildrenOf }) => abortChildrenOf(sessionId)).catch(() => undefined)
   if (abort && !abort.signal.aborted) abort.abort()
-  chatAborts.delete(sessionId)
+  // 补充指令必须等旧操作结束并保存回执，再由原回合的 finally 接力。
+  if (reason !== 'steer') chatAborts.delete(sessionId)
   wakeAgentWait(sessionId, { reason: 'timeout', hint: '已终止' })
   cancelApprovalsForSession(sessionId)
   dropAllWatchQueues(sessionId)
@@ -557,9 +547,25 @@ export const ensureBrowserChat = (input: { browserId: string; title?: string }) 
   })
 }
 
+const releaseQuizCache = (session: AgentChatSession) => {
+  const ids = new Set(session.messages.flatMap(message =>
+    message.role === 'assistant' ? [`${message.id}-md`, ...message.steps.map(step => step.id)] : []))
+  if (!ids.size) return
+  // 老数据可能来自复用工具编号的网关，避免删除其他会话仍需的副本。
+  for (const other of sessions.value) {
+    if (other.id !== session.id) for (const message of other.messages) {
+      ids.delete(`${message.id}-md`)
+      for (const step of message.steps) ids.delete(step.id)
+    }
+  }
+  releaseQuizSteps(ids)
+}
+
 const releaseChatMemory = (id: string) => {
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('revoke_agent_documents', {sessionId: id})).catch(() => {})
   void Promise.all([
     import('./toolShared').then(mod => mod.clearListedQuestions(id)),
+    import('./campusSession').then(mod => mod.clearCampusSession(id)),
     import('./questionImport').then(mod => mod.clearQuestionImportResults(id)),
     import('./browserTask').then(mod => mod.clearBrowserTaskIntent(id)),
     import('./failGate').then(mod => mod.clearFailGate(id)),
@@ -568,20 +574,25 @@ const releaseChatMemory = (id: string) => {
   ]).catch(error => console.error('[agent] 会话缓存清理失败', error))
 }
 
+const releaseChatResources = (session: AgentChatSession) => {
+  releaseChatMemory(session.id)
+  releaseQuizCache(session)
+  const browserIds = [...new Set([...(session.browserIds || []), session.browserId || ''].filter(Boolean))]
+  if (browserIds.length) {
+    void import('./agentBrowser').then(({ releaseChatBrowsers }) => releaseChatBrowsers(browserIds))
+      .catch(error => console.error('[agent] 浏览器释放失败', error))
+  }
+}
+
 export const removeChat = (id: string) => {
   const current = sessions.value.find(session => session.id === id)
-  const browserIds = [...new Set([...(current?.browserIds || []), current?.browserId || ''].filter(Boolean))]
   stopChat(id)
-  releaseChatMemory(id)
+  if (current) releaseChatResources(current)
   void import('./websiteRuntime/checkpoints').then(({ websiteCheckpoints }) => websiteCheckpoints.removeSession(id))
     .catch(() => undefined)
   sessions.value = sessions.value.filter((session) => session.id !== id)
   if (activeId.value === id) activeId.value = sessions.value.find((session) => !session.parentId)?.id || null
   persist()
-  if (browserIds.length) {
-    void import('./agentBrowser').then(({ releaseChatBrowsers }) => releaseChatBrowsers(browserIds))
-      .catch(error => console.error('[agent] 浏览器释放失败', error))
-  }
 }
 
 export const clearBrowserChat = (browserId: string) => {
@@ -590,12 +601,15 @@ export const clearBrowserChat = (browserId: string) => {
   stopWatchFor(id)
   const session = sessions.value.find((item) => item.browserId === id && !item.parentId)
   if (!session) return
-  if (sessionIsStreaming(session)) stopChat(session.id)
+  stopChat(session.id)
+  releaseQuizCache(session)
+  releaseChatMemory(session.id)
   patchSession(session.id, (current) => ({
     ...current,
     messages: [],
     todos: [],
     contextSummary: undefined,
+    skipHistoryImages: undefined,
     updatedAt: Date.now(),
   }))
 }

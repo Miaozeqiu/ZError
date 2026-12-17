@@ -8,16 +8,15 @@ import {
   peekAppBrowserUrl,
 } from '../browser/appBrowser'
 import { siteGraphAgentSnap } from '../browser/siteGraph'
-import { hasUsableVisionModel, modelConfigManager } from '../model/config'
-import { resolveContextBudget } from '../model/contextBudget'
+import { hasUsableVisionModel, modelConfigManager, modelHasVision } from '../model/config'
+import { IMAGE_CONTEXT_TOKENS, resolveContextBudget } from '../model/contextBudget'
 import { SUMMARY_SYSTEM, summarizeRecord } from '../model/contextSummary'
 import { redactObject } from '../security/secretRedaction'
 import { runTextModel } from '../model/runner'
 import { runStudyProgressEvaluation } from '../study/progressAgent'
 import { describeActivity } from './activity'
-import { displaySiteName, formatBrowserLiveContext, shouldAttachLiveRefs } from './browserLoop'
-import type { AgentChatAttachment, AgentChatMessage } from './chatTypes'
-import { packAgentPanel } from '../platform/panelAccess'
+import { displaySiteName, shouldAttachLiveRefs } from './browserLoop'
+import type { AgentChatMessage } from './chatTypes'
 import {
   dropStep,
   patchMessage,
@@ -35,28 +34,13 @@ import {
   estimateTextTokens,
   splitCompactedHistory,
 } from './context'
-import {
-  describeFileAttachments,
-  expandFolderTokens,
-  isFolderAttachment,
-  isImageAttachment,
-  parseFolderTokens,
-} from './folderTokens'
+import { isImageAttachment } from './folderTokens'
+export { modelUserContent } from './modelHistory'
 import { messageHistoryText, modelVisibleTranscript } from './modelHistory'
 import { isWebsiteHostCommand } from './websiteRuntime/protocol'
 import { resolveSitePackForUrl } from './sitePack'
 import { siteAccountsPrompt } from './siteAccounts'
 import { websiteDomains, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
-
-const describeFolders = (items?: AgentChatAttachment[]) => {
-  const folders = (items || []).filter(isFolderAttachment)
-  if (!folders.length) return ''
-  const lines = folders.map((item) => {
-    const path = item.folderPath || item.folderName || item.fileName || '文件夹'
-    return `- ${path}（folder_id=${item.folderId}）`
-  })
-  return `\n\n指定文件夹：\n${lines.join('\n')}`
-}
 
 export const loadLiveExploreRefs = async (browserId: string, url: string) => {
   if (!browserId || !shouldAttachLiveRefs(url)) return null
@@ -111,18 +95,7 @@ export const browserStatePrefix = async (sessionId: string) => {
     snap?.tab ? `页签 ${snap.tab}` : '',
   ].filter(Boolean)
   const siteLine = siteBits.length ? `【站点】${siteBits.join(' · ')}` : ''
-  const todos = sessions.value.find((item) => item.id === sessionId)?.todos || []
-  const panel = browserId ? packAgentPanel(browserId) : null
-  const refs = await loadLiveExploreRefs(browserId, url)
-  const loop = formatBrowserLiveContext({
-    url,
-    sessionId,
-    todos,
-    panel,
-    browserId,
-    role: 'parent',
-    refs,
-  })
+  // 动态页面状态和控件由每轮的 liveContext 提供，避免保存为重复的初始快照。
   let skillLine = ''
   if (host) {
     try {
@@ -152,7 +125,6 @@ export const browserStatePrefix = async (sessionId: string) => {
   }
   return [
     `同一轮对话跟着整个浏览器「${name}」（browser_id=${browserId}）。弹出新标签会自动切过来。`,
-    loop,
     accountLine,
     identityLine,
     siteLine,
@@ -173,30 +145,6 @@ export const studyStatePrefix = async (sessionId: string) => {
   } catch {
     return ''
   }
-}
-
-export const modelUserContent = (text: string, items?: AgentChatAttachment[]) => {
-  const expanded = expandFolderTokens(text, items)
-  const mentioned = new Set(parseFolderTokens(text).map((item) => item.folderId))
-  const extra = (items || []).filter((item) => (
-    isFolderAttachment(item)
-    && item.folderId != null
-    && !mentioned.has(item.folderId)
-  ))
-  return `${expanded}${describeFolders(extra)}${describeFileAttachments(items)}`
-}
-
-export const toMultimodalUserContent = (text: string, items?: AgentChatAttachment[]) => {
-  const modelPrompt = modelUserContent(text, items)
-  const images = (items || []).filter((item) => isImageAttachment(item) && item.imageUrl)
-  if (!images.length) return modelPrompt
-  return [
-    ...images.map((item) => ({
-      type: 'image_url',
-      image_url: { url: item.imageUrl, detail: 'high' },
-    })),
-    { type: 'text', text: modelPrompt },
-  ]
 }
 
 export const isGraphCatalogMessage = (item: AgentChatMessage) => {
@@ -251,11 +199,12 @@ const collectRecentTurns = (sessionId: string, limit = 8) => {
   return [turns, quizLog ? `本轮作答摘要：${quizLog}` : ''].filter(Boolean).join('\n')
 }
 
-const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP_TOKENS) => {
+const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP_TOKENS, includeImages = true) => {
   let tokens = 0
   let start = kept.length
   for (let i = kept.length - 1; i >= 0; i -= 1) {
-    const size = estimateTextTokens(messageHistoryText(kept[i]))
+    const images = includeImages ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
+    const size = estimateTextTokens(messageHistoryText(kept[i])) + images.length * IMAGE_CONTEXT_TOKENS
     const overMin = kept.length - i > CONTEXT_KEEP_MIN_MESSAGES
     if (overMin && tokens + size > keepTokens) break
     tokens += size
@@ -265,8 +214,11 @@ const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP
   return start
 }
 
-const buildCompactTranscript = (messages: AgentChatMessage[]) => messages.map(message => JSON.stringify({
+const buildCompactTranscript = (messages: AgentChatMessage[]) => messages.map(message => JSON.stringify(message.kind === 'tool'
+  ? { id: message.id, role: message.role, content: messageHistoryText(message) } : {
   id: message.id, role: message.role, content: message.modelContent || message.content,
+  // 给摘要保留原消息与附件的对应关系，不把原图再次发送给归档模型。
+  images: message.attachments?.filter(isImageAttachment).map(item => item.fileName),
   transcript: message.transcript ? modelVisibleTranscript(message.transcript) : message.steps.filter(step => !isWebsiteHostCommand(step.name || '')).map(step => ({ id: step.id, tool: step.name, arguments: step.arguments, result: step.result, status: step.status })),
   todos: message.todos, quizAttempts: message.quizAttempts, taskOutcome: message.taskOutcome,
 })).join('\n')
@@ -284,7 +236,7 @@ const runContextCompaction = async (sessionId: string) => {
   const { summary, kept } = splitCompactedHistory(session)
   const summaryModel = modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.()
   const budget = resolveContextBudget(summaryModel)
-  const start = pickCompactBoundary(kept, Math.floor(budget.target * 0.5))
+  const start = pickCompactBoundary(kept, Math.floor(budget.target * 0.5), !session.skipHistoryImages && modelHasVision(summaryModel))
   if (start < CONTEXT_COMPACT_MIN_MESSAGES) return
   const archived = kept.slice(0, start)
   if (archived.some((item) => item.status === 'streaming')) return

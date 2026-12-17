@@ -10,15 +10,15 @@
 2. `read_range(start,end)` 读取一段，结合上一段尚未结束的题目识别完整题干、选项与答案。跨段的半道题保留到下一段，不要只保存题干或丢掉选项。
 3. 每批完整题目调用 `save_questions(questions,folder_id)`，每批 1–20 道。不要把 JSON 当成普通回复输出。
 4. 严格使用回执 `nextStart`、`nextOffset` 续读，直到 `hasMore:false`。初始 `truncated:true` 表示数量是预读下限，不能当作文件结束。超长单段可能要用同一个 start 加 offset 继续。
-5. 每批以保存回执计数；失败时只重试未保存部分。不能只读文件、不调用保存就声称已导入。
+5. 每批以保存回执计数。若部分写入，解决错误后用本批回执的 `save_questions({result_id})` 在原目录续传。不要重发整批或单独重发剩余题目，避免重复写入。只有 `complete:true` 才表示本批已全部入库。
 
 ## 路径二：Agent 写脚本解析
 
 当你判断脚本适合当前结构时可使用此路径，也可以选择分段识题，不必强制写代码。
 
 1. `read_range` 看样本，必要时再抽查中间和尾部结构。
-2. `get_file_info` 已附带该类型的少量模板候选，不必再重复查询。结合样本判断排版，匹配时直接 `run_file_script({template_id,path?})`；需要更多候选或关键词筛选再 `list_import_templates`，需要检查代码才 `read_import_template`。没有匹配模板时自行编写。脚本和模板工具会一次解锁。
-3. `run_file_script({code,path?,template_name?,template_description?})`：code 是同步 JavaScript 函数体。宿主直接把原文交给脚本，模型不需要读完或转抄全文。
+2. `get_file_info` 已附带该类型的少量模板候选，不必再重复查询。结合样本判断排版，匹配时直接 `run_file_script({template_id,file_id?})`；需要更多候选或关键词筛选再 `list_import_templates`，需要检查代码才 `read_import_template`。没有匹配模板时自行编写。脚本和模板工具会一次解锁。
+3. `run_file_script({code,file_id?,template_name?,template_description?})`：code 是同步 JavaScript 函数体。宿主直接把原文交给脚本，模型不需要读完或转抄全文。
    - 输入：`document.name/type/unit/total/lines/text`；Excel 另有 `rows` 数组。
    - 使用标准 JS（数组、正则、JSON 等）；没有 Node、Python、文件、网络、进程、import 或宿主 API。
    - 必须 `return [{question,options,answer,question_type,...}]`，不能 console.log、返回 Promise 或直接调用工具。

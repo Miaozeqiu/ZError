@@ -1,6 +1,4 @@
-import { isImageAttachment } from './folderTokens'
-
-import { browserWorkflowInstructions, buildAgentSystemPrompt } from './prompts'
+import { browserWorkflowForTurn, buildAgentSystemPrompt } from './prompts'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { getActiveAgentProfile } from './agentProfiles'
 import { modelAgentTools } from './toolDiscovery'
@@ -8,9 +6,10 @@ import { useSettings } from '../app/settings'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
 import { buildModelHistory } from './modelHistory'
-import { compactAgentRequestMessages } from '../model/agentRequestContext'
-import type { AgentChatSession, AgentContextSummary, AgentContextUsage } from './chatTypes'
+import { compactAgentRequestMessages, historyImageSlots, projectHistoryImages } from '../model/agentRequestContext'
+import type { AgentChatSession, AgentContextSummary, AgentContextUsage, AgentTranscriptItem } from './chatTypes'
 import { modelConfigManager } from '../model/config'
+import { modelHasVision } from '../model/configTypes'
 import { resolveContextBudget, estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, DEFAULT_CONTEXT_WINDOW } from '../model/contextBudget'
 export { estimateTextTokens } from '../model/contextBudget'
 
@@ -43,15 +42,24 @@ export const contextSummaryPrompt = (summary?: AgentContextSummary | null) => (
     : ''
 )
 
+const countHistoryImages = (messages: AgentTranscriptItem[]) => messages.reduce((sum, message) =>
+  sum + (message.role === 'user' && Array.isArray(message.content)
+    ? message.content.filter(part => part?.type === 'image_url').length : 0), 0)
+
 export const estimateAgentContext = (
   session?: AgentChatSession | null,
   draftText = '',
   pendingImages = 0,
 ): AgentContextUsage => {
-  const budget = resolveContextBudget(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
-  const systemTokens = estimateTextTokens(buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) + (session?.browserId ? browserWorkflowInstructions : '') + (getActiveAgentProfile()?.systemOverlay || ''))
+  const model = modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.()
+  const budget = resolveContextBudget(model)
   const available = availableAgentTools(assembleAgentTools(peekAppBrowserUrl(session?.browserId || '')), useSettings().settings.search)
   const tools = modelAgentTools(available, session)
+  const latest = session?.messages.at(-1)
+  const workflow = session?.browserId
+    ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])
+    : ''
+  const systemTokens = estimateTextTokens(buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) + workflow + (getActiveAgentProfile()?.systemOverlay || ''))
   const toolSignature = JSON.stringify(tools)
   if (toolSignature !== cachedToolSignature) {
     cachedToolSignature = toolSignature
@@ -60,16 +68,20 @@ export const estimateAgentContext = (
   const toolTokens = cachedToolTokens
   const { summary, kept, compactedCount } = splitCompactedHistory(session)
   const summaryTokens = summary ? estimateTextTokens(contextSummaryPrompt(summary)) : 0
-  // 使用实际回放结构估算，不能拿每条工具仅 1200 字符的展示摘要代替。
-  const replay = buildModelHistory(kept)
-  const history = estimateContextTokens(compactAgentRequestMessages(replay, new Set(), budget.target, true))
   const study = session?.studySubjectId ? estimateTextTokens(STUDY_PREFIX_SAMPLE) : 0
   const draft = estimateTextTokens(draftText)
-  const imageCount = kept.reduce((sum, item) => (
-    sum + (item.attachments || []).filter(isImageAttachment).length
-  ), Math.max(0, pendingImages))
-  const images = imageCount * IMAGE_CONTEXT_TOKENS
-  const used = systemTokens + toolTokens + summaryTokens + history + study + draft + images
+  const vision = modelHasVision(model)
+  const newImages = vision ? Math.max(0, pendingImages) * IMAGE_CONTEXT_TOKENS : 0
+  const fixed = systemTokens + toolTokens + summaryTokens + study + draft + newImages
+  const replay = buildModelHistory(kept)
+  const slots = historyImageSlots(budget, vision && !session?.skipHistoryImages, fixed)
+  const projected = compactAgentRequestMessages(projectHistoryImages(replay, slots), new Set(), budget.target, true)
+  // 总量只计一次，按投影后的内容拆分。工具定义、调用参数和工具回执各归其类。
+  const historyTotal = estimateContextTokens(projected)
+  const historyImages = countHistoryImages(projected) * IMAGE_CONTEXT_TOKENS
+  const toolResults = estimateContextTokens(projected.filter(item => item.role === 'tool')) - estimateContextTokens([])
+  const history = historyTotal - historyImages - toolResults
+  const used = fixed + historyTotal
   return {
     limit: budget.inputLimit,
     used,
@@ -81,7 +93,11 @@ export const estimateAgentContext = (
     history,
     study,
     draft,
-    images,
+    images: historyImages + newImages,
+    historyImageCount: countHistoryImages(replay),
+    historyImages,
+    pendingImages: newImages,
+    toolResults,
     compactedCount,
     contextWindow: budget.contextWindow,
     outputReserve: budget.outputReserve,

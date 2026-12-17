@@ -369,10 +369,14 @@ pub(super) async fn collect_frame_snap(
   let mut refs = Vec::new();
   let mut seen = HashSet::new();
   let _ = conn.call("Accessibility.enable", json!({}), session).await;
+  let (menus, dom): (Vec<_>, Vec<_>) = match conn.evaluate(COLLECT_DOM, session).await {
+    Ok(Value::Array(nodes)) => nodes.into_iter().partition(|node| node["menuTrigger"] == true),
+    _ => (Vec::new(), Vec::new()),
+  };
+  // 图片菜单没有 AX 角色。先保留它们的 CSS 引用，避免被长页面挤出快照。
+  push_dom_nodes(&Value::Array(menus), &mut lines, &mut refs, &mut seen, limit);
   push_ax_nodes(&ax_of(conn, session, context.map(|f| f.id.as_str()).unwrap_or("")).await, &mut lines, &mut refs, &mut seen, limit);
-  if let Ok(dom) = conn.evaluate(COLLECT_DOM, session).await {
-    push_dom_nodes(&dom, &mut lines, &mut refs, &mut seen, limit);
-  }
+  push_dom_nodes(&Value::Array(dom), &mut lines, &mut refs, &mut seen, limit);
   if let Ok(fields) = conn.evaluate(INPUT_FIELDS, session).await {
     rewrite_textbox_refs(&mut refs, &fields);
   }
@@ -393,7 +397,7 @@ pub(super) async fn collect_frame_snap(
 pub(super) fn content_rank(node: &Value) -> i32 {
   let role = node.get("role").and_then(|v| v.as_str()).unwrap_or("");
   let name = node.get("name").and_then(|v| v.as_str()).unwrap_or("");
-  if matches!(role, "video" | "audio") {
+  if matches!(role, "video" | "audio") || node["menuTrigger"] == true {
     return -1;
   }
   if matches!(role, "treeitem" | "listitem" | "option" | "row") {

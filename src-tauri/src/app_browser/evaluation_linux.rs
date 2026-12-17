@@ -3,6 +3,10 @@ use javascriptcore::ValueExt;
 use webkit2gtk::{gio, WebViewExt};
 
 pub(super) async fn evaluate(view: &tauri::Webview, script: String) -> Result<String, String> {
+    evaluate_in_world(view, script, None).await
+}
+
+pub(super) async fn evaluate_in_world(view: &tauri::Webview, script: String, world: Option<&'static str>) -> Result<String, String> {
     struct Cancel(gio::Cancellable);
     impl Drop for Cancel {
         fn drop(&mut self) {
@@ -24,7 +28,7 @@ pub(super) async fn evaluate(view: &tauri::Webview, script: String) -> Result<St
         }
         platform.inner().evaluate_javascript(
             &script,
-            None,
+            world,
             None,
             Some(&cancellable),
             move |result| {

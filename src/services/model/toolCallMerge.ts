@@ -37,37 +37,31 @@ export const mergeToolArgs = (prev: string, next: string, mode: ToolArgMode = 's
 }
 
 export const mergeToolCalls = (existing: any[], incoming: any[], mode: ToolArgMode = 'snapshot') => {
-  for (const tc of incoming || []) {
+  for (const [position, tc] of (incoming || []).entries()) {
     const incomingId = tc.id || tc.tool_call_id || ''
-    const incomingIndex = Number.isFinite(Number(tc.index)) ? Number(tc.index) : undefined
+    // 部分流式网关只在同一帧里按位置返回并行分片，不提供 index。
+    const incomingIndex = tc.index != null && Number.isFinite(Number(tc.index))
+      ? Number(tc.index) : mode === 'delta' && incoming.length > 1 ? position : undefined
     const incomingName = tc.function?.name || tc.name || ''
-    const found = existing.find((item) => {
-      if (incomingId && item.id && item.id === incomingId) return true
-      if (incomingIndex != null && item.index === incomingIndex) return true
-      return false
-    }) || (
-      !incomingId && incomingIndex == null
-        ? existing.find((item, index) => (
-          index === existing.length - 1
-          && (!incomingName || !item.function?.name || item.function.name === incomingName)
-        ))
-        : incomingId
-          ? existing.find((item) =>
-            String(item.id || '').startsWith('tool-')
-            && (!incomingName || !item.function?.name || item.function.name === incomingName)
-          )
-          : undefined
-    )
+    // 只按协议标识合并分片。不同文件可同轮调用相同工具，参数相同也可能是两次独立调用。
+    let found = incomingId ? existing.find(item => item.id === incomingId) : undefined
+    if (!found && incomingIndex != null) {
+      found = existing.find(item => item.index === incomingIndex && (!incomingId || !item.id))
+    }
+    if (!found && mode === 'delta' && incomingIndex == null) {
+      const last = existing.at(-1)
+      if (last && (!incomingId || !last.id) && (!incomingName || !last.function.name || last.function.name === incomingName)) found = last
+    }
     if (found) {
-      found.function = found.function || { name: '', arguments: '' }
       if (incomingId) found.id = incomingId
       if (incomingIndex != null) found.index = incomingIndex
       if (incomingName) found.function.name = incomingName
       found.function.arguments = mergeToolArgs(found.function.arguments || '', tc.function?.arguments || '', mode)
       continue
     }
+    // 缺少 ID 的分片先按序号拼接，完整响应交给 runner 统一生成 ID。
     existing.push({
-      id: incomingId || `tool-${existing.length + 1}`,
+      id: incomingId,
       index: incomingIndex,
       type: tc.type || 'function',
       function: {

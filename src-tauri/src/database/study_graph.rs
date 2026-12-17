@@ -245,9 +245,24 @@ pub async fn rename_study_subject(
 }
 
 #[tauri::command]
-pub async fn delete_study_subject(id: i64) -> Result<(), String> {
-    let conn = get_conn()?;
-    load_study_subject(&conn, id)?;
+pub async fn delete_study_subject(
+    id: i64,
+    expected_subject: Option<StudySubject>,
+) -> Result<(), String> {
+    let mut db = get_conn()?;
+    // 在同一写事务内验证用户看到的科目及知识点数量，任何关联删除失败时全部回滚。
+    let conn = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let subject = load_study_subject(&conn, id)?;
+    if expected_subject.is_some_and(|previous| {
+        previous.id != id
+            || previous.name != subject.name
+            || previous.create_time != subject.create_time
+            || previous.node_count != subject.node_count
+    }) {
+        return Err("确认后科目已变化，未删除".into());
+    }
     conn.execute("DELETE FROM StudyGraphEdges WHERE SubjectId = ?", [id])
         .map_err(|e| format!("{}", e))?;
     delete_knowledge_links_for_subject(&conn, id)?;
@@ -257,7 +272,7 @@ pub async fn delete_study_subject(id: i64) -> Result<(), String> {
         .map_err(|e| format!("{}", e))?;
     conn.execute("DELETE FROM StudySubjects WHERE Id = ?", [id])
         .map_err(|e| format!("{}", e))?;
-    Ok(())
+    conn.commit().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

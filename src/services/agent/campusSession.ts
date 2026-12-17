@@ -24,6 +24,8 @@ type CampusSessionCache = {
 
 const campusBySession = new Map<string, CampusSessionCache>()
 
+export const clearCampusSession = (id: string) => campusBySession.delete(id)
+
 export const campusCacheOf = (sessionId: string): CampusSessionCache => {
   const current = campusBySession.get(sessionId)
   if (current) return current
@@ -50,7 +52,7 @@ export const rememberCampusQuestions = (sessionId: string, questions: CampusQues
 
 export const parseCampusQuestionIds = (args: any) => {
   const fromArgs = args?.campus_question_ids ?? args?.campus_question_id
-  const list = Array.isArray(fromArgs) ? fromArgs : fromArgs != null ? [fromArgs] : []
+  const list = Array.isArray(fromArgs) ? [...fromArgs] : fromArgs != null ? [fromArgs] : []
   if (Array.isArray(args?.questions)) {
     for (const item of args.questions) {
       const id = Number(item?.campus_question_id)
@@ -179,6 +181,7 @@ export const resolveCampusQuizCards = async (sessionId: string, args: any): Prom
   if (ids.length) {
     const want = new Set(ids)
     questions = questions.filter((item) => want.has(item.id))
+    if (questions.length !== ids.length) return { cards: [], title: paperName }
   }
 
   const knownPaper = cache.papers.find((item) => questions.some((question) => question.question_bank_id === item.id))

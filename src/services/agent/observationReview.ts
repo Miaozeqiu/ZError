@@ -15,6 +15,17 @@ export const isReadOnlyReviewGoal = (goal: string): boolean => {
     && !(quiz && /(?:^|[^未不])(?:完成|做|参加)(?:一下|下)?[^，。！？；]{0,14}(?:测验|测试)/.test(active))
 }
 
+/** 仅在网页复核时强制要求当前标签的证据。打开的空闲浏览器不能影响本地文件分析。 */
+export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string) {
+  const requested = Boolean(goal && isReadOnlyReviewGoal(goal)
+    && (/(?:浏览器|网页|页面|站点|网站|章节|本章|小节|本节)/.test(goal)
+      || (browserId && !/(?:附件|本地|文件|题库)/.test(goal))))
+  return {
+    reviewRequested: requested,
+    reviewObservationId: requested ? reviewObservationId(goal, steps, browserId, url) : undefined,
+  }
+}
+
 // 只读复核不等于课程完成：本轮必须有宿主确认的当前页面证据，且未执行修改操作。
 export const reviewObservationId = (goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string,
   now = Date.now()): string | undefined => {

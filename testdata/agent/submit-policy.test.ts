@@ -1,0 +1,220 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
+import { checkSubmission } from '../../src/services/agent/submitPolicy'
+import { executeWebsiteHostTool } from '../../src/services/agent/websiteRuntime/hostTools'
+import { rememberPageRefs } from '../../src/services/browser/engine/refs'
+import type { ChatToolContext } from '../../src/services/agent/toolContext'
+
+const io = vi.hoisted(() => ({
+  policy: { submit: 'ask', permissionMode: 'explore' },
+  approve: vi.fn(async () => false),
+  account: 1,
+  browser: 'tab',
+  label: '提交作业',
+  dispatch: vi.fn(),
+  document: { frameId: 'frame', loaderId: 'loader', url: 'https://academy.example/homework/1' },
+}))
+vi.mock('../../src/services/agent/agentApproval', () => ({ requestAgentApproval: io.approve }))
+vi.mock('../../src/services/agent/agentPolicy', () => ({ getAgentPolicy: () => ({ ...io.policy }) }))
+vi.mock('../../src/services/browser/abstractions', () => ({ isHomeworkDoUrl: () => false }))
+vi.mock('../../src/services/agent/websiteIdentity', () => ({ websitePrimaryHost: (url: string) => new URL(url).hostname }))
+vi.mock('../../src/services/agent/siteAccounts', () => ({ siteAccountOf: () => ({ updatedAt: io.account }) }))
+vi.mock('../../src/services/agent/websiteRuntime/services', () => ({ executeWebsiteService: vi.fn() }))
+vi.mock('../../src/services/browser/protocol', () => ({
+  callProtocol: async (_id: string, _op: string, args: Record<string, unknown>) => {
+    if (args.action === 'list') return { ok: true, documents: [{ ...io.document }] }
+    if (args.action === 'query')
+      return { ok: true, nodes: [{ text: io.label, tag: 'button', attributes: {}, selector: '#final', visible: true }] }
+    io.dispatch(args)
+    return { ok: true }
+  },
+}))
+const browserId = 'tab'
+const currentBrowser = () => io.browser
+const signal = new AbortController().signal
+const input = (name: string, args: Record<string, unknown>, url = io.document.url) => ({
+  name,
+  args,
+  url,
+  signal,
+  currentBrowser,
+  browserId,
+  sessionId: 'session',
+})
+const documentClick = async (extra: Record<string, unknown> = {}) =>
+  JSON.parse(
+    await executeWebsiteHostTool(
+      'browser_package_act',
+      { action: 'click', document: { ...io.document }, host: 'academy.example', selector: '#final', ...extra },
+      { sessionId: 'session', browserId: currentBrowser, abort: signal, role: 'parent' } as ChatToolContext,
+      browserId,
+    ),
+  )
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  io.account = 1
+  io.label = '提交作业'
+  io.browser = 'tab'
+  io.document.loaderId = 'loader'
+  io.document.url = 'https://academy.example/homework/1'
+  io.policy.permissionMode = 'explore'
+  io.policy.submit = 'ask'
+  rememberPageRefs(browserId, [])
+})
+it('普通导航、输入、选择选项和只读脚本不打扰用户', async () => {
+  for (const text of ['下一题', '上一页', '返回', '登录', 'A', '暂存', '保存草稿']) {
+    expect(await checkSubmission(input('browser_click_text', { text }))).toBeUndefined()
+  }
+  expect(await checkSubmission(input('browser_type', { text: '作答内容' }))).toBeUndefined()
+  expect(await checkSubmission(input('browser_press', { key: 'Enter' }, 'https://academy.example/search'))).toBeUndefined()
+  expect(await checkSubmission(input('browser_eval', { script: 'document.body.textContent' }))).toBeUndefined()
+  for (const label of ['下一题', 'A. 某个选项', 'B、另一个选项']) {
+    io.label = label
+    expect(await documentClick()).toEqual({ ok: true })
+  }
+  expect(io.dispatch).toHaveBeenCalledTimes(3)
+  expect(io.approve).not.toHaveBeenCalled()
+})
+it('直接点击、缓存引用和作答页回车均逐次确认，不能用脚本直接提交', async () => {
+  rememberPageRefs(browserId, [{ id: 'e1', role: 'button', name: '交卷', locator: { by: 'text', value: '交卷' } }])
+  for (const tool of [
+    input('browser_click', { ref: 'e1' }),
+    input('browser_click_text', { text: '提交作业' }),
+    input('browser_press', { key: 'Enter' }),
+  ]) {
+    expect(JSON.parse((await checkSubmission(tool))!)).toMatchObject({ denied: true, dispatched: false })
+  }
+  expect(io.approve).toHaveBeenCalledTimes(3)
+  expect(
+    JSON.parse((await checkSubmission(input('browser_eval', { script: 'document.querySelector("form").submit()' })))!)
+      .denied,
+  ).toBe(true)
+  expect(io.dispatch).not.toHaveBeenCalled()
+})
+it('网站包即使标为草稿，也不能跳过页面提交信号。显式提交标记在普通页面同样生效', async () => {
+  expect(await documentClick({ effect: 'draft' })).toMatchObject({ denied: true, dispatched: false })
+  io.document.url = 'https://academy.example/lessons'
+  io.label = '确认'
+  expect(await documentClick({ effect: 'submit' })).toMatchObject({ denied: true, dispatched: false })
+  expect(io.approve).toHaveBeenCalledTimes(2)
+  expect(io.dispatch).not.toHaveBeenCalled()
+})
+it.each(['换页', '换账号', '换标签', '目标更换', '严格模式', '提交权限变更'])(
+  '同意前发生%s，拒绝派发到已改变的范围',
+  async (change) => {
+    io.approve.mockImplementationOnce(async () => {
+      if (change === '换页') io.document.loaderId = 'other'
+      if (change === '换账号') io.account = 2
+      if (change === '换标签') io.browser = 'elsewhere'
+      if (change === '目标更换') io.label = '提交其他作业'
+      if (change === '严格模式') io.policy.permissionMode = 'strict'
+      if (change === '提交权限变更') io.policy.submit = 'allow'
+      return true
+    })
+    expect(await documentClick()).toMatchObject({ denied: true, dispatched: false })
+    expect(io.dispatch).not.toHaveBeenCalled()
+  },
+)
+it('网站运行包确认期间暂停自身预算，只发送一次获准操作', async () => {
+  const wait = { pause: vi.fn(), resume: vi.fn(), signal: new AbortController().signal }
+  const release = registerPackageWait(browserId, wait)
+  try {
+    io.approve.mockResolvedValueOnce(true)
+    expect(await documentClick()).toEqual({ ok: true })
+    expect(await documentClick()).toMatchObject({ denied: true })
+    expect(io.dispatch).toHaveBeenCalledOnce()
+    expect(wait.pause).toHaveBeenCalledTimes(2)
+    expect(wait.resume).toHaveBeenCalledTimes(2)
+  } finally {
+    release()
+  }
+})
+it('设置允许提交后仍受严格模式限制', async () => {
+  io.policy.submit = 'allow'
+  expect(await documentClick()).toEqual({ ok: true })
+  io.policy.permissionMode = 'strict'
+  expect(await documentClick()).toMatchObject({ denied: true })
+  expect(io.dispatch).toHaveBeenCalledOnce()
+  expect(io.approve).not.toHaveBeenCalled()
+})
+it('批量填写复用原生文档操作，遇到提交控件时只保留已执行的草稿', async () => {
+  io.policy.submit = 'allow'
+  const result = JSON.parse(await executeWebsiteHostTool(
+    'browser_package_act',
+    { action: 'edit', document: { ...io.document }, host: 'academy.example', edits: [
+      { action: 'fill', selector: '#answer', text: 'answer' },
+      { action: 'click', selector: '#final' },
+      { action: 'fill', selector: '#later', text: 'later' },
+    ] },
+    { sessionId: 'session', browserId: currentBrowser, abort: signal, role: 'parent' } as ChatToolContext,
+    browserId,
+  ))
+  expect(result).toMatchObject({ ok: false, dispatched: true, applied: 1, reason: 'partial_edit' })
+  expect(io.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'fill', selector: '#answer' }))
+  expect(io.approve).not.toHaveBeenCalled()
+})
+it('撤销网站包权限时取消尚在等待的提交，即使稍后同意也不会执行', async () => {
+  const abort = new AbortController()
+  const wait = { pause: vi.fn(), resume: vi.fn(), signal: abort.signal }
+  const release = registerPackageWait(browserId, wait)
+  try {
+    io.approve.mockImplementationOnce(async () => {
+      abort.abort()
+      return true
+    })
+    await expect(documentClick()).rejects.toMatchObject({ name: 'AbortError' })
+    expect(io.dispatch).not.toHaveBeenCalled()
+    expect(wait.resume).toHaveBeenCalledOnce()
+  } finally {
+    release()
+  }
+})
+it('CSS 快照保留可见名称，文字点击不会被额外 ref 或 selector 覆盖', async () => {
+  io.document.url = 'https://academy.example/general'
+  rememberPageRefs(browserId, [
+    { id: 'e1', role: 'button', name: '交卷', locator: { by: 'css', value: '#final' } },
+    { id: 'e2', role: 'button', name: '返回', locator: { by: 'css', value: '#back' } },
+  ])
+  for (const tool of [
+    input('browser_click', { ref: 'e1' }),
+    input('browser_click_text', { text: '提交作业', ref: 'e2', selector: '#back' }),
+  ]) {
+    expect(JSON.parse((await checkSubmission(tool))!)).toMatchObject({ denied: true, dispatched: false })
+  }
+  expect(io.approve).toHaveBeenCalledTimes(2)
+})
+
+it('识别 U校园式登录协议，即使允许提交作业也必须由用户选择', async () => {
+  io.policy.submit = 'allow'
+  io.document.url = 'https://academy.example/portal/sso/login'
+  rememberPageRefs(browserId, [{
+    id: 'e26', role: 'checkbox', name: '我已阅读并同意《用户服务协议》《隐私政策》',
+    checked: false, locator: { by: 'css', value: '#agreement' },
+  }])
+  const click = input('browser_click', { ref: 'e26' })
+  expect(JSON.parse((await checkSubmission(click))!)).toMatchObject({
+    denied: true, dispatched: false, reason: 'agreement_declined',
+  })
+  expect(io.approve).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'agreement', title: '同意勾选登录协议？', detail: expect.stringContaining('《隐私政策》'),
+  }))
+  io.approve.mockResolvedValueOnce(true)
+  expect(await checkSubmission(input('browser_set_checked', { ref: 'e26', checked: true }))).toBeUndefined()
+  expect(await checkSubmission(input('browser_set_checked', { ref: 'e26', checked: false }))).toBeUndefined()
+  expect(io.approve).toHaveBeenCalledTimes(2)
+})
+
+it('网站包可明确请求协议确认，确认后只在原文档派发', async () => {
+  io.document.url = 'https://academy.example/login'
+  io.label = '确认'
+  io.approve.mockImplementationOnce(async () => {
+    io.document.loaderId = 'new-document'
+    return true
+  })
+  expect(await documentClick({ effect: 'accept_terms' })).toMatchObject({ dispatched: false, denied: true })
+  expect(io.dispatch).not.toHaveBeenCalled()
+  io.approve.mockResolvedValueOnce(true)
+  expect(await documentClick({ effect: 'accept_terms' })).toEqual({ ok: true })
+  expect(io.dispatch).toHaveBeenCalledOnce()
+})

@@ -46,8 +46,15 @@
           :context-ring-dash="contextRingDash"
           :context-usage-rows="contextUsageRows"
           :context-tip-note="contextTipNote"
+          :show-history-option="agentHasVision && (contextUsage.historyImageCount > 0 || !!activeChat?.skipHistoryImages)"
+          :skip-history-images="activeChat?.skipHistoryImages"
+          @skip-history-images="setSkipHistoryImages"
           :file-manager-label="fileManagerLabel"
+          :pending-turns="pendingMessages"
           @submit="submit"
+          @queue="submit('queue')"
+          @cancel-queued="cancelQueued"
+          @resume-queue="resumeQueue"
           @stop="stopChat"
           @jump-thread="jumpThreadToBottom"
           @add-attachments="addAttachments"
@@ -64,7 +71,7 @@
         >
           <template #status>
             <BrowserAgentWatchBar v-if="!agentBrowserExpanded" :browser-id="activeChat?.browserId" />
-            <AgentApprovalBar v-if="approvalPending" :session-id="activeChat?.id" />
+            <AgentApprovalBar v-if="approvalPending" :key="approvalPending.id" :request="approvalPending" />
           </template>
         </AgentChatComposer>
       </section>
@@ -157,6 +164,7 @@ import {
   removeComposerAttachment,
   sendChatMessage,
   estimateAgentContext,
+  setChatSkipHistoryImages,
   contextCompacting,
   stopChat,
   formatQuizAttempt,
@@ -173,8 +181,10 @@ import { isTauriEnvironment } from '../services/app/environmentDetector'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import AgentApprovalBar from '../components/agent/AgentApprovalBar.vue'
-import { agentApprovalState } from '../services/agent/agentApproval'
+import { pendingAgentApproval } from '../services/agent/agentApproval'
 import AgentChatComposer from './agentChat/AgentChatComposer.vue'
+import { pendingTurns, cancelQueuedTurn } from '../services/agent/turnInbox'
+import { resumeQueuedTurn } from '../services/agent/chatLoop'
 import { useComposerAttachments } from './agentChat/useComposerAttachments'
 import { useAgentFileDrop } from './agentChat/useAgentFileDrop'
 import { AGENT_DOCUMENT_EXTENSIONS as DOCUMENT_EXTS } from '../services/agent/attachmentFiles'
@@ -255,9 +265,7 @@ watch([() => paneQuiz.value?.mode, () => !!openedWriteStep.value, () => !!paneGr
   } else if (quiz) browserPaneVisible.value = false
   if (quiz || write || graph) agentBrowserExpanded.value = false
 })
-const approvalPending = computed(() => (
-  Boolean(agentApprovalState.pending && agentApprovalState.pending.sessionId === activeChat.value?.id)
-))
+const approvalPending = computed(() => pendingAgentApproval(activeChat.value?.id))
 
 const ensureAgentModel = () => {
   if (agentModel.value) return true
@@ -397,6 +405,10 @@ const contextUsage = computed(() => estimateAgentContext(
   composerImages.value.length,
 ))
 
+const setSkipHistoryImages = (skip: boolean) => {
+  if (activeChat.value) setChatSkipHistoryImages(activeChat.value.id, skip)
+}
+
 const contextUsageLabel = computed(() => {
   const usage = contextUsage.value
   return `${formatContextTokens(usage.used)} / ${formatContextTokens(usage.limit)} · ${usage.percent < 1 && usage.used > 0 ? usage.percent.toFixed(1) : Math.round(usage.percent)}%`
@@ -414,22 +426,26 @@ const contextUsageRows = computed(() => {
     { label: '工具定义', value: usage.tools },
     { label: '前文摘要', value: usage.summary },
     { label: '历史对话', value: usage.history },
+    { label: '工具结果', value: usage.toolResults },
+    { label: '历史图片', value: usage.historyImages },
     { label: '学习状态', value: usage.study },
     { label: '当前输入', value: usage.draft },
-    { label: '图片', value: usage.images },
+    { label: '本次图片', value: usage.pendingImages },
     { label: '剩余', value: usage.remain },
     { label: '输出预留', value: usage.outputReserve || 0 },
   ]
   return rows
-    .filter((row) => row.label === '剩余' || row.value > 0)
+    .filter((row) => row.label === '剩余' || row.value > 0 || (row.label === '历史图片' && usage.historyImageCount))
     .map((row) => ({ label: row.label, value: formatContextTokens(row.value) }))
 })
 
 const contextTipNote = computed(() => {
   if (contextCompacting.value) return '正在后台压缩前文…'
-  const count = contextUsage.value.compactedCount
-  return [contextUsage.value.estimatedWindow ? '模型未提供窗口大小，按 64k 估算' : '按当前模型窗口估算',
-    '可用量已扣除输出预留与安全余量', count ? `早期 ${count} 条已归档，原文仍可检索` : ''].filter(Boolean).join('；')
+  const { compactedCount: count, historyImageCount, estimatedWindow } = contextUsage.value
+  return [estimatedWindow ? '下次发送按 64k 窗口估算' : '按下次发送估算',
+    '可用量已扣除输出预留与安全余量',
+    historyImageCount && !agentHasVision.value ? '当前模型不支持看图，已跳过历史图片' : '',
+    count ? `早期 ${count} 条已归档，原文仍可检索` : ''].filter(Boolean).join('；')
 })
 
 const isDiskPath = (path?: string) => {
@@ -477,13 +493,20 @@ const revealInFileManager = async (filePath: string) => {
 const onPreviewKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') closeImagePreview()
 }
-const sending = computed(() =>
-  Boolean(activeChat.value?.messages.some((message) => message.status === 'streaming'))
-)
+const pendingMessages = computed(() => pendingTurns(activeChatId.value))
+const handingOver = computed(() => pendingMessages.value.some(item => item.steer))
+const runningMessage = computed(() => activeChat.value?.messages.find(message => message.status === 'streaming'))
+const sending = computed(() => Boolean(runningMessage.value) || handingOver.value)
+const cancelQueued = (id: string) => {
+  if (activeChatId.value) cancelQueuedTurn(activeChatId.value, id)
+}
+const resumeQueue = () => {
+  if (activeChatId.value) void resumeQueuedTurn(activeChatId.value)
+}
 
 const canSubmit = computed(() =>
   Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quizOptionQuotes.value.length)
-    && !sending.value && !readingImages.value)
+    && runningMessage.value?.kind !== 'tool' && !handingOver.value && !readingImages.value)
 )
 
 const onQuoteQuizOption = (option: AgentQuizOptionQuote) => {
@@ -517,7 +540,7 @@ const onQuizExplain = async (messageId: string, attempt: AgentQuizAttempt) => {
   await turn
 }
 
-const submit = async () => {
+const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
   composerCompRef.value?.syncDraftFromComposer()
   const text = draft.value.trim()
   const quotes = quizOptionQuotes.value
@@ -539,7 +562,7 @@ const submit = async () => {
       ? `我附上了「${files.map((item) => item.fileName).join('、')}」。`
       : images.length ? '请看我附上的图片。' : ''
   )
-  const turn = sendChatMessage(message, [...files, ...images, ...folders], { quizOptionQuotes: quotes })
+  const turn = sendChatMessage(message, [...files, ...images, ...folders], { quizOptionQuotes: quotes, whileBusy })
   await nextTick()
   jumpThreadToBottom()
   await turn

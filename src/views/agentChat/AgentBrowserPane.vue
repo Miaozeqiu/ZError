@@ -49,6 +49,15 @@
         <input v-model="address" class="browser-address" aria-label="网址" :disabled="!canInteract" placeholder="输入网址，按回车打开" spellcheck="false" autocomplete="off" @focus="focusAddress" @blur="blurAddress" @keydown.esc="blurAddress" />
         <button class="browser-zoom" type="button" :disabled="!canInteract" :title="`当前缩放 ${zoomPercent}%，点击切换`" @click="cycleZoom">{{ zoomPercent }}%</button>
       </form>
+      <form v-if="canInteract && dialog" class="browser-dialog" aria-label="网页对话框" @submit.prevent="answerDialog(true)">
+        <span>{{ dialog.origin }}</span>
+        <p>{{ dialog.message }}</p>
+        <input v-if="dialog.kind === 'prompt'" v-model="dialogText" class="browser-address" aria-label="网页对话框输入" maxlength="1024" autocomplete="off" />
+        <div class="browser-dialog-actions">
+          <button v-if="dialog.kind !== 'alert'" type="button" @click="answerDialog(false)">取消</button>
+          <button type="submit">确定</button>
+        </div>
+      </form>
       <div v-if="loading" class="browser-loading" role="progressbar" aria-label="网页加载中" />
       <div ref="hostRef" class="browser-host" :aria-readonly="!canInteract"><span v-if="busy" class="browser-opening">正在打开浏览器…</span></div>
     </div>
@@ -75,19 +84,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
+import { invoke } from '@tauri-apps/api/core'
 import '../../utils/ui/agentIcons'
 import BrowserAgentWatchBar from '../../components/browser/BrowserAgentWatchBar.vue'
 import AgentTaskHistory from './AgentTaskHistory.vue'
-import { activeChat, activeChatId, ensureNewChatDraft, patchSession } from '../../services/agent/chatStore'
+import { activeChat, activeChatId, ensureNewChatDraft } from '../../services/agent/chatStore'
 import {
-  agentBrowserExpanded, agentBrowserHasTasks, bindChatBrowser, browserIdsForChat, closeAgentBrowser, createChatBrowserTab,
+  agentBrowserExpanded, agentBrowserHasTasks, bindChatBrowser, discardChatBrowser, createChatBrowserTab,
   currentAgentBrowser, currentAgentBrowsers, ensureAgentBrowser,
   refreshAgentBrowsers, startAgentBrowserWorkspace, suspendAgentBrowsers,
 } from '../../services/agent/agentBrowser'
 import {
   browserAudioMuted, browserHomeUrl, goBackBrowserView,
   goForwardBrowserView, hideAllBrowserViews, hostBounds, hostnameOf, isBrowserHome, listenBrowserLoad,
-  navigateBrowserView, normalizeBrowserUrl, patchAppBrowser, reloadBrowserView, removeAppBrowser,
+  navigateBrowserView, normalizeBrowserUrl, patchAppBrowser, reloadBrowserView,
   setBrowserAudioMuted, setBrowserBounds, setBrowserZoom, showBrowserView,
 } from '../../services/browser/appBrowser'
 import { isTauriEnvironment } from '../../services/app/environmentDetector'
@@ -116,7 +126,7 @@ const address = ref('')
 const addressFocused = ref(false)
 const error = ref('')
 const busy = ref(false)
-const capabilities = ref<BrowserCapabilities>({ secureFill: false, secureFillInFrames: false, audioMute: false, snapshotViaScript: false, pageScriptActions: false, cdpInput: false })
+const capabilities = ref<BrowserCapabilities>({ secureFill: false, secureFillInFrames: false, audioMute: false, snapshotViaScript: false, pageScriptActions: false, cdpInput: false, nativeGtkInput: false, nativeAppKitHover: false })
 const audioBusy = ref(false)
 const loading = ref(false)
 const showBrowserChrome = ref(false)
@@ -124,6 +134,31 @@ const controlBusy = ref(false)
 const closingTabId = ref('')
 const userInControl = computed(() => userControlsBrowser(activeChatId.value || ''))
 const canInteract = computed(() => agentBrowserExpanded.value && userInControl.value && !controlBusy.value)
+type WebDialog = { id: string; origin: string; kind: string; message: string; defaultText: string }
+const dialog = ref<WebDialog | null>(null)
+const dialogText = ref('')
+watch([canInteract, () => currentAgentBrowser.value?.id], ([allowed, id], _, onCleanup) => {
+  dialog.value = null
+  if (!allowed || !id) return
+  let current = true
+  onCleanup(() => { current = false })
+  void invoke<{ dialog: WebDialog | null }>('browser_user_dialog', { id }).then(result => {
+    if (current) { dialog.value = result.dialog; dialogText.value = result.dialog?.defaultText || '' }
+  }).catch(value => { if (current) showError(value) })
+})
+const answerDialog = async (accept: boolean) => {
+  const id = currentAgentBrowser.value?.id
+  const active = dialog.value
+  if (!canInteract.value || !id || !active) return
+  try {
+    await invoke('browser_user_dialog', { id, answer: { dialogId: active.id, accept, text: accept && active.kind === 'prompt' ? dialogText.value : '' } })
+    if (dialog.value?.id === active.id) {
+      const result = await invoke<{ dialog: WebDialog | null }>('browser_user_dialog', { id })
+      dialog.value = result.dialog
+      dialogText.value = result.dialog?.defaultText || ''
+    }
+  } catch (error) { showError(error) }
+}
 // 按钮立即显示目标状态；实际操作权仍由原生切换和页面同步完成后确认。
 const controlTarget = ref<{ sessionId: string; owner: 'agent' | 'user' } | null>(null)
 const displayedUserControl = computed(() => controlTarget.value?.sessionId === activeChatId.value
@@ -189,13 +224,7 @@ const closeTab = async (id: string) => {
   try {
     requireUserControl()
     closingTabId.value = id
-    await closeAgentBrowser(id)
-    removeAppBrowser(id)
-    patchSession(session.id, current => {
-      const ids = browserIdsForChat(current).filter(item => item !== id)
-      return { ...current, browserIds: ids, browserId: current.browserId === id ? ids.at(-1) : current.browserId }
-    })
-    refreshAgentBrowsers()
+    await discardChatBrowser(session.id, id)
     if (activeChat.value?.id === session.id && !currentAgentBrowsers.value.length) collapseBrowser()
   } catch (value) { showError(value) }
   finally {
@@ -440,6 +469,11 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
 .browser-opening { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--text-secondary, #718096); }
 .browser-loading { height: 2px; flex-shrink: 0; background: color-mix(in srgb, var(--color-primary, #2563eb) 55%, transparent); }
 .browser-error { padding: 8px; margin: 0; color: var(--color-warning, #c2410c); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.browser-dialog { display: grid; gap: 8px; padding: 14px; background: var(--bg-tertiary, #f1f2f4); overflow-wrap: anywhere; }
+.browser-dialog p { margin: 0; white-space: pre-wrap; }
+.browser-dialog > span { color: var(--text-secondary, #718096); font-size: 12px; }
+.browser-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.browser-dialog-actions button { padding: 5px 14px; border: 0; border-radius: 8px; cursor: pointer; background: var(--bg-secondary, #fff); color: inherit; }
 .browser-error button { padding: 0 4px; border: none; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) { .browser-icon-button:hover:not(:disabled), .browser-tab-close:hover { background: var(--bg-tertiary, #eef0f3); } .browser-preview:hover .browser-preview-screen { box-shadow: 0 5px 18px #00000014; } .browser-preview:hover .browser-preview-expand { opacity: 1; } }
 @media (max-width: 1150px) { .agent-browser-pane { --browser-pane-width: var(--preview-medium-width); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-medium-padding); } }

@@ -1,33 +1,29 @@
 import { getImportTemplate, listImportTemplates, saveImportTemplate } from '../importTemplates'
 import { fileExtOf } from '../../../utils/ui/fileKind'
-import type { ChatToolContext, ChatToolHandler } from '../toolContext'
+import { selectedDocument } from '../attachmentGrants'
+import type { ChatToolHandler } from '../toolContext'
 import { inspectLocalFile, readLocalFileDocument, readLocalFileRange } from '../import'
-import { questionImportResult, stageQuestionImport, validateImportQuestions } from '../questionImport'
+import { directImportKey, existingQuestionBatch, restoreImportJournal, saveImportJournal, compactQuestionImport, questionImportResult, stageQuestionBatch, stageQuestionImport, validateImportQuestions } from '../questionImport'
 import { saveQuestions } from '../quizTools'
-import { resolveFolder } from '../toolShared'
-
-const filePath = (args: any, ctx: ChatToolContext) => {
-  const path = String(args.path || ctx.attachment()?.filePath || '')
-  if (!path) throw new Error('当前对话没有附带文件，请传入用户提供的 path')
-  return path
-}
+import { resolveWriteFolder } from '../toolShared'
+import { isNativeSecureStore } from '../../security/secureStore'
 
 export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
   get_file_info: async ({ args, ctx }) => {
-    const path = filePath(args, ctx)
+    const path = selectedDocument(args, ctx)
     const info = await inspectLocalFile(path)
     const templates = await listImportTemplates(fileExtOf(info.fileName))
-    return JSON.stringify({...info, import_templates: {
+    return JSON.stringify({...info, file_id: path.fileId, import_templates: {
       total: templates.length,
       templates: templates.slice(0, 5).map(({id,name,description,extensions}) => ({id,name,description:description.slice(0,180),extensions})),
       next: templates.length ? '结合文件样本判断适用排版，匹配时直接 run_file_script(template_id) 试跑；预览不符可改写脚本或分批识题。更多模板用 list_import_templates。' : '没有该文件类型的已保存模板，可自主选择新脚本或分批识题。',
     }})
   },
-  read_range: async ({ args, ctx }) => JSON.stringify(await readLocalFileRange(filePath(args, ctx), args.start, args.end, args.offset ?? 0)),
+  read_range: async ({ args, ctx }) => JSON.stringify(await readLocalFileRange(selectedDocument(args, ctx), args.start, args.end, args.offset ?? 0)),
   run_file_script: async ({ args, ctx }) => {
     if ((args.code != null) === (args.template_id != null)) throw new Error('code 和 template_id 必须且只能提供一个，由 Agent 自行选择新脚本或已有模板')
-    const path = filePath(args, ctx)
-    const extension = fileExtOf(path.split(/[/\\]/).pop() || '') || 'txt'
+    const path = selectedDocument(args, ctx)
+    const extension = fileExtOf(path.fileName) || 'txt'
     const template = args.template_id ? await getImportTemplate(String(args.template_id)) : undefined
     if (template && !template.extensions.includes(extension)) throw new Error('此模板不适用于当前文件类型，请先查看文件样本并选择适合的模板或编写新脚本')
     const code = template?.code ?? String(args.code || '')
@@ -35,11 +31,11 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
     const { runDataScript } = await import('../../script/dataScript')
     const result = await runDataScript(code, document, ctx.abort)
     ctx.abort.throwIfAborted()
-    return JSON.stringify(stageQuestionImport(ctx.sessionId, result, {
+    return JSON.stringify({ file_id: path.fileId, ...stageQuestionImport(ctx.sessionId, result, {
       code, extensions: template?.extensions || [extension], templateId: template?.id,
       name: template?.name || String(args.template_name || `${document.name.replace(/\.[^.]+$/, '')}格式`).slice(0,80),
       description: template?.description || String(args.template_description || `${document.type} 文档的题干、选项和答案解析规则`).slice(0,500),
-    }))
+    }) })
   },
   list_import_templates: async ({ args }) => {
     const templates = await listImportTemplates(args.extension, args.keyword)
@@ -66,50 +62,81 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
   },
   save_questions: async ({ args, ctx }) => {
     if ((args.questions != null) === (args.result_id != null)) throw new Error('questions 和 result_id 必须且只能提供一个')
-    const staged = args.result_id != null ? questionImportResult(ctx.sessionId, String(args.result_id)) : undefined
+    const durable = Boolean(ctx.checkpointImport && typeof window !== 'undefined' && isNativeSecureStore())
+    if (durable) await restoreImportJournal()
+    let staged = args.result_id != null ? questionImportResult(ctx.sessionId, String(args.result_id)) : undefined
     if (staged?.running) throw new Error('这份解析结果正在保存，请等待回执后再继续')
     const questions = staged?.questions || validateImportQuestions(args.questions, 20)
     const explicit = args.folder_id != null || Boolean(args.folder_name)
     const attachedFolder = staged?.folderId ?? ctx.folders()[0]?.folderId ?? ctx.attachment()?.folderId
     if (!explicit && attachedFolder == null) throw new Error('请先 list_folders 查看本地题库结构，根据上下文和文件内容自行选择目标；需要时 create_folder，再传 folder_id。用户未指定位置时不必追问，也不要直接丢到默认文件夹。')
-    const folder = explicit ? await resolveFolder(args.folder_id, args.folder_name)
-      : await resolveFolder(attachedFolder)
+    const folder = explicit ? await resolveWriteFolder(args.folder_id, args.folder_name)
+      : await resolveWriteFolder(attachedFolder)
     if (!folder) throw new Error('找不到目标文件夹；请先查询或创建文件夹，未写入任何题目')
     const subjectId = ctx.studySubjectId()
+    const directKey = !staged ? await directImportKey(ctx.importGoalId || ctx.assistantId, questions, folder.id, subjectId) : undefined
+    if (directKey) staged = existingQuestionBatch(ctx.sessionId, directKey)
     // 查找目标会 await；之后必须再次检查，防止两个并发调用同时进入。
     if (staged?.running) throw new Error('这份解析结果正在保存，请等待回执后再继续')
     if (staged?.folderId != null && (staged.folderId !== folder.id || staged.subjectId !== subjectId)) {
       throw new Error('此结果已绑定原文件夹和学习科目，请在原目标续传，或重新解析后另存')
     }
-    if (staged) { staged.running = true; staged.folderId = folder.id; staged.subjectId = subjectId }
-    const previous = staged?.questionIds.length || 0
+    // 在第一道题入库前预留检查点，避免失败后已写入部分题目却无法返回续传引用。
+    if (!staged) {
+      const material = questions.some(item => !item.answer) ? ctx.currentFileRanges?.().join('\n') || '' : ''
+      staged = stageQuestionBatch(ctx.sessionId, questions, material)
+      staged.directKey = directKey
+    }
+    staged.running = true
+    staged.folderId = folder.id
+    staged.subjectId = subjectId
+    // 续传不能延长有效期，确保每行对应的 SQLite 回执仍在保留期内。
+    staged.startedAt ??= Date.now()
+    const { total, id, batchOriginals, questionIds } = staged
+    const checkpoint = async (saved: number) => {
+      if (durable) await saveImportJournal()
+      await ctx.checkpointImport?.({ result_id: id, total, total_saved: saved, remaining: total - saved, complete: saved === total, folderId: folder.id })
+    }
+    const previous = staged.completed ? total : questionIds.length
     try {
-      const result = await saveQuestions(questions.slice(previous), folder.id, subjectId, {
-        signal: ctx.abort, onSaved: staged ? id => { staged.questionIds.push(id) } : undefined,
+      if (previous < total) await checkpoint(previous)
+      const result = await saveQuestions(staged.questions.slice(previous), folder.id, subjectId, {
+        batch: { id, offset: previous },
+        fromDocument: item => batchOriginals ? batchOriginals.has(item) : true,
+        signal: ctx.abort, onSaved: questionId => { questionIds.push(questionId) },
       })
       const totalSaved = previous + result.saved
       let template:Record<string,unknown> | undefined
-      if (staged?.source && !staged.templateHandled && totalSaved === questions.length) {
+      if (staged.source && !staged.templateHandled && totalSaved === total) {
         try {
           const { offerImportedTemplate } = await import('../importTemplateOffers')
-          template = await offerImportedTemplate(ctx.sessionId,ctx.assistantId,String(args.result_id),staged.source)
+          template = await offerImportedTemplate(ctx.sessionId,ctx.assistantId,id,staged.source)
           staged.templateHandled = true
         } catch { template = {status:'failed',message:'题目已导入，但未能保存模板设置；不要重新导入题目，可稍后重试模板保存。'} }
       }
+      // 写后检查点失败也不能丢掉真实写入数。下次凭批次和行号向 SQLite 核对。
+      compactQuestionImport(staged)
+      try { await checkpoint(totalSaved) } catch {
+        result.warning = '题目写入回执未能同步，请保留当前批次并核对进度。'
+      }
       return JSON.stringify({
         template,
-        saved: result.saved, total_saved: totalSaved, total: questions.length, remaining: questions.length - totalSaved,
-        missing_answers: questions.filter(item => !item.answer).length,
-        complete: totalSaved === questions.length, error: result.error, warning: result.warning,
-        result_id: args.result_id, next_index: totalSaved,
-        // 大批量回执只展示少量 Id；完整结果保存在会话检查点，题目可通过 list_questions 核对。
+        saved: result.saved, total_saved: totalSaved, total, remaining: total - totalSaved,
+        missing_answers: staged.missingAnswers,
+        complete: totalSaved === total, error: result.error, warning: result.warning,
+        result_id: id, next_index: totalSaved,
+        // 大批量回执只展示少量 Id，题目可通过 list_questions 核对。
         questionIds: result.questionIds.slice(0, 20), folderId: folder.id, folderName: folder.name,
         linked: result.association.linked, created_nodes: result.association.created,
         knowledge: result.association.links.slice(0, 20).map(item => ({
           question_id:item.question_id, node_id:item.node_id, node_name:item.node_name, subject_id:item.subject_id,
         })),
-        message: `本次写入 ${result.saved} 道，累计 ${totalSaved}/${questions.length} 道到「${folder.name}」${result.error ? '，尚未完成；请从回执位置继续' : ''}`,
+        message: `本次写入 ${result.saved} 道，累计 ${totalSaved}/${total} 道到「${folder.name}」`
+          + (result.error ? `，尚未完成。解决错误后用 save_questions({"result_id":"${id}"}) 在原文件夹续传，不要重发 questions。` : ''),
       })
-    } finally { if (staged) staged.running = false }
+    } finally {
+      staged.running = false
+      compactQuestionImport(staged)
+    }
   },
 }

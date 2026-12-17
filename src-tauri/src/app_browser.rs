@@ -6,6 +6,7 @@ mod protocol;
 mod documents;
 #[cfg(target_os = "macos")]
 pub(crate) use documents::cdp_frame_url;
+mod pointer;
 pub use protocol::*;
 
 use serde::Serialize;
@@ -232,6 +233,7 @@ fn mark_hidden(id: &str) {
 }
 
 pub(crate) fn forget_view(id: &str) {
+  crate::browser_events::forget_downloads(id);
   if let Ok(mut urls) = last_urls().lock() { urls.remove(id); }
   #[cfg(windows)]
   crate::webview2::forget_preview(id);
@@ -285,6 +287,22 @@ fn hide_all_browsers(app: &AppHandle) {
     if let Some(webview) = app.get_webview(&label) {
       if let Some(id) = id_from_label(&label) {
         hide_webview(&webview, id);
+      }
+    }
+  }
+}
+
+pub(crate) fn hide_agent_cursor(app: &AppHandle, session: &str) {
+  #[cfg(target_os = "macos")]
+  if crate::cef_runtime::cef_enabled() {
+    crate::cef::hide_agent_cursor(app, session);
+    return;
+  }
+  for label in browser_labels(app) {
+    let Some(id) = id_from_label(&label) else { continue };
+    if crate::browser_control::session_owns_tab(session, id) && crate::browser_control::user_input_allowed(id) {
+      if let Some(view) = app.get_webview(&label) {
+        let _ = view.eval(crate::browser_cursor::HIDE_CURSOR);
       }
     }
   }
@@ -466,6 +484,7 @@ pub async fn browser_open(
   let title_id = id.clone();
   let popup_app = app.clone();
   let popup_id = id.clone();
+  let download_id = id.clone();
   remember_url(&id, &url);
 
   let builder = WebviewBuilder::new(&label, parsed)
@@ -474,6 +493,21 @@ pub async fn browser_open(
     .accept_first_mouse(true)
     .user_agent(SAFARI_UA)
     .initialization_script_for_all_frames(BROWSER_HOME_LAUNCH)
+    .on_download(move |webview, event| {
+      use tauri::webview::DownloadEvent;
+      match event {
+        DownloadEvent::Requested { url, destination } => {
+          let suggested = destination.file_name().and_then(|name| name.to_str())
+            .or_else(|| url.path_segments().and_then(|mut parts| parts.next_back())).unwrap_or("download");
+          let Some(path) = crate::browser_events::begin_download(webview.app_handle(), &download_id, url.as_str(), suggested) else { return false; };
+          *destination = path;
+        }
+        DownloadEvent::Finished { url, path, success } => crate::browser_events::update_download(&download_id, url.as_str(), path.as_deref(),
+          if success { "completed" } else { "failed" }, None, None),
+        _ => {},
+      }
+      true
+    })
     .on_new_window(move |url, _features| {
       if url.scheme() != "http" && url.scheme() != "https" {
         return NewWindowResponse::Deny;
@@ -541,6 +575,7 @@ pub async fn browser_open(
   };
   #[cfg(windows)]
   {
+    crate::webview2::install_dialog_handler(&webview, id.clone()).await?;
     crate::browser_theme::apply_webview(&webview)?;
     if let Err(error) = crate::webview2::set_audio_muted(&webview, true).await {
       let _ = webview.close();
@@ -551,6 +586,8 @@ pub async fn browser_open(
       return Err(error);
     }
   }
+  #[cfg(target_os = "linux")]
+  crate::linux_input::install_dialog_handler(&webview, id.clone())?;
   #[cfg(target_os = "macos")]
   webview.with_webview({ let id = id.clone(); move |platform| unsafe {
     round_browser_view(&*(platform.inner() as *const objc2_app_kit::NSView));
@@ -662,11 +699,25 @@ pub async fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
     }).map_err(|error| error.to_string())?;
   }
   if let Ok(webview) = find_browser(&app, &id) {
+    let handle = app.clone();
+    let tab = id.clone();
+    let _ = app.run_on_main_thread(move || crate::browser_events::clear_dialog(&handle, &tab));
     webview.close().map_err(|err| err.to_string())?;
   }
   forget_view(&id);
   Ok(())
   }
+}
+
+#[tauri::command]
+pub async fn browser_user_dialog(app: AppHandle, id: String, answer: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+  let tab = id.clone();
+  crate::browser_control::run(&id, true, async move {
+    match answer {
+      Some(answer) => crate::browser_events::answer_dialog(&app, tab, answer).await,
+      None => Ok(serde_json::json!({"dialog":crate::browser_events::dialog(&tab)})),
+    }
+  }).await
 }
 
 #[tauri::command]
@@ -830,6 +881,8 @@ pub fn browser_capabilities() -> serde_json::Value {
     "secureFill": chromium,
     "secureFillInFrames": cef,
     "audioMute": chromium,
+    "nativeGtkInput": cfg!(target_os = "linux"),
+    "nativeAppKitHover": cfg!(target_os = "macos") && !cef,
     "snapshotViaScript": !cef,
     "pageScriptActions": !cef,
     "cdpInput": cfg!(windows),
@@ -1144,7 +1197,9 @@ pub async fn browser_screenshot(
   }
   #[cfg(windows)]
   return crate::webview2::screenshot(&find_browser(&app, &id)?).await;
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
+  return crate::linux_input::screenshot(find_browser(&app, &id)?).await;
+  #[cfg(not(any(windows, target_os = "linux")))]
   {
     let _ = (app, id);
     Err("当前平台浏览区不是 Chromium".into())
@@ -1294,10 +1349,13 @@ async fn dispatch_browser_protocol(
   #[cfg(windows)]
   match op.as_str() {
     "native_input" => return crate::webview2_input::dispatch(&app,&id,&args).await,
-    "press" => return crate::webview2_input::press(&app,&id,args["key"].as_str().unwrap_or("")).await,
+    "press" => return crate::webview2_input::press(&app,&id,args["key"].as_str().unwrap_or(""), crate::browser_keys::modifiers(&args["modifiers"])?).await,
     _ => (),
   }
   match op.as_str() {
+    "dialog_status" => Ok(serde_json::json!({"ok":true,"dialog":crate::browser_events::dialog(&id)})),
+    "dialog_answer" => crate::browser_events::answer_dialog(&app, id, args).await,
+    "download_status" => Ok(crate::browser_events::download_status(&id)),
     "website_document" => documents::dispatch(&app, &id, &args).await,
     #[cfg(windows)]
     "login_observe" => crate::webview2_secrets::login_observe(&app, &id, &args).await,
@@ -1359,6 +1417,24 @@ async fn dispatch_browser_protocol(
       }
       Err("当前引擎不支持选项状态操作".into())
     }
+    "element_action" => {
+      #[cfg(target_os = "macos")]
+      if crate::cef_runtime::cef_enabled() {
+        crate::secret_browser::guard(&app, &id).await?;
+        return crate::cef::fixed_node_action(&id, &args).await;
+      }
+      Err("当前引擎不支持 Chromium 节点操作".into())
+    }
+    "file_target" => {
+      #[cfg(target_os = "macos")]
+      if crate::cef_runtime::cef_enabled() {
+        crate::secret_browser::guard(&app, &id).await?;
+        return crate::cef::find_file_input(&id, &args["locator"]).await;
+      }
+      Err("当前引擎没有原生文件控件身份".into())
+    }
+    #[cfg(target_os = "linux")]
+    "linux_file" => linux_file_action(&app, &id, &args).await,
     "fill_node" => {
       #[cfg(target_os = "macos")]
       if crate::cef_runtime::cef_enabled() {
@@ -1424,13 +1500,25 @@ async fn dispatch_browser_protocol(
       )
       .await?,
     ),
-    "click_node" => {
+    "click_node" | "hover_node" => {
       #[cfg(target_os = "macos")]
       if crate::cef_runtime::cef_enabled() {
         if let Err(error) = crate::cef::frames::verify_action_node(&id, &args).await {
           return Ok(serde_json::json!({ "ok": false, "reason": "invalid", "retry": false,
             "requiresRefresh": true, "error": error }));
         }
+      }
+      if op == "hover_node" {
+        #[cfg(target_os = "macos")]
+        if crate::cef_runtime::cef_enabled() {
+          let backend = args.get("backend").and_then(|v| v.as_i64()).unwrap_or(0);
+          let outcome = crate::cef::cdp_hover_node(id, backend, protocol_arg_str(&args, "session")).await?;
+          if !outcome.ok {
+            return Ok(serde_json::json!({"ok": false, "error": outcome.error, "reason": "invalid", "retry": false}));
+          }
+          return protocol_json(outcome);
+        }
+        return Err("当前平台浏览区不是 Chromium".into());
       }
       protocol_json(
       browser_cdp_click_node(
@@ -1454,8 +1542,25 @@ async fn dispatch_browser_protocol(
     "hover" => protocol_json(
       browser_cdp_hover(app, id, protocol_arg_str(&args, "text"), protocol_arg_str(&args, "selector")).await?,
     ),
+    "pointer_viewport" => pointer::viewport(app, id).await,
+    "hover_at" => pointer::hover_at(app, id, args).await,
     "scroll" => protocol_json(browser_cdp_scroll(app, id, protocol_arg_f64(&args, "amount")).await?),
-    "press" => protocol_json(browser_cdp_press(app, id, protocol_arg_str(&args, "key").unwrap_or_default()).await?),
+    "press" => {
+      #[cfg(target_os = "linux")]
+      {
+        let mut args = args;
+        args["op"] = serde_json::json!("press");
+        return crate::linux_input::dispatch(find_browser(&app, &id)?, args).await;
+      }
+      #[cfg(target_os = "macos")]
+      if crate::cef_runtime::cef_enabled() {
+        return protocol_json(crate::cef::press_key(&id, args["key"].as_str().unwrap_or(""), crate::browser_keys::modifiers(&args["modifiers"])?).await?);
+      }
+      #[allow(unreachable_code)]
+      Err("当前浏览器引擎尚未接入原生按键".into())
+    },
+    #[cfg(target_os = "linux")]
+    "linux_pointer" => crate::linux_input::dispatch(find_browser(&app, &id)?, args).await,
     "rebind" => {
       #[cfg(target_os = "macos")]
       if crate::cef_runtime::cef_enabled() {
@@ -1534,6 +1639,44 @@ async fn dispatch_browser_protocol(
     }
     other => Err(format!("未知协议动作 {other}")),
   }
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_file_action(app: &AppHandle, id: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+  use base64::Engine;
+  use serde_json::{json, Value};
+  use tokio::io::AsyncReadExt;
+  const MAX_FILE: u64 = 16 * 1024 * 1024;
+  crate::secret_browser::guard(app, id).await?;
+  let view = find_browser(app, id)?;
+  let action = args["action"].as_str().unwrap_or("");
+  let locator = &args["locator"];
+  if !matches!(action, "file_probe" | "file_upload") || locator["value"].as_str().is_none_or(|v| v.is_empty() || v.len() > 4096) {
+    return Err("文件控件定位无效".into());
+  }
+  let mut locator = locator.clone();
+  locator["fileInput"] = json!(true);
+  let evaluate = |phase: &str, params: Value| {
+    let expression = format!("(()=>{{const input=({})({locator});return ({}).call(input,{},{params});}})()",
+      include_str!("webview2_input.js"), include_str!("browser_element_action.js"), json!(phase));
+    evaluation_linux::evaluate_in_world(&view, expression, Some("zerror-file-input"))
+  };
+  let token = &args["params"]["token"];
+  let raw = evaluate(if action == "file_probe" { action } else { "file_validate" }, json!({"token":token})).await?;
+  let checked: Value = serde_json::from_str(&raw).map_err(|_| "文件控件未返回回执")?;
+  if action == "file_probe" || checked["ok"] != true { return Ok(checked); }
+  let path = std::path::Path::new(args["params"]["path"].as_str().ok_or("未选择文件")?);
+  if !path.is_absolute() { return Err("文件路径无效".into()); }
+  let name = path.file_name().and_then(|name| name.to_str()).ok_or("文件名无效")?;
+  let metadata = tokio::fs::metadata(path).await.map_err(|_| "无法读取所选文件信息")?;
+  if !metadata.is_file() || metadata.len() > MAX_FILE { return Err("Linux 网页上传支持 16 MiB 以内的普通文件".into()); }
+  let file = tokio::fs::File::open(path).await.map_err(|_| "无法打开所选文件")?;
+  let mut bytes = Vec::new();
+  file.take(MAX_FILE + 1).read_to_end(&mut bytes).await.map_err(|_| "读取所选文件失败")?;
+  if bytes.len() as u64 > MAX_FILE { return Err("文件超过 16 MiB".into()); }
+  let content_type = mime_guess::from_path(path).first_raw().unwrap_or("application/octet-stream");
+  let raw = evaluate("file_apply", json!({"token":token,"name":name,"contentType":content_type,"bytes":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
+  serde_json::from_str(&raw).map_err(|_| "文件控件未返回上传回执".into())
 }
 
 #[cfg(test)]

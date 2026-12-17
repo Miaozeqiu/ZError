@@ -1,4 +1,5 @@
 import type { CliHandlerGroup } from '../contracts'
+import { cliAttachment } from '../../agent/attachmentGrants'
 import { requiredText } from '../values'
 import { taskSnapshot, sessionBusy } from '../tasks'
 
@@ -21,7 +22,7 @@ export const agentHandlers = {
     if (!session) throw new Error('对话不存在')
     if (sessionBusy(session) || store.chatAborts.has(session.id)) throw new Error('对话正在运行，请等待或先停止')
     const messageId = crypto.randomUUID()
-    const execution = sendChatMessage(text, undefined, { sessionId: session.id, assistantId: messageId })
+    const execution = sendChatMessage(text, p.file ? [cliAttachment(p.file)] : undefined, { sessionId: session.id, assistantId: messageId })
     if (!session.messages.some(message => message.id === messageId)) {
       await execution
       throw new Error('任务未被接受，没有创建任务消息')
@@ -37,8 +38,8 @@ export const agentHandlers = {
     const session = store.liveSession(requiredText(p.id, 'id'))
     if (!session) throw new Error('对话不存在')
     const snapshot = taskSnapshot(session, p.messageId, true)
-    const [{ agentApprovalState }, { chatLoginRequests, pendingWebsiteVerification }] = await Promise.all([import('../../agent/agentApproval'), import('../../agent/chatLogin')])
-    const pending = agentApprovalState.pending
+    const [{ pendingAgentApproval }, { chatLoginRequests, pendingWebsiteVerification }] = await Promise.all([import('../../agent/agentApproval'), import('../../agent/chatLogin')])
+    const pending = pendingAgentApproval(session.id)
     const awaitingApproval = snapshot.busy && pending?.sessionId === session.id
     return { ...snapshot, awaitingApproval,
       ...(awaitingApproval && pending?.websiteSubmission && pending.kind === 'submit' ? {
@@ -48,15 +49,15 @@ export const agentHandlers = {
   },
   'agent.confirm_submission': async (p, context) => {
     const store = await storeReady()
-    const { agentApprovalState, resolveAgentApproval } = await import('../../agent/agentApproval')
+    const { pendingAgentApproval, resolveAgentApproval } = await import('../../agent/agentApproval')
     await context.assertActive()
     const session = store.liveSession(p.id)
-    const pending = agentApprovalState.pending
+    const pending = pendingAgentApproval(p.id)
     if (p.confirm !== true || !session || session.id !== p.id || !taskSnapshot(session, p.messageId).busy
       || !pending?.websiteSubmission || pending.kind !== 'submit' || pending.sessionId !== p.id || pending.id !== p.approvalId) {
       throw new Error('当前任务没有匹配的网站提交确认，请重新核对任务状态')
     }
-    resolveAgentApproval(pending.id, true)
+    resolveAgentApproval(session.id, pending.id, true)
     return { confirmed: true, messageId: p.messageId, approvalId: pending.id }
   },
   'agent.workflow_upgrade': async (p, context) => {

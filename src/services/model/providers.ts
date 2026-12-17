@@ -1,5 +1,6 @@
 /** Built-in providers execute as compiled code. Custom user JS remains an explicit trusted extension.
  * Protocol conversion preserves the legacy templates; parity tests cover both paths. */
+import * as auth from '../app/auth'
 import { normalizeThinkingOptions, resolveRuntimeModelId } from './protocol'
 import { resolveModelApiProtocol } from './configTypes'
 import type { AIModel, AIPlatform } from './configTypes'
@@ -14,6 +15,16 @@ const incompleteOutputError = (reason: string, config: ProviderConfig, providerR
   ? '模型服务端过滤了输出（content_filter），响应未完成。'
   : `模型输出达到长度上限（${config.maxTokens || '服务端默认'} token，${reason}），响应未完成。可以缩小本次任务范围后重试。思考内容也可能占用该额度。`),
   { name: reason === 'content_filter' ? 'ModelContentFilterError' : 'ModelOutputLimitError', providerReasoning })
+
+// 拒绝事件可能只存在于终帧，或只由多个 delta 组成。不得当作正常答复或触发工具。
+function refusalText(payload: any): string {
+  const message = payload?.choices?.[0]?.message
+  const responses = payload?.response?.output || payload?.output
+  const blocks = Array.isArray(responses) ? responses.flatMap(item => item?.content || []) : message?.content
+  const text = Array.isArray(blocks) && blocks.find(part => part?.type === 'refusal')?.refusal
+  return String(message?.refusal || payload?.refusal || text || '').trim()
+}
+const refusalError = (text: string) => Object.assign(new Error(text.slice(0, 2000)), { name: 'ModelRefusalError' })
 const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: string, thinking: ReturnType<typeof normalizeThinkingOptions>) => {
 
 
@@ -104,6 +115,8 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
       if (!text) return {};
       try {
         const payload = JSON.parse(text);
+        const refusal = refusalText(payload);
+        if (refusal) throw refusalError(refusal);
         if (payload?.error || payload?.success === false || ['failed', 'incomplete'].includes(payload?.status)) throw new Error('模型响应失败：' + JSON.stringify(payload.error || payload.incomplete_details || payload.status));
         const reason = payload?.choices?.[0]?.finish_reason || payload?.stop_reason;
         if (reason === 'length' || reason === 'max_tokens') {
@@ -124,6 +137,7 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
       const decoder = new TextDecoder();
       let buffer = '';
       let completed = false;
+      let refused = '';
       function* parse(block: string) {
         const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n').trim();
         if (!data) return;
@@ -132,6 +146,9 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
         try { payload = JSON.parse(data); } catch { throw new Error('模型流式响应包含无效 JSON，响应未完成。'); }
         if (payload?.error || ['error', 'response.failed', 'response.incomplete'].includes(payload?.type)) throw new Error('模型流式响应失败：' + JSON.stringify(payload.error || payload.response?.error || payload.response?.incomplete_details || payload.type));
         const reason = payload.choices?.[0]?.finish_reason;
+        const delta = payload.type === 'response.refusal.delta' ? payload.delta : payload.choices?.[0]?.delta?.refusal;
+        if (typeof delta === 'string') refused += delta;
+        else refused = refusalText(payload) || refused;
         if (reason === 'content_filter') throw incompleteOutputError(reason, config);
         if (reason === 'length' || payload.delta?.stop_reason === 'max_tokens') {
           yield payload;
@@ -151,6 +168,7 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
           }
           if (done) { if (buffer.trim()) yield* parse(buffer); finished = true; break; }
         }
+        if (refused.trim()) throw refusalError(refused.trim());
         if (!completed) throw new Error('模型流式连接提前结束，未收到完整结束回执。');
       } finally {
         if (!finished) await reader.cancel().catch(() => undefined);
@@ -815,7 +833,6 @@ export const createBuiltinProvider = (model: AIModel, platform: Pick<AIPlatform,
    const adapter = chatProvider(resolveRuntimeModelId(model), normalizeThinkingOptions(model))
    const requestIds = new Map<string, string>()
    return async (input, config, fetch, signal) => {
-     const auth = await import('../app/auth')
      const { restoreAuthSession, authToken, openLoginDialog } = auth
      if (signal.aborted) throw new DOMException('已停止', 'AbortError')
      await restoreAuthSession()

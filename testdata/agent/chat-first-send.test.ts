@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => 'fixture-grant') }))
+
 const api = vi.hoisted(() => ({
   read: vi.fn(), write: vi.fn(), redact: vi.fn(), subjects: vi.fn(), run: vi.fn(), claim: vi.fn(), context: vi.fn((text: string) => text),
 }))
@@ -314,4 +316,65 @@ it('短句导入仍携带当前对话已有附件引用，不要求用户再次�
   await vi.advanceTimersByTimeAsync(0);await pending
   // 真实上下文构建将既有附件继续交给 modelUserContent；不依赖历史消息是否被压缩。
   expect(api.context).toHaveBeenCalledWith('导入下',expect.arrayContaining([expect.objectContaining({filePath:'/tmp/题库.docx'})]))
+})
+
+describe('运行中的补充和排队', () => {
+  beforeEach(async () => {
+    hydration.resolve(null); await store.chatStoreReady
+  })
+  function finish(status: 'completed' | 'blocked' = 'completed') {
+    return async (input:any) => {
+      const run = store.liveSession(input.sessionId)!.messages.find(row => row.id === input.assistantId)!.run!
+      run.status = status
+      return { text: '回复', aborted: false, taskOutcome: status }
+    }
+  }
+  it('补充优先，先中断并等旧操作退出，再沿用原目标，排队内容最后发', async () => {
+    const old = deferred<any>()
+    api.run.mockImplementationOnce(() => old.promise).mockImplementation(finish())
+    const first = send('整理第一份')
+    await vi.advanceTimersByTimeAsync(0)
+    const id = store.activeId.value!
+    const goal = store.liveSession(id)!.messages[0].id
+    await send('然后再整理第二份', undefined, { whileBusy: 'queue' })
+    expect(store.liveSession(id)!.messages).toHaveLength(2)
+    await send('先核对数量', undefined, { whileBusy: 'steer' })
+    expect(api.run.mock.calls[0][0].abort.signal.aborted).toBe(true)
+    expect(api.run).toHaveBeenCalledOnce()
+    store.createChat()
+    old.resolve({ aborted: true, text: '' }); await first
+    await vi.advanceTimersByTimeAsync(20)
+    const messages = store.liveSession(id)!.messages
+    expect(messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['整理第一份','先核对数量','然后再整理第二份'])
+    expect(messages[1].stopReason).toBe('steer')
+    expect(messages[3].run?.goalMessageId).toBe(goal)
+    expect(messages[5].run?.goalMessageId).not.toBe(goal)
+    expect(store.activeChat.value!.messages).toHaveLength(0)
+  })
+  it('受阻后暂停，支持取消指定消息和手动继续发送', async () => {
+    api.run.mockImplementationOnce(finish('blocked')).mockImplementation(finish())
+    const pending = send('第一件')
+    const { pendingTurns, cancelQueuedTurn, queuePaused } = await import('../../src/services/agent/turnInbox')
+    const { resumeQueuedTurn } = await import('../../src/services/agent/chatLoop')
+    const id = store.activeId.value!
+    await send('第二件', undefined, { whileBusy:'queue' })
+    await send('第三件', undefined, { whileBusy:'queue' })
+    cancelQueuedTurn(id, pendingTurns(id)[0].id)
+    await vi.advanceTimersByTimeAsync(5); await pending
+    expect(queuePaused(id)).toBe(true)
+    expect(api.run).toHaveBeenCalledOnce()
+    const resume = resumeQueuedTurn(id)
+    await vi.advanceTimersByTimeAsync(5); await resume
+    expect(store.activeChat.value!.messages[2].content).toBe('第三件')
+    expect(pendingTurns(id)).toHaveLength(0)
+  })
+  it('明确停止后不发送后续任务', async () => {
+    const current = send('第一件')
+    await send('第二件', undefined, { whileBusy: 'queue' })
+    store.stopChat()
+    await vi.advanceTimersByTimeAsync(5); await current
+    expect(api.run).not.toHaveBeenCalled()
+    const { pendingTurns } = await import('../../src/services/agent/turnInbox')
+    expect(pendingTurns(store.activeId.value)).toEqual([])
+  })
 })

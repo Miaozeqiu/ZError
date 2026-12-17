@@ -11,6 +11,9 @@ it('retains a successful observation and action receipts across explicit CLI cal
   const next = cliRunCheckpoint('click', checkpoint)
   expect(next.needsObservation).toBe(false)
   expect(next.observation?.id).toBe('observation')
+  expect(checkpoint.trace.length).toBeGreaterThan(0)
+  expect(next.trace).toEqual([])
+  expect(next.sequence).toBe(checkpoint.sequence)
   const click = createRunController({ run: next, changed: () => {}, checkpoint: async () => {}, browserId: () => 'tab', signal: new AbortController().signal })
   click.state('running')
   let executed = false

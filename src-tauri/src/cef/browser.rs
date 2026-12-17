@@ -18,6 +18,7 @@ mod interaction;
 pub use interaction::*;
 mod snapshot;
 pub use snapshot::*;
+mod events;
 
 use crate::app_browser::{
   emit_load, emit_opened, emit_state, format_eval_error_near, new_browser_id, popup_should_drop, prepare_eval_script, remember_url,
@@ -561,6 +562,8 @@ wrap_client! {
     load: LoadHandler,
     display: DisplayHandler,
     drag: DragHandler,
+    downloads: DownloadHandler,
+    dialogs: JsdialogHandler,
   }
 
   impl Client {
@@ -572,11 +575,14 @@ wrap_client! {
     }
     fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
     fn drag_handler(&self) -> Option<DragHandler> { Some(self.drag.clone()) }
+    fn download_handler(&self) -> Option<DownloadHandler> { Some(self.downloads.clone()) }
+    fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.dialogs.clone()) }
   }
 }
 
 fn make_client(tab_id: &str) -> Client {
-  ZeClient::new(ZeLifeSpan::new(tab_id.to_string()), ZeLoad::new(), ZeDisplay::new(), ZeDragHandler::new(tab_id.to_string()))
+  ZeClient::new(ZeLifeSpan::new(tab_id.to_string()), ZeLoad::new(), ZeDisplay::new(), ZeDragHandler::new(tab_id.to_string()),
+    events::ZeDownload::new(tab_id.to_string()), events::ZeDialog::new(tab_id.to_string()))
 }
 
 fn clear_focus_in_hole(hole: &ZeCefHoleView) {
@@ -602,6 +608,26 @@ pub fn clear_user_focus(app: &AppHandle, session: &str) -> Result<(), String> {
     }
     Ok(())
   })?
+}
+
+pub(crate) fn hide_agent_cursor(app: &AppHandle, session: &str) {
+  let session = session.to_owned();
+  let _ = app.run_on_main_thread(move || {
+    let tabs = registry().lock().ok().map(|reg| reg.tabs.values()
+      .filter(|tab| crate::browser_control::session_owns_tab(&session, &tab.id)
+        && crate::browser_control::user_input_allowed(&tab.id))
+      .map(|tab| tab.browser_id).collect::<Vec<_>>()).unwrap_or_default();
+    let script = CefString::from(crate::browser_cursor::HIDE_CURSOR);
+    for browser in tabs.into_iter().filter_map(browser_by_id) {
+      let mut frames = CefStringList::new();
+      browser.frame_identifiers(Some(&mut frames));
+      for id in frames {
+        if let Some(frame) = browser.frame_by_identifier(Some(&CefString::from(id.as_str()))) {
+          frame.execute_java_script(Some(&script), None, 0);
+        }
+      }
+    }
+  });
 }
 
 pub fn parent_window_nsview(app: &AppHandle) -> Result<*mut c_void, String> {
@@ -920,7 +946,8 @@ const FIND_SEL: &str = r#"(function(){
   return { x: x, y: y, space: reached ? 'page' : 'frame', text: label };
 })()"#;
 
-const COLLECT_DOM: &str = r#"(function(){
+const COLLECT_DOM: &str = concat!(r#"(function(){
+"#, include_str!("../../../src/services/browser/engine/menuTriggers.inject.js"), r#"
   var out = [];
   var seen = {};
 
@@ -1097,6 +1124,10 @@ const COLLECT_DOM: &str = r#"(function(){
   }
   function scan(doc){
     if (!doc) return;
+    for (const trigger of __zeMenuTriggers(doc, locatorOf)) {
+      seen[trigger.locator.value] = 1;
+      out.push(trigger);
+    }
     var nodes = [];
     try { nodes = doc.querySelectorAll('a, button, input, select, textarea, [role="tab"], [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="treeitem"], [role="listitem"], [role="option"], [title], [aria-label], [onclick], [data-url], [coursetype], .tab-item, [class*="tab"], [class*="Tab"], .el-tree-node__content'); } catch (e) { return; }
     var primary = [];
@@ -1141,10 +1172,11 @@ const COLLECT_DOM: &str = r#"(function(){
   }
   scan(document);
   return out;
-})()"#;
+})()"#);
 
 /// 同进程 iframe 不是独立 target。从主文档 pierce，按序号链把每一框的可点节点分开。
-const COLLECT_FRAMES: &str = r#"(function(){
+const COLLECT_FRAMES: &str = concat!(r#"(function(){
+"#, include_str!("../../../src/services/browser/engine/menuTriggers.inject.js"), r#"
 
   function locatorOf(el){
     var parts=[];
@@ -1165,7 +1197,8 @@ const COLLECT_FRAMES: &str = r#"(function(){
     } catch (e) { return false; }
   }
   function scan(doc){
-    var out = [];
+    var out = __zeMenuTriggers(doc, locatorOf);
+    var menuLocators = new Set(out.map(row => row.locator.value));
     var seen = {};
     var nodes = [];
     var videoNth = 0;
@@ -1201,6 +1234,7 @@ const COLLECT_FRAMES: &str = r#"(function(){
       if (!name && role === 'audio') name = '音频';
       if (!name || name.length > 96) continue;
       var row = { role: role, name: name.slice(0, 96), locator:locatorOf(el), disabled:el.matches(':disabled') || el.getAttribute('aria-disabled')==='true' };
+      if (menuLocators.has(row.locator.value)) continue;
       if(role==='checkbox'||role==='radio') row.checked=el.checked===true || el.getAttribute('aria-checked')==='true';
       if (role === 'video' || role === 'audio') {
         var total = el.duration;
@@ -1301,9 +1335,8 @@ const COLLECT_FRAMES: &str = r#"(function(){
   var out = [];
   walk(window, '', 0, out);
   return out;
-})()"#;
+})()"#);
 
-const VIRTUAL_MOUSE: &str = include_str!("../../../src/services/browser/engine/virtualMouse.inject.js");
 
 
 struct InputField {

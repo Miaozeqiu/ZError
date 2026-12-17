@@ -7,6 +7,8 @@ export type BrowserCapabilities = {
   snapshotViaScript: boolean
   pageScriptActions: boolean
   cdpInput: boolean
+  nativeGtkInput: boolean
+  nativeAppKitHover: boolean
 }
 
 let cached: BrowserCapabilities | undefined
@@ -22,6 +24,8 @@ export const browserCapabilities = async (): Promise<BrowserCapabilities> => {
     snapshotViaScript: raw?.snapshotViaScript === true,
     pageScriptActions: raw?.pageScriptActions === true,
     cdpInput: raw?.cdpInput === true,
+    nativeGtkInput: raw?.nativeGtkInput === true,
+    nativeAppKitHover: raw?.nativeAppKitHover === true,
   }
   if (raw) cached = capabilities
   return capabilities

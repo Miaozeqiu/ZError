@@ -1,8 +1,6 @@
-import { reactive } from 'vue'
+import { shallowReactive } from 'vue'
 
-export type AgentApprovalKind = 'submit' | 'write_skill'
-
-export const SKILL_AUTO_ALLOW_MS = 5000
+export type AgentApprovalKind = 'agreement' | 'submit' | 'write_skill' | 'delete_folder' | 'delete_subject'
 
 export type AgentApprovalRequest = {
   id: string
@@ -11,29 +9,18 @@ export type AgentApprovalRequest = {
   kind: AgentApprovalKind
   title: string
   detail: string
-  /** 写入 Skill 时，到这个时间点还没拒绝就自动允许。 */
-  autoAllowAt?: number
 }
 
-type Waiter = {
-  resolve: (allow: boolean) => void
-  reject: (error: Error) => void
+type PendingApproval = {
+  request: AgentApprovalRequest
+  finish: (decision: boolean | 'abort') => void
 }
 
-export const agentApprovalState = reactive({
-  pending: null as AgentApprovalRequest | null,
-})
+// 同一会话按操作顺序确认；切换会话、等待超时都不能代替用户作答。
+const queues = shallowReactive(new Map<string, PendingApproval[]>())
 
-const waiters = new Map<string, Waiter>()
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
-
-const drop = (id: string) => {
-  const timer = timers.get(id)
-  if (timer) clearTimeout(timer)
-  timers.delete(id)
-  waiters.delete(id)
-  if (agentApprovalState.pending?.id === id) agentApprovalState.pending = null
-}
+export const pendingAgentApproval = (sessionId?: string) =>
+  sessionId ? queues.get(sessionId)?.[0]?.request : undefined
 
 export const requestAgentApproval = (input: {
   sessionId: string
@@ -43,63 +30,37 @@ export const requestAgentApproval = (input: {
   detail?: string
   signal?: AbortSignal
 }) => new Promise<boolean>((resolve, reject) => {
-  if (input.signal?.aborted) {
+  const { sessionId, signal } = input
+  if (signal?.aborted) {
     reject(new DOMException('已停止', 'AbortError'))
     return
   }
-  const previous = agentApprovalState.pending
-  if (previous) {
-    const waiter = waiters.get(previous.id)
-    drop(previous.id)
-    waiter?.resolve(false)
-  }
-  const id = `approval-${crypto.randomUUID()}`
-  const pending: AgentApprovalRequest = {
-    id,
-    sessionId: input.sessionId,
+  const request: AgentApprovalRequest = {
+    id: crypto.randomUUID(),
+    sessionId,
     ...(input.websiteSubmission ? { websiteSubmission: true } : {}),
     kind: input.kind,
     title: input.title,
     detail: String(input.detail || '').trim(),
-    autoAllowAt: input.kind === 'write_skill' ? Date.now() + SKILL_AUTO_ALLOW_MS : undefined,
   }
-  const onAbort = () => {
-    if (!waiters.has(id)) return
-    drop(id)
-    reject(new DOMException('已停止', 'AbortError'))
+  const onAbort = () => finish('abort')
+  const finish: PendingApproval['finish'] = decision => {
+    signal?.removeEventListener('abort', onAbort)
+    const remaining = queues.get(sessionId)?.filter(item => item.request.id !== request.id)
+    if (remaining?.length) queues.set(sessionId, remaining)
+    else queues.delete(sessionId)
+    if (decision === 'abort') reject(new DOMException('已停止', 'AbortError'))
+    else resolve(decision === true)
   }
-  waiters.set(id, {
-    resolve: (allow) => {
-      input.signal?.removeEventListener('abort', onAbort)
-      drop(id)
-      resolve(allow)
-    },
-    reject: (error) => {
-      input.signal?.removeEventListener('abort', onAbort)
-      drop(id)
-      reject(error)
-    },
-  })
-  agentApprovalState.pending = pending
-  input.signal?.addEventListener('abort', onAbort, { once: true })
-  if (input.kind === 'write_skill') {
-    timers.set(id, setTimeout(() => {
-      if (!waiters.has(id)) return
-      waiters.get(id)?.resolve(true)
-    }, SKILL_AUTO_ALLOW_MS))
-  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  queues.set(sessionId, [...(queues.get(sessionId) || []), { request, finish }])
 })
 
-export const resolveAgentApproval = (id: string, allow: boolean) => {
-  const waiter = waiters.get(id)
-  if (!waiter) return
-  waiter.resolve(allow)
+export const resolveAgentApproval = (sessionId: string, id: string, allow: boolean) => {
+  const current = queues.get(sessionId)?.[0]
+  if (current?.request.id === id) current.finish(allow)
 }
 
 export const cancelApprovalsForSession = (sessionId: string) => {
-  const pending = agentApprovalState.pending
-  if (!pending || pending.sessionId !== sessionId) return
-  const waiter = waiters.get(pending.id)
-  drop(pending.id)
-  waiter?.resolve(false)
+  for (const item of queues.get(sessionId) || []) item.finish(false)
 }

@@ -23,7 +23,9 @@
         loc.by === 'role' ? role(el) === loc.value && (!loc.name || matches(loc.name,label(el))) : matches(loc.value,label(el)));
       if (loc.by === 'text') nodes = nodes.filter(el => !nodes.some(child => child !== el && el.contains(child)));
     }
-    pool.push(...nodes.filter(el => el.isConnected && el.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== 'hidden'));
+    pool.push(...nodes.filter(el => el.isConnected && (loc.fileInput
+      ? el.matches('input[type="file"]')
+      : el.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== 'hidden')));
     if (pool.length > 512) return fail('ambiguous');
   }
   if (loc.nth > 0) return pool[loc.nth-1] || fail('not_found');

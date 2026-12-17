@@ -51,6 +51,23 @@ it('点击只派发一次，填写保留中文和引号并触发页面事件', a
   expect(changes).toBe(1)
 })
 
+it('通过页面事件打开和离开悬停菜单，不发送按下或点击', async () => {
+  const { actOnBrowser } = await import('../../src/services/browser/engine/act')
+  const { document } = dom.window
+  const trigger = document.querySelector('#action')!
+  const next = document.querySelector('#entry')!
+  let hit = trigger
+  document.elementFromPoint = () => hit
+  const events: string[] = []
+  for (const event of ['mouseenter', 'mouseover', 'mousemove', 'mouseleave', 'mousedown', 'click']) {
+    trigger.addEventListener(event, () => events.push(event))
+  }
+  expect(await actOnBrowser('system', { op: 'hover', locator: { by: 'css', value: '#action' } })).toMatchObject({ ok: true, hint: expect.stringContaining('CSS :hover') })
+  hit = next
+  expect(await actOnBrowser('system', { op: 'hover', locator: { by: 'css', value: '#entry' } })).toMatchObject({ ok: true })
+  expect(events).toEqual(['mouseover', 'mouseenter', 'mousemove', 'mouseleave'])
+})
+
 it('未登记的手动密码也不进入快照名称、引用或填写回执', async () => {
   const input = dom.window.document.createElement('input')
   input.type = 'password'; input.id = 'password'; input.value = 'private-manual-value'

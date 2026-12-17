@@ -203,6 +203,24 @@ export const resolveQuizTitle = (args?: Record<string, unknown> | null, cards?: 
   return hint || '练习'
 }
 
+/** 仅清理对话的渲染副本，不改动题库或学习记录。 */
+export const releaseQuizSteps = (stepIds: ReadonlySet<string>) => {
+  if (!stepIds.size) return
+  for (const id of stepIds) {
+    cardsByStep.delete(id)
+    titlesByStep.delete(id)
+  }
+  for (const key of answersByKey.keys()) {
+    // Markdown 题的 uid 带题干前缀，题干可能包含冒号。旧版步骤编号也可能有冒号。
+    const md = key.search(/:md-\d+-/)
+    const separator = md < 0 ? key.lastIndexOf(':') : md
+    if (stepIds.has(key.slice(0, separator))) answersByKey.delete(key)
+  }
+  persistMap(QUIZ_CARDS_KEY, cardsByStep)
+  persistMap(QUIZ_TITLES_KEY, titlesByStep)
+  persistMap(QUIZ_ANSWERS_KEY, answersByKey)
+}
+
 export const saveQuizCards = (stepId: string, cards: QuizCard[]) => {
   cardsByStep.set(stepId, cards)
   persistMap(QUIZ_CARDS_KEY, cardsByStep)

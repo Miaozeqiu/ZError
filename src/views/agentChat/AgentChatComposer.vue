@@ -11,7 +11,19 @@
       </svg>
       回到底部
     </button>
-    <div class="composer-status"><slot name="status" /></div>
+    <div class="composer-status">
+      <slot name="status" />
+      <div v-if="pendingTurns?.length" class="turn-queue" aria-live="polite" aria-label="待发送消息">
+        <div v-for="(item, index) in pendingTurns" :key="item.id" class="queued-turn">
+          <span>{{ item.steer ? '正在调整' : sending ? '排队中' : '已暂停' }}</span>
+          <span class="queued-text">{{ item.text || '练习题引用' }}</span>
+          <button v-if="!sending && index === 0" type="button" @click="emit('resume-queue')">继续发送</button>
+          <button v-if="!item.steer" type="button" aria-label="取消排队" @click="emit('cancel-queued', item.id)">
+            <Icon icon="lucide:x" width="14" height="14" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>
     <form class="composer-box" @submit.prevent="submitComposer">
       <div
         v-if="composerImages.length || composerFiles.length || quizOptionQuotes?.length"
@@ -144,9 +156,12 @@
           tabindex="0"
           :aria-label="contextCompacting ? '正在压缩上下文' : `上下文已用 ${contextUsageLabel}`"
           @pointerenter="openContextTip"
-          @pointerleave="closeContextTip"
+          @pointerleave="onContextLeave"
           @focus="openContextTip"
-          @blur="closeContextTip"
+          @blur="onContextLeave"
+          @keydown.tab.exact="focusHistoryOption"
+          @keydown.enter="focusHistoryOption"
+          @keydown.esc="closeContextTip"
         >
           <svg class="context-meter-ring" viewBox="0 0 20 20" aria-hidden="true">
             <circle class="context-meter-track" cx="10" cy="10" r="7.2" />
@@ -179,6 +194,10 @@
             <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5m-3 0h6" />
           </svg>
         </button>
+        <template v-if="sending && canSubmit">
+          <button class="queue-action" type="button" title="当前任务完成后发送" @click="queueComposer">排队</button>
+          <button class="queue-action is-steer" type="submit" title="停止本轮，立即按补充内容继续（Enter）">立即补充</button>
+        </template>
         <button
           v-if="sending"
           class="composer-send is-stop"
@@ -227,9 +246,16 @@
     <Transition name="context-meter-tip">
       <div
         v-if="contextTipOpen"
+        ref="contextTipRef"
         class="context-meter-tip"
-        role="tooltip"
-        :style="{ left: `${contextTipPos.x}px`, top: `${contextTipPos.y}px` }"
+        :class="{ 'is-interactive': showHistoryOption }"
+        :role="showHistoryOption ? 'group' : 'tooltip'"
+        aria-label="上下文用量"
+        :style="{ left: `${contextTipPos.x}px`, top: `${contextTipPos.y}px`, '--tip-height': `${contextTipPos.y - 20}px` }"
+        @pointerleave="onContextLeave"
+        @focusout="onContextLeave"
+        @keydown.esc.stop="dismissContextTip"
+        @keydown.tab="leaveHistoryOption"
       >
         <div class="context-meter-tip-card">
           <div class="context-meter-tip-head">
@@ -240,6 +266,15 @@
             <span>{{ row.label }}</span>
             <span>{{ row.value }}</span>
           </div>
+          <label v-if="showHistoryOption" class="history-image-option">
+            <input
+              ref="historyOptionRef"
+              type="checkbox"
+              :checked="skipHistoryImages"
+              @change="emit('skip-history-images', ($event.target as HTMLInputElement).checked)"
+            />
+            本对话跳过历史图片
+          </label>
           <div
             v-if="contextTipNote"
             class="context-meter-tip-note"
@@ -263,9 +298,9 @@ import { encodeFolderToken } from '../../services/agent/chat'
 import type { AgentChatAttachment, AgentQuizOptionQuote as QuizOptionQuote } from '../../services/agent/chat'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
 import AgentVoiceDownloadDialog from './AgentVoiceDownloadDialog.vue'
-import { useComposerSpeech } from './useComposerSpeech'
 import { shouldSubmitComposerEnter } from '../../utils/ui/composerEnter'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
+import { useComposerSpeech } from './useComposerSpeech'
 
 const props = defineProps<{
   active: boolean
@@ -275,6 +310,7 @@ const props = defineProps<{
   composerImages: AgentChatAttachment[]
   imageError?: string
   quizOptionQuotes?: QuizOptionQuote[]
+  pendingTurns?: import('../../services/agent/turnInbox').PendingTurn[]
   sending: boolean
   canSubmit: boolean
   agentHasVision: boolean
@@ -286,18 +322,24 @@ const props = defineProps<{
   contextRingDash: string
   contextUsageRows: { label: string; value: string }[]
   contextTipNote: string
+  showHistoryOption?: boolean
+  skipHistoryImages?: boolean
   fileManagerLabel: string
 }>()
 
 const emit = defineEmits<{
   'height-change': [height: number]
   submit: []
+  queue: []
+  'resume-queue': []
+  'cancel-queued': [id: string]
   stop: []
   'jump-thread': []
   'add-attachments': []
   'add-folder': []
   'open-model': []
   'choose-vision-model': []
+  'skip-history-images': [skip: boolean]
   'remove-attachment': [filePath: string]
   'remove-quiz-option': [index: number]
   'preview-image': [item: { imageUrl?: string; fileName?: string; filePath?: string }]
@@ -678,6 +720,11 @@ const submitComposer = () => {
   emit('submit')
 }
 
+const queueComposer = () => {
+  cancelSpeech()
+  emit('queue')
+}
+
 const onComposerPaste = (event: ClipboardEvent) => {
   const data = event.clipboardData
   if (!data) return
@@ -880,6 +927,8 @@ const onComposerMenuClick = async (item: MenuItem) => {
 }
 
 const contextMeterRef = ref<HTMLElement | null>(null)
+const contextTipRef = ref<HTMLElement | null>(null)
+const historyOptionRef = ref<HTMLInputElement | null>(null)
 const contextTipOpen = ref(false)
 const contextTipPos = ref({ x: 0, y: 0 })
 
@@ -888,8 +937,8 @@ const syncContextTipPos = () => {
   if (!el) return
   const rect = el.getBoundingClientRect()
   contextTipPos.value = {
-    x: Math.min(rect.right, window.innerWidth - 12),
-    y: Math.max(rect.top - 8, 12),
+    x: Math.min(Math.max(rect.right, 264), window.innerWidth - 12),
+    y: Math.max(rect.top, 12),
   }
 }
 
@@ -900,6 +949,35 @@ const openContextTip = () => {
 
 const closeContextTip = () => {
   contextTipOpen.value = false
+}
+
+// 浮层挂在 body，鼠标和键盘从圆环移到选项时视为仍在同一区域。
+const onContextLeave = (event: PointerEvent | FocusEvent) => {
+  const target = event.relatedTarget
+  if (target instanceof Node && (contextMeterRef.value?.contains(target) || contextTipRef.value?.contains(target))) return
+  closeContextTip()
+}
+
+const focusHistoryOption = (event: KeyboardEvent) => {
+  if (!props.showHistoryOption) return
+  event.preventDefault()
+  openContextTip()
+  nextTick(() => historyOptionRef.value?.focus({ preventScroll: true }))
+}
+
+const dismissContextTip = () => {
+  contextMeterRef.value?.focus({ preventScroll: true })
+  closeContextTip()
+}
+
+const leaveHistoryOption = (event: KeyboardEvent) => {
+  // 从原触发点继续浏览，避免 Tab 跳到 body 末尾。
+  if (event.shiftKey) event.preventDefault()
+  contextMeterRef.value?.focus({ preventScroll: true })
+}
+
+const onContextScroll = (event: Event) => {
+  if (!(event.target instanceof Node && contextTipRef.value?.contains(event.target))) closeContextTip()
 }
 
 onMounted(() => {
@@ -916,7 +994,7 @@ onMounted(() => {
   }
   window.addEventListener('resize', closeContextTip)
   document.addEventListener('pointerdown', onAttachmentOutside)
-  window.addEventListener('scroll', closeContextTip, true)
+  window.addEventListener('scroll', onContextScroll, true)
 })
 
 onUnmounted(() => {
@@ -924,7 +1002,7 @@ onUnmounted(() => {
   composerObserver?.disconnect()
   window.removeEventListener('resize', closeContextTip)
   document.removeEventListener('pointerdown', onAttachmentOutside)
-  window.removeEventListener('scroll', closeContextTip, true)
+  window.removeEventListener('scroll', onContextScroll, true)
 })
 
 defineExpose({

@@ -10,6 +10,15 @@ import {
   WRITE_AGENT_SKILL_FILE_TOOL,
 } from '../skillTools'
 
+const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '勾选用户协议或隐私政策时填写，宿主会在对话中询问用户。' }
+const target = {
+  ref: { type: 'string', description: '最新快照中的 ref。' },
+  selector: { type: 'string', description: '没有 ref 时使用已核实的 CSS selector。' },
+  frame: { type: 'string', description: '使用 selector 时可指定 iframe。' },
+}
+export const BROWSER_PRESS_KEYS = ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Home', 'End', 'PageUp', 'PageDown', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
+export const BROWSER_KEY_MODIFIERS = ['Alt', 'Control', 'Meta', 'Shift']
+
 export const BROWSER_PRIMITIVE_TOOLS = [
   WEBSITE_WORKFLOWS_TOOL,
   ...(typeof navigator !== 'undefined' && /^Win/i.test(navigator.platform) ? [{
@@ -42,8 +51,17 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     parameters: { type: 'object', properties: { replace_rejected: { type: 'boolean', description: '账号或密码被拒绝，或用户要求重新填写时设为 true；不会复用已保存的密码。' } }, additionalProperties: false },
   } },
   { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
+  { type: 'function', function: { name: 'browser_open_tab', description: '在当前对话新建标签，打开指定 HTTP(S) 地址并切换过去。', parameters: { type: 'object', additionalProperties: false, properties: { url: { type: 'string' } }, required: ['url'] } } },
+  { type: 'function', function: { name: 'browser_close_tab', description: '关闭当前对话中的一个标签。用 browser_run_status 查标签 ID。', parameters: { type: 'object', additionalProperties: false, properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
+  { type: 'function', function: { name: 'browser_upload', description: '请用户在系统选择器中选一个文件，交给当前网页的文件输入框。', parameters: { type: 'object', additionalProperties: false, properties: target } } },
+  { type: 'function', function: { name: 'browser_downloads', description: '查看或等待当前标签的真实下载结果。点击下载入口后用此工具核对，下载完成后文件在下载目录的 ZError 文件夹内。', parameters: { type: 'object', additionalProperties: false, properties: {
+    download_id: { type: 'string' }, wait_seconds: { type: 'integer', minimum: 0, maximum: 60 },
+  } } } },
+  { type: 'function', function: { name: 'browser_dialog', description: '查看、确定或取消当前网页的原生对话框。操作时填写最新 dialog_id，只有 prompt 可以填普通文字。', parameters: { type: 'object', additionalProperties: false, properties: {
+    action: { type: 'string', enum: ['get', 'accept', 'dismiss'] }, dialog_id: { type: 'string' }, text: { type: 'string' },
+  }, required: ['action'] } } },
   { type: 'function', function: { name: 'browser_run_status', description: '查看当前运行状态、预算、故障码和不含敏感正文的诊断轨迹。', parameters: { type: 'object', properties: {} } } },
-  { type: 'function', function: { name: 'browser_verify_operation', description: '网页操作返回结果不确定时，先在原标签读取新页面或截图，核对实际回执后登记结果。不能用旧快照，也不能以点击成功代替提交成功。', parameters: {
+  { type: 'function', function: { name: 'browser_verify_operation', description: '网页操作结果不确定时，先用 browser_select_tab 切回操作回执中的 browserId，读取新页面或截图后登记结果。新标签、旧快照和点击成功都不能代替原标签的回执。', parameters: {
     type: 'object', properties: { operation_id: { type: 'string' }, observation_id: { type: 'string' }, outcome: { type: 'string', enum: ['completed', 'not_completed'] }, evidence: { type: 'string', description: '新页面中证明已完成或未完成的具体状态；不写账号密码。' } }, required: ['operation_id', 'observation_id', 'outcome', 'evidence'],
   } } },
   {
@@ -57,6 +75,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
             type: 'object', properties: {
               ref: { type: 'string' }, selector: { type: 'string' },
               nth: { type: 'integer', minimum: 1 }, frame: { type: 'string' }, checked: { type: 'boolean' },
+              effect: agreementEffect,
             }, required: ['checked'],
           } },
         }, required: ['items'],
@@ -207,6 +226,9 @@ export const BROWSER_PRIMITIVE_TOOLS = [
           text: { type: 'string', description: '没有 ref/selector 时按可见文字定位，优先使用快照中唯一的精确匹配。' },
           nth: { type: 'integer', description: '第几个匹配，从 1 开始。' },
           frame: { type: 'string', description: 'iframe 的 id / mid / src 子串。' },
+          button: { type: 'string', enum: ['left', 'right'] },
+          click_count: { type: 'integer', enum: [1, 2] },
+          effect: { ...agreementEffect, enum: ['interact', 'draft', 'submit', 'accept_terms'] },
         },
       },
     },
@@ -227,6 +249,25 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_hover',
+      description: '移动浏览器鼠标并返回新快照及刚出现的控件。优先使用 ref；图片上的入口没有 ref 时，用最新 browser_screenshot 的主图点位。',
+      parameters: { type: 'object', additionalProperties: false, properties: {
+        ...target,
+        point: { type: 'object', additionalProperties: false, required: ['screenshot_id', 'x', 'y'], properties: {
+          screenshot_id: { type: 'string', description: '最新 browser_screenshot 的 screenshot_id。' },
+          x: { type: 'number', minimum: 0, description: '主截图从左向右的归一化坐标，范围 [0,1000)。' },
+          y: { type: 'number', minimum: 0, description: '主截图从上向下的归一化坐标，范围 [0,1000)。' },
+        } },
+      } },
+    },
+  },
+  { type: 'function', function: { name: 'browser_select_option', description: '设置原生下拉框。单选用 value，多选用 values，接受选项的完整名称或值。', parameters: { type: 'object', additionalProperties: false, properties: {
+    ...target, value: { type: 'string' }, values: { type: 'array', maxItems: 50, items: { type: 'string' } },
+  } } } },
+  { type: 'function', function: { name: 'browser_drag', description: '把一个元素拖到同一文档的另一个元素。排序或滑块用 pointer，原生 HTML 拖放区用 html。', parameters: { type: 'object', additionalProperties: false, properties: { from_ref: { type: 'string' }, to_ref: { type: 'string' }, mode: { type: 'string', enum: ['html', 'pointer'] } }, required: ['from_ref', 'to_ref'] } } },
   {
     type: 'function',
     function: {
@@ -252,7 +293,8 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       name: 'browser_press',
       description: '向当前焦点发送按键。输入框填好后可按 Enter 搜索或提交；Escape 可关闭弹窗。使用前确认焦点和页面上下文，按键后核对实际变化。',
       parameters: { type: 'object', properties: {
-        key: { type: 'string', enum: ['Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'] },
+        key: { type: 'string', enum: BROWSER_PRESS_KEYS },
+        modifiers: { type: 'array', maxItems: 4, uniqueItems: true, items: { type: 'string', enum: BROWSER_KEY_MODIFIERS } },
       }, required: ['key'] },
     },
   },
@@ -260,10 +302,10 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_scroll',
-      description: '滚动页面。正数向下，负数向上。',
+      description: '滚动页面或指定容器。正数向下或向右，负数反向。',
       parameters: {
         type: 'object',
-        properties: { amount: { type: 'integer', description: '像素，默认 600' } },
+        properties: { ...target, amount: { type: 'integer', description: '垂直像素，默认 600' }, horizontal: { type: 'integer', description: '水平像素，默认 0' } },
       },
     },
   },

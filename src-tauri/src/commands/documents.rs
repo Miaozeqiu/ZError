@@ -86,6 +86,14 @@ pub async fn read_excel_range(
     end: i32,
 ) -> Result<Vec<Vec<String>>, String> {
     let mut workbook = open_workbook_auto(&path).map_err(|e| format!("打开Excel失败: {}", e))?;
+    workbook_range(&mut workbook, start, end)
+}
+
+pub(super) fn workbook_range<T: std::io::Read + std::io::Seek>(
+    workbook: &mut calamine::Sheets<T>,
+    start: i32,
+    end: i32,
+) -> Result<Vec<Vec<String>>, String> {
     let sheet_names = workbook.sheet_names().to_owned();
     if sheet_names.is_empty() {
         return Err("Excel文件没有工作表".to_string());
@@ -135,6 +143,10 @@ pub async fn read_excel_range(
 
 pub(super) fn read_docx_paragraphs(path: &str) -> Result<Vec<String>, String> {
     let f = File::open(path).map_err(|e| format!("打开docx失败: {}", e))?;
+    docx_from_reader(f)
+}
+
+pub(super) fn docx_from_reader(f: impl std::io::Read + std::io::Seek) -> Result<Vec<String>, String> {
     let mut zip = ZipArchive::new(f).map_err(|e| format!("读取docx压缩失败: {}", e))?;
     let mut file = zip
         .by_name("word/document.xml")
@@ -213,6 +225,10 @@ pub async fn read_docx_range(path: String, start: i32, end: i32) -> Result<Vec<S
 
 pub(super) fn read_doc_paragraphs(path: &str) -> Result<Vec<String>, String> {
     let data = fs::read(path).map_err(|e| format!("读取doc失败: {}", e))?;
+    doc_from_bytes(data)
+}
+
+pub(super) fn doc_from_bytes(data: Vec<u8>) -> Result<Vec<String>, String> {
     let mut paras: Vec<String> = Vec::new();
     let sample_len = data.len().min(512);
     let sample = String::from_utf8_lossy(&data[..sample_len]).to_string();

@@ -66,6 +66,9 @@ if (isDev) {
 }
 
 if (process.platform === "darwin" && needsRuntime) {
+  // 与 scripts/cargo.sh 一致，保留堆栈行号并将调试符号打包到 dSYM。
+  process.env.CARGO_PROFILE_DEV_DEBUG ||= "line-tables-only";
+  process.env.CARGO_PROFILE_DEV_SPLIT_DEBUGINFO ||= "packed";
   process.env.CEF_PATH = process.env.CEF_PATH || path.join(os.homedir(), ".local/share/cef");
   if (isDev) {
     const identities = spawnSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' });

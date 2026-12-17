@@ -242,6 +242,7 @@ export const formatBrowserLiveContext = (input: {
   /** 当前页可点项（瘦）。登录/无卡时由调用方快照后传入。 */
   refs?: PageRef[] | null
   liveChapter?: string
+  preferSiteTools?: boolean
 }) => {
   const snap = readBrowserLoop({
     url: input.url,
@@ -269,7 +270,7 @@ export const formatBrowserLiveContext = (input: {
       failBlocked,
       intent: snap.intent,
     })
-    : snap.recipe
+    : input.preferSiteTools ? '当前任务在站点工具的描述范围内时，直接使用对应站点工具。' : snap.recipe
   const evidence = [
     input.panel?.current ? `节=${input.panel.current}` : '',
     input.panel?.jobLine ? `任务点=${input.panel.jobLine}` : '',
@@ -278,7 +279,7 @@ export const formatBrowserLiveContext = (input: {
       : '',
     '经验=本站 SKILL.md',
   ].filter(Boolean).join(' · ')
-  const refsLine = shouldAttachLiveRefs(input.url)
+  const refsLine = !input.preferSiteTools && shouldAttachLiveRefs(input.url)
     ? formatSlimRefs(input.refs)
     : ''
   return [

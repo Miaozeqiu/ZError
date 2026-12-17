@@ -10,6 +10,14 @@ const fixture = () => {
   return { deps, setIdentity: (value: typeof identity) => { identity = value } }
 }
 describe('通用服务能力隔离', () => {
+  it('前台网站流程可使用已配置的 Agent 模型，默认角色继续沿用答题模型', async () => {
+    const { deps } = fixture(), broker = createWebsiteServiceBroker(deps)
+    await expect(broker.execute('model.generate', { prompt: '题组', system: '规则', role: 'agent' })).resolves.toMatchObject({ ok: true, text: '["A"]' })
+    expect(deps.generate).toHaveBeenLastCalledWith('题组', '规则', 'agent', false)
+    await broker.execute('model.generate', { prompt: '题组', system: '规则' })
+    expect(deps.generate).toHaveBeenLastCalledWith('题组', '规则', undefined, false)
+    await expect(broker.execute('model.generate', { prompt: '题组', system: '规则', role: 'other' })).rejects.toThrow('模型角色')
+  })
   it('凭据仅在宿主注入，响应按 JSON 路径分页，反射凭据被去除', async () => {
     const { deps } = fixture(), broker = createWebsiteServiceBroker(deps)
     const grant = await broker.execute('service.session', { service: 'account' })

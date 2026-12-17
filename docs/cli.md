@@ -30,6 +30,7 @@ zerror models select --json '{"id":"模型ID","role":"agent"}'
 zerror accounts list
 zerror websites list
 zerror websites install --json '{"url":"https://网站域名/"}'
+zerror websites install --json '{"host":"example.com","url":"http://127.0.0.1:8819/experience.json"}'
 zerror server start
 zerror folders list
 zerror questions search --json '{"keyword":"商业伦理","page":1,"pageSize":20}'
@@ -41,6 +42,8 @@ zerror browser list
 zerror browser open https://example.com
 '{"sessionId":"对话ID","id":"当前标签ID"}' | zerror call browser.show --json -
 ```
+
+指定 `host` 时，`websites install` 使用提供的经验 JSON 地址。软件会先校验网站域名与运行包，再保存这个网站的经验来源。
 
 `config set` 支持主题、语言、保存开关、题目显示、模型超时与重试次数、网络端口与局域网开关，以及搜索供应商和密钥等常用设置。窗口布局、账号、模型和仓库等有独立数据结构的设置通过各自命令管理。设置成功返回前会等待安全存储写入完成，桌面界面同步更新。界面自动保存和 CLI 共用文档写入队列；写入期间发生的其他修改会保留，同字段的较晚界面修改优先，并在回执前持久化。
 
@@ -73,9 +76,15 @@ zerror browser open https://example.com
 ```sh
 zerror tools list --json '{"url":"https://网站域名/"}'
 zerror tools run --json '{"name":"list_folders","args":{}}' --wait
+zerror tools run --json '{"name":"get_file_info","file":"/absolute/path/题库.docx","args":{}}' --wait
+zerror agent run "查看附件的题型和数量" --json '{"file":"/absolute/path/题库.docx"}' --wait
 zerror tools run --json '{"sessionId":"浏览器所属对话ID","name":"browser_get_page","args":{}}' --wait
 zerror tools result 对话ID
 ```
+
+`agent run` 和文档类 `tools run` 使用顶层 `file` 附加文件。继续读取时使用同一 `sessionId` 和回执的 `args.file_id`，模型参数不接受 `args.path`。切换会话、重启软件或授权过期后需要重新附加文件。
+
+通过 `tools run` 删除目录或学习科目时，必须显式传入顶层 `confirm=true` 和对应的 `args.folder_id` 或 `args.subject_id`。删除前请核对目标及影响范围。
 
 `tools run` 直接执行指定工具，不需要模型先决定调用。它仍创建对话内任务，并复用工具 schema 校验、策略、凭据隔离、用户接管、执行预算和操作回执。网站业务能力由已安装的 Open 编译包提供；内部 `browser_package_read/act` 不对 CLI 开放。需提交审批、登录输入或验证码处理的任务会在软件中继续，`agent status` 返回相应等待状态。
 

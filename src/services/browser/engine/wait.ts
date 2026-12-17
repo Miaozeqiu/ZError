@@ -306,6 +306,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
   browserId: string,
   result: T,
   frame?: string,
+  includeFrames = false,
 ): Promise<T> => {
   const id = String(browserId || '').trim()
   if (!id) return result
@@ -313,11 +314,12 @@ export const attachActionSnapshot = async <T extends ActResult>(
   const prev = cachedPageSnap(id)
   let timer = 0
   try {
+    const broad = result.requiresRefresh || includeFrames
     const page = await Promise.race([
       readBrowserPage(id, { frame: result.requiresRefresh ? undefined : frame,
-        acted: !result.requiresRefresh, maxFrames: result.requiresRefresh ? 8 : 2, gen }),
+        acted: !broad, maxFrames: broad ? 8 : 2, gen }),
       new Promise<null>((resolve) => {
-        timer = window.setTimeout(() => resolve(null), result.requiresRefresh ? 4000 : actionSnapBudgetMs())
+        timer = window.setTimeout(() => resolve(null), broad ? 4000 : actionSnapBudgetMs())
       }),
     ])
     if (!page) {

@@ -3,6 +3,11 @@
 set -euo pipefail
 export PATH="$HOME/Library/Python/3.9/bin:$HOME/Library/Python/3.12/bin:$PATH"
 export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
+if [[ "$(uname -s)" == Darwin ]]; then
+  # 保留堆栈的源码行号，并将调试符号打包到 dSYM，避免堆积逐编译单元的 .o。
+  export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+  export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO="${CARGO_PROFILE_DEV_SPLIT_DEBUGINFO:-packed}"
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/src-tauri"
 has_feat=0

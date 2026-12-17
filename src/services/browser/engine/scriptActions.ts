@@ -1,12 +1,43 @@
 import { asObject, evalBrowserView, waitMs } from '../eval'
 import { buildLocatedActionScript, isRetryableReason } from './locate'
 import { ACT_POLL_MS, type ActOp, type BrowserLocator } from './types'
+import { VIRTUAL_MOUSE_JS } from './virtualMouse'
 
 const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedActionScript(locator, `
   var ready = __zeReady(el, loc);
   if (!ready.ok) return ready;
   var op = ${JSON.stringify(op)}, text = ${JSON.stringify(text)};
   if (op === 'ready') return ready;
+  ${op === 'ready' ? '' : VIRTUAL_MOUSE_JS}
+  if (op === 'hover') {
+    var rect = el.getBoundingClientRect();
+    var x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    var doc = el.ownerDocument;
+    var target = doc.elementFromPoint(x, y);
+    if (!target || !el.contains(target)) return __zeFail('covered', {cover:__zeLabel(target).slice(0,40)});
+    __zeMouseOn(el, 'move');
+    var previous = window.__ZE_HOVER_TARGET__ && window.__ZE_HOVER_TARGET__.deref();
+    if (previous && !previous.isConnected) previous = null;
+    function dispatch(node, type, related, bubbles) {
+      var view = node.ownerDocument.defaultView;
+      var init = {bubbles:bubbles, composed:bubbles, view:view, clientX:x, clientY:y,
+        relatedTarget:related && related.ownerDocument === node.ownerDocument ? related : null};
+      if (view.PointerEvent) node.dispatchEvent(new view.PointerEvent('pointer'+type, {...init, pointerType:'mouse', pointerId:1, isPrimary:true}));
+      node.dispatchEvent(new view.MouseEvent('mouse'+type, init));
+    }
+    if (previous !== target) {
+      if (previous) dispatch(previous, 'out', target, true);
+      for (var left = previous; left && !left.contains(target); left = left.parentElement) dispatch(left, 'leave', target, false);
+      if (!target.isConnected) return __zeFail('invalid', {error:'悬停目标已移除，请重新读取页面'});
+      dispatch(target, 'over', previous, true);
+      var entering = [];
+      for (var next = target; next && (!previous || !next.contains(previous)); next = next.parentElement) entering.push(next);
+      while (entering.length) dispatch(entering.pop(), 'enter', previous, false);
+    }
+    dispatch(target, 'move', null, true);
+    if (typeof WeakRef === 'function') window.__ZE_HOVER_TARGET__ = new WeakRef(target);
+    return {ok:true, text:ready.text, input:'dom_events', hint:'当前系统 WebView 通过页面事件悬停，CSS :hover 样式可能不会触发。'};
+  }
   if (op === 'fill') {
     var tag = String(el.tagName || '').toLowerCase();
     var inputType = String(el.type || '').toLowerCase();
@@ -14,6 +45,7 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
       || (!el.isContentEditable && tag !== 'input' && tag !== 'textarea'))
       return __zeFail('readonly', {retry:false});
     var view = el.ownerDocument.defaultView;
+    __zeMouseOn(el, 'type');
     el.focus();
     if (el.isContentEditable) el.textContent = text;
     else {
@@ -27,13 +59,14 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
     var password = String(el.type || '').toLowerCase() === 'password';
     return {ok:actual===text, filled:actual===text, length:actual.length, password:password, text:password?'':actual};
   }
+  __zeMouseOn(el, 'click');
   el.focus(); el.click();
   return {ok:true, text:__zeLabel(el).slice(0,80)};
 `)
 
 /** 系统 WebView 使用已有的固定 DOM 算法；只轮询只读探测，写入最多投递一次。 */
 export const pageScriptAction = async (id: string, op: ActOp, locators: BrowserLocator[], text?: string, timeout = 1500) => {
-  if (!['click', 'fill', 'ready'].includes(op) || locators.some(row => row.backend || row.frameId || row.loaderId)) {
+  if (!['click', 'fill', 'ready', 'hover'].includes(op) || locators.some(row => row.backend || row.frameId || row.loaderId)) {
     return { ok: false, reason: 'invalid', retry: false, error: '当前引擎不支持此操作或节点身份，请重新读取页面' }
   }
   const deadline = Date.now() + timeout

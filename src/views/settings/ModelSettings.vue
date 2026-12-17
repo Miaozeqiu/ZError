@@ -141,14 +141,10 @@
         </div>
 
         <!-- API Key 配置 -->
-        <div v-if="isZEPlatform(selectedPlatform)" class="detail-section">
-          <h4 class="subsection-title">ZE 默认AI服务</h4>
-          <p class="model-list-hint">{{ isLoggedIn ? '已使用软件登录账户，无需填写 API Key 或 Base URL。' : '登录 ZError 后即可使用，无需填写 API Key 或 Base URL。' }}</p>
-          <button v-if="!isLoggedIn" type="button" class="connection-reset" @click="openLoginDialog">登录 ZError</button>
-          <p class="model-list-hint">按各模型的实际输入、输出和缓存用量消耗题库次数，小额消耗累计结算；请求前预占额度，结束后退回未使用部分。</p>
-          <a class="connection-reset" href="https://webapi.zerrorai.com/ai/pricing" target="_blank" rel="noopener noreferrer">查看各模型价格和次数折算</a>
+        <div v-if="isZEPlatform(selectedPlatform) && !isLoggedIn" class="detail-section">
+          <button type="button" class="connection-reset" @click="openLoginDialog">登录后使用</button>
         </div>
-        <div v-else class="detail-section">
+        <div v-if="!isZEPlatform(selectedPlatform)" class="detail-section">
           <h4 class="subsection-title">API 配置</h4>
           <div class="form-group">
             <div class="form-label-row">

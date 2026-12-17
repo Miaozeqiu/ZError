@@ -1,3 +1,4 @@
+import { cliAttachment, grantAttachments } from '../agent/attachmentGrants'
 import { cliToolCatalog } from './catalog'
 import { watch } from 'vue'
 import { createRunController } from '../agent/core/controller'
@@ -9,11 +10,11 @@ import { createBrowserControlGate } from '../agent/browserControlGate'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
 import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat } from '../agent/agentBrowser'
 import { listAppBrowsers, peekAppBrowserUrl } from '../browser/appBrowser'
-import { agentApprovalState } from '../agent/agentApproval'
+import { pendingAgentApproval } from '../agent/agentApproval'
 import { createChatToolContext } from '../agent/chatToolContextFactory'
 import * as store from '../agent/chatStore'
 import { redactNative } from '../security/secureStore'
-import type { CliContext, CliParams } from './contracts'
+import { validateCliToolScope, type CliContext, type CliParams } from './contracts'
 import { sessionBusy } from './tasks'
 import { requiredText } from './values'
 import { describeActivity } from '../agent/activity'
@@ -32,6 +33,8 @@ async function isCliPageRead(call: { name: string; arguments: string }, browserI
 
 export async function startCliTool(p: CliParams<'tools.run'>, context: CliContext) {
   await store.chatStoreReady
+  validateCliToolScope(p)
+  const attachment = p.file !== undefined ? cliAttachment(p.file) : undefined
   if (isWebsiteHostCommand(p.name)) throw new Error('网站内部宿主命令只能由已授权的网站编译包调用')
   const existing = p.sessionId !== undefined ? store.liveSession(requiredText(p.sessionId, 'sessionId')) : undefined
   if (p.sessionId !== undefined && !existing) throw new Error('对话不存在')
@@ -54,11 +57,11 @@ export async function startCliTool(p: CliParams<'tools.run'>, context: CliContex
   })
   const abort = new AbortController()
   store.chatAborts.set(session.id, abort)
-  void runTool(session.id, messageId, call, abort).catch(() => undefined)
+  void runTool(session.id, messageId, call, abort, attachment).catch(() => undefined)
   return { id: session.id, messageId, accepted: true }
 }
 
-async function runTool(sessionId: string, assistantId: string, call: { id: string; name: string; arguments: string }, abort: AbortController) {
+async function runTool(sessionId: string, assistantId: string, call: { id: string; name: string; arguments: string }, abort: AbortController, attachment?: ReturnType<typeof cliAttachment>) {
   const session = () => store.liveSession(sessionId)
   const browserId = () => session()?.browserId || ''
   const message = () => session()?.messages.find(item => item.id === assistantId)
@@ -76,13 +79,14 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
     },
   })
   run.state('running')
-  const stopApprovalWatch = watch(() => agentApprovalState.pending?.sessionId === sessionId, pending => run.state(pending ? 'waiting_user' : 'running'))
+  const stopApprovalWatch = watch(() => Boolean(pendingAgentApproval(sessionId)), pending => run.state(pending ? 'waiting_user' : 'running'))
   const execute = async (tool: typeof call): Promise<string> => {
     return gate.runTool(tool, browserEpoch => run.execute(tool, async expectedBrowserId => {
       const ctx = await createChatToolContext({
         call: tool, sessionId, assistantId, abort: abort.signal, role: 'parent', browserEpoch, expectedBrowserId,
         invokeHostTool: (name, args) => host(name, args),
       })
+      if (tool.id === call.id && (call.name === 'delete_folder' || call.name === 'delete_subject')) ctx.cliDeleteCallId = call.id
       return executeChatTool({ call: tool, ctx })
     }))
   }
@@ -90,6 +94,13 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
   let savedFinal = false
   try {
     // 复用浏览器接管、策略、运行包授权、操作回执和持久检查点校验。
+    if (attachment) {
+      await grantAttachments(sessionId, [attachment], abort.signal)
+      const current = session()
+      if (!current) throw new Error('对话已删除')
+      current.attachments = [attachment, ...(current.attachments || []).filter(item => item.filePath !== attachment.filePath)]
+      call.arguments = JSON.stringify({ ...JSON.parse(call.arguments), file_id: attachment.fileId })
+    }
     await gate.liveContext()
     // Existing-tab reads need only the acknowledged result snapshot. The controller
     // always checkpoints each actual browser mutation, including nested package calls.

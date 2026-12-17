@@ -137,6 +137,14 @@ describe('browser page loop', () => {
     })
     expect(live).toContain('【页面控件】')
     expect(live).toContain('e1:textbox')
+    const scoped = formatBrowserLiveContext({
+      url: login,
+      sessionId: 's',
+      refs: [{ id: 'e1', role: 'textbox', name: '用户名' }],
+      preferSiteTools: true,
+    })
+    expect(scoped).toContain('直接使用对应站点工具')
+    expect(scoped).not.toContain('【页面控件】')
     lastSiteCard.value = {
       ok: true,
       page: 'player',

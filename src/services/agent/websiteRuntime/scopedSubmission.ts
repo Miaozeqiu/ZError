@@ -4,6 +4,7 @@ import { websitePrimaryHost } from '../websiteIdentity'
 import { isHomeworkDoUrl } from '../../browser/abstractions'
 import { browserDocuments, type BrowserDocument } from '../../browser/documents'
 import { callProtocol } from '../../browser/protocol'
+import { listCachedPageRefs } from '../../browser/engine/refs'
 import { packageWaitFor } from './submissionWait'
 
 type Interaction = {
@@ -84,7 +85,8 @@ async function scopeIdentity({ browserId, args }: Interaction) {
     row.frameId === document.frameId && row.loaderId === document.loaderId && row.url === document.url
   )) return ''
   const { siteAccountOf } = await import('../siteAccounts')
-  return JSON.stringify([snapshot.documents, siteAccountOf(host)?.updatedAt])
+  const choices = listCachedPageRefs(browserId).filter(row => row.checked != null).map(row => [row.id, row.checked])
+  return JSON.stringify([snapshot.documents, siteAccountOf(host)?.updatedAt, choices])
 }
 
 export async function checkSubmission(input: Interaction, draftOnly = false): Promise<string | undefined> {
@@ -138,7 +140,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   try {
     const approved = await requestAgentApproval({
       sessionId,
-      kind: 'submit',
+      kind: agreement ? 'agreement' : 'submit',
       websiteSubmission: submission && !agreement,
       signal: abort.signal,
       title: agreement ? '同意勾选登录协议？' : '确认提交作业？',

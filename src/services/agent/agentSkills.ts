@@ -1,3 +1,4 @@
+import { getAgentPolicy } from './agentPolicy'
 import { createSkillGitHubInstaller } from './skills/skillGitHubInstaller'
 import { createSkillConfigStorage } from './skills/skillConfigStorage'
 import { redactNative } from '../security/secureStore'
@@ -850,6 +851,7 @@ export const saveSkillFileContent = async (id: string, relativePath: string, con
   if (isParserScriptPath(path)) throw new Error('不要写解析脚本。把步骤写进 sites/<主网站域名>/SKILL.md。')
   const text = String(await redactNative(redactObject(String(content ?? ''))))
   const repository = await resolveWebsiteRepositoryTarget(id, path)
+  if (options?.agentWrite && getAgentPolicy().writeSkills === 'deny') throw new Error('当前策略禁止修改 Skill 文件')
   if (repository && options?.agentWrite) {
     if (repository.path !== SKILL_MAIN_FILE) throw new Error(WEBSITE_REPOSITORY_READ_ONLY)
     if (!options.repositoryVersion) throw new Error('请先读取本站 SKILL.md，并将 repository_version 填入 base_version。')
@@ -981,6 +983,7 @@ export const resetSkillFileContent = async (id: string, relativePath: string, op
   const writeError = skillFileWriteError(id, relativePath || SKILL_MAIN_FILE)
   if (writeError) throw new Error(writeError)
   const repository = await resolveWebsiteRepositoryTarget(id, path)
+  if (options?.agentWrite && getAgentPolicy().writeSkills === 'deny') throw new Error('当前策略禁止修改 Skill 文件')
   if (repository && options?.agentWrite) throw new Error(WEBSITE_REPOSITORY_READ_ONLY)
   if (repository && id !== 'chaoxing') {
     await repositoryForHost(repository.host).reset(repository.path)

@@ -1,3 +1,4 @@
+import * as auth from '../../app/auth'
 import { publishWebsiteQuestions } from './observations'
 import { browserDocuments, documentRecord, sameBrowserDocument } from '../../browser/documents'
 import type { ChatToolContext } from '../toolContext'
@@ -11,26 +12,21 @@ const scopes = new Map<string, Entry>()
 export function registerWebsiteServices(input: { ctx: ChatToolContext; browserId: string; host: string; owner: string; signal: AbortSignal; pause: () => void; resume: () => void; background?: boolean }) {
   const { ctx, signal } = input
   const stateOwner = input.owner
-  const identity = async () => {
-    const auth = await import('../../app/auth')
-    return auth.authToken.value && auth.authUser.value ? { principal: String(auth.authUser.value.id), token: auth.authToken.value, revision: auth.authRevision.value } : undefined
-  }
-  let authModule: typeof import('../../app/auth')
-  const ready = import('../../app/auth').then(value => { authModule = value })
+  const identity = (): ServiceIdentity | undefined => auth.authToken.value && auth.authUser.value
+    ? { principal: String(auth.authUser.value.id), token: auth.authToken.value, revision: auth.authRevision.value }
+    : undefined
   const broker = createWebsiteServiceBroker({ signal, pause: input.pause, resume: input.resume,
-    identity: (): ServiceIdentity | undefined => authModule?.authToken.value && authModule.authUser.value
-      ? { principal: String(authModule.authUser.value.id), token: authModule.authToken.value, revision: authModule.authRevision.value } : undefined,
+    identity,
     login: async replace => {
-      await ready
-      if (!replace && await identity()) return true
-      if (replace) authModule.clearAuthSession()
+      if (!replace && identity()) return true
+      if (replace) auth.clearAuthSession()
       return new Promise<boolean>((resolve, reject) => {
         const cleanup = () => { signal.removeEventListener('abort', abort); window.removeEventListener('login-dialog-finished', finished) }
         const abort = () => { cleanup(); reject(new DOMException('已停止', 'AbortError')) }
-        const finished = (event: Event) => { cleanup(); resolve((event as CustomEvent).detail === true && Boolean(authModule.authToken.value)) }
+        const finished = (event: Event) => { cleanup(); resolve((event as CustomEvent).detail === true && Boolean(auth.authToken.value)) }
         signal.addEventListener('abort', abort, { once: true }); window.addEventListener('login-dialog-finished', finished)
         if (signal.aborted) { abort(); return }
-        authModule.openLoginDialog()
+        auth.openLoginDialog()
       })
     },
     request: async (path, init) => {
@@ -69,7 +65,7 @@ export function registerWebsiteServices(input: { ctx: ChatToolContext; browserId
   }, input.background)
   const id = crypto.randomUUID()
   scopes.set(id, { sessionId: ctx.sessionId, browserId: input.browserId,
-    execute: async (op, args) => { await ready; return broker.execute(op, args) } })
+    execute: broker.execute })
   return { id, dispose: () => { scopes.delete(id); broker.dispose() } }
 }
 export async function executeWebsiteService(name: string, args: Record<string, unknown>, ctx: ChatToolContext, browserId: string) {
