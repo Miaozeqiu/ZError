@@ -284,11 +284,10 @@ onUnmounted(() => window.removeEventListener('scroll', hideTooltip, true))
   height: 30px;
   padding: 0;
   place-items: center;
-  color: #82858a;
+  color: var(--profile-inactive);
 }
 .model-metrics button[aria-pressed="true"] { background: transparent; color: #292b30; }
 .model-metrics button:hover { background: var(--profile-control); }
-[data-theme="dark"] .model-metrics button { color: #8c9098; }
 [data-theme="dark"] .model-metrics button[aria-pressed="true"] { color: #e5e7eb; }
 .heatmap-error { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 140px; }
 .heatmap-error button { padding: 0; border: 0; background: transparent; color: var(--text-accent); font: inherit; cursor: pointer; }

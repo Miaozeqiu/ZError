@@ -31,17 +31,18 @@
         </section>
 
         <div class="profile-toolbar">
-          <nav class="profile-tabs" aria-label="账户记录">
-            <button type="button" :class="{ selected: tab === 'usage' }" :aria-pressed="tab === 'usage'" @click="tab = 'usage'"><Icon icon="lucide:chart-no-axes-column-increasing" width="16" height="16" aria-hidden="true" />积分消耗</button>
-            <button type="button" :class="{ selected: tab === 'orders' }" :aria-pressed="tab === 'orders'" @click="tab = 'orders'"><Icon icon="lucide:receipt-text" width="16" height="16" aria-hidden="true" />充值订单</button>
-          </nav>
+          <SegmentedControl v-model="tab" class="profile-tabs" label="账户记录" :options="profileTabs">
+            <template #icon="{ option }">
+              <Icon :icon="profileTabIcons[option.value]" width="16" height="16" aria-hidden="true" />
+            </template>
+          </SegmentedControl>
 
           <div v-if="tab === 'usage'" class="usage-filters" role="group" aria-label="积分消耗日期筛选">
             <div class="usage-presets">
               <button v-for="days in usagePresets" :key="days" type="button" class="profile-button"
                 :aria-pressed="activePreset === days" @click="setUsagePreset(days)">最近 {{ days }} 天</button>
             </div>
-            <div class="usage-dates">
+            <div class="usage-dates" :class="{ 'is-inactive': activePreset !== null }">
               <ProfileDatePicker label="开始日期" :model-value="usageRange.start" :max="usageRange.end" @update:model-value="setUsageDate('start', $event)" />
               <span class="usage-date-separator" aria-hidden="true">–</span>
               <ProfileDatePicker label="结束日期" :model-value="usageRange.end" :min="usageRange.start" :max="todayKey" @update:model-value="setUsageDate('end', $event)" />
@@ -158,6 +159,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Blobatar } from '@blobatar/vue'
 import { Icon } from '@iconify/vue/offline'
+import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import WorkspaceHeading from './WorkspaceHeading.vue'
 import { authRevision, authUser, fetchAuthUser, isLoggedIn, logoutAuth, openLoginDialog, userDisplayName } from '../services/app/auth'
 import { consumedPoints, formatCompactPoints, formatConsumedPoints, getDailyPointsUsage, getPointsHistory, type PointsHistory, type PointsSummary, type PointsUsage } from '../services/app/accountHistory'
@@ -181,7 +183,15 @@ const avatarSeed = computed(() => {
   return `ze-user-${identity || 'guest'}`
 })
 const balancePoints = computed(() => formatCompactPoints(authUser.value?.api_call_count))
-const tab = ref<'usage' | 'orders'>('usage')
+const profileTabs = [
+  { value: 'usage', label: '积分消耗' },
+  { value: 'orders', label: '充值订单' },
+] as const
+const profileTabIcons = {
+  usage: 'lucide:chart-no-axes-column-increasing',
+  orders: 'lucide:receipt-text',
+}
+const tab = ref<(typeof profileTabs)[number]['value']>('usage')
 const orders = ref<RechargeOrder[]>([])
 const busy = ref(false), error = ref(''), nextOrderCursor = ref(''), sharedBalance = ref(false), paying = ref('')
 const usagePresets = [7, 30] as const
@@ -371,6 +381,7 @@ onUnmounted(() => {
 .profile-page {
   --profile-surface: var(--bg-secondary);
   --profile-muted: var(--text-tertiary);
+  --profile-inactive: color-mix(in srgb, var(--text-secondary) 90%, white);
   --profile-accent: #cb4b00;
   --profile-accent-hover: #b94100;
   --profile-chart-accent: color-mix(in srgb, var(--color-primary) 65%, var(--profile-muted));
@@ -462,7 +473,7 @@ onUnmounted(() => {
   line-height: 1.2;
 }
 
-.profile-button, .profile-tabs button {
+.profile-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -481,7 +492,7 @@ onUnmounted(() => {
   transition: background-color 150ms, color 150ms;
 }
 
-.profile-button:hover:not(:disabled), .profile-tabs button:hover { background: var(--profile-hover); }
+.profile-button:hover:not(:disabled) { background: var(--profile-hover); }
 
 .profile-button.primary {
   padding-inline: 16px;
@@ -512,26 +523,16 @@ onUnmounted(() => {
 }
 
 .profile-tabs {
-  display: inline-flex;
-  gap: 4px;
-  max-width: 100%;
-  padding: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-primary));
-}
-
-.profile-tabs button {
-  min-height: 34px;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--profile-muted);
-}
-
-.profile-tabs button.selected {
-  background: var(--nav-item-bg-active);
-  color: var(--text-primary);
-  box-shadow: 0 1px 3px color-mix(in srgb, black 9%, transparent);
-  font-weight: 650;
+  --segmented-padding: 4px;
+  --segmented-radius: 999px;
+  --segmented-background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-primary));
+  --segmented-color: var(--profile-muted);
+  --segmented-option-height: 34px;
+  --segmented-option-padding: 0 13px;
+  --segmented-font-size: 13px;
+  --segmented-font-weight: 550;
+  --segmented-selected-font-weight: 650;
+  --segmented-shadow: 0 1px 3px color-mix(in srgb, black 9%, transparent);
 }
 
 .usage-filters, .usage-presets, .usage-dates {
@@ -542,13 +543,18 @@ onUnmounted(() => {
 
 .usage-filters { column-gap: 12px; }
 
-.usage-presets .profile-button[aria-pressed="true"] {
-  background: var(--profile-surface);
-  box-shadow: 0 1px 3px color-mix(in srgb, black 9%, transparent);
-  font-weight: 650;
+.usage-presets .profile-button[aria-pressed="false"] {
+  color: var(--profile-inactive);
+  background: transparent;
+  box-shadow: none;
 }
 
-.usage-date-separator { color: var(--profile-muted); }
+.usage-presets .profile-button[aria-pressed="true"] {
+  background: var(--profile-control);
+}
+
+.usage-dates.is-inactive { color: var(--profile-inactive); }
+.usage-date-separator { color: var(--profile-inactive); }
 
 .profile-description { margin: -4px 0 13px; }
 
@@ -578,13 +584,14 @@ onUnmounted(() => {
   font-weight: 650;
 }
 
-.profile-table-wrap { overflow-x: auto; border-radius: 10px; }
+.profile-table-wrap { overflow-x: auto; }
 .usage-table-wrap { max-height: 396px; overflow-y: auto; }
 
 table {
   width: 100%;
   min-width: 664px;
-  border-spacing: 0;
+  border-collapse: separate;
+  border-spacing: 0 2px;
   text-align: left;
   font-size: 13px;
 }
@@ -592,8 +599,10 @@ table {
 th, td {
   box-sizing: border-box;
   padding: 11px 14px;
-  border-bottom: 1px solid var(--profile-line);
 }
+
+th:first-child, td:first-child { border-radius: 9px 0 0 9px; }
+th:last-child, td:last-child { border-radius: 0 9px 9px 0; }
 
 th {
   background: var(--profile-control);
@@ -605,14 +614,16 @@ th {
 
 .usage-table { table-layout: fixed; }
 .usage-table th, .usage-table td { height: 40px; padding-block: 0; white-space: nowrap; }
-.usage-table thead th { position: sticky; top: 0; z-index: 1; }
+.usage-table thead { position: sticky; top: 0; z-index: 1; background: var(--profile-surface); }
 .usage-table th:first-child { width: 150px; }
 .usage-table th:nth-child(3), .usage-table th:nth-child(4) { width: 94px; }
 .usage-table th:nth-child(5) { width: 100px; }
 .usage-table th:last-child { width: 94px; }
 
-tbody tr:last-child td { border-bottom: 0; }
-tbody tr:hover td { background: var(--profile-control); }
+tbody tr:not(:hover) + tr:not(:hover) {
+  background: linear-gradient(var(--profile-line) 0 0) center top / calc(100% - 28px) 1px no-repeat;
+}
+tbody:not(.profile-skeleton-rows) tr:hover td { background: var(--profile-control); }
 td:first-child { color: var(--profile-muted); font-size: 12px; white-space: nowrap; }
 
 .profile-model, .usage-table td.profile-number {
@@ -709,14 +720,21 @@ td:first-child { color: var(--profile-muted); font-size: 12px; white-space: nowr
   display: flex;
   justify-content: flex-end;
   gap: 9px;
-  padding: 8px 15px;
+  margin-inline: 14px;
+  padding: 8px 1px;
   border-top: 1px solid var(--profile-line);
   font-variant-numeric: tabular-nums;
 }
 
 .profile-more { justify-content: center; }
 
+.usage-pagination {
+  --profile-control: transparent;
+  --profile-hover: transparent;
+}
+
 .profile-button:disabled { opacity: .55; cursor: default; }
+.usage-pagination .profile-button:disabled { color: var(--profile-inactive); opacity: 1; }
 .profile-page button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 
 .profile-page :deep(.profile-skeleton) {
@@ -743,7 +761,7 @@ td:first-child { color: var(--profile-muted); font-size: 12px; white-space: nowr
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .profile-button, .profile-tabs button { transition: none; }
+  .profile-button { transition: none; }
   .profile-page :deep(.profile-skeleton) { animation: none; }
 }
 </style>

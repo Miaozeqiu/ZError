@@ -32,6 +32,9 @@ beforeEach(() => {
 afterEach(() => { app?.unmount(); root.remove() })
 function mount() { app = createApp(Profile); app.mount(root) }
 function button(text: string) { return [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === text)! }
+function recordTab(value: 'usage' | 'orders') {
+  return root.querySelector<HTMLInputElement>(`[aria-label="账户记录"] input[value="${value}"]`)!
+}
 function dateTrigger(label: string) { return root.querySelector<HTMLButtonElement>(`button[aria-label^="${label}，"]`)! }
 async function chooseDate(label: string, date: string) {
   dateTrigger(label).click(); await tick()
@@ -51,6 +54,7 @@ it('积分和订单等待时显示骨架，返回数据后恢复明细', async (
   mocks.history.mockImplementationOnce(() => new Promise(resolve => { finishUsage = resolve }))
   mocks.orders.mockImplementationOnce(() => new Promise(resolve => { finishOrders = resolve }))
   mount(); await tick()
+  expect(recordTab('usage').checked).toBe(true)
   expect(root.querySelector('.usage-chart')?.getAttribute('aria-busy')).toBe('true')
   expect(root.querySelector('.model-skeleton')).not.toBeNull()
   expect(root.querySelectorAll('.usage-table .profile-skeleton-rows tr')).toHaveLength(8)
@@ -60,7 +64,10 @@ it('积分和订单等待时显示骨架，返回数据后恢复明细', async (
   expect(root.querySelector('.profile-skeleton')).toBeNull()
   expect(root.querySelector('.usage-table tbody')?.textContent).toContain('积分记录')
 
-  button('充值订单').click(); await tick()
+  recordTab('orders').click(); await tick()
+  expect(recordTab('orders').checked).toBe(true)
+  expect(recordTab('usage').checked).toBe(false)
+  expect(root.querySelector('.usage-filters')).toBeNull()
   expect(root.querySelector('.profile-orders')?.getAttribute('aria-busy')).toBe('true')
   expect(root.querySelectorAll('.orders-table .profile-skeleton-rows tr')).toHaveLength(5)
   finishOrders({ orders: [] }); await tick()
@@ -158,8 +165,8 @@ it('每日消耗固定按周显示最近 365 天，筛选和切换标签复用�
   expect([...root.querySelectorAll('.heatmap-week')].at(-1)?.getAttribute('aria-label')).toContain('3.75 积分')
   button('每天').click(); await tick()
   expect(root.querySelectorAll('.heatmap-day')).toHaveLength(365)
-  button('充值订单').click(); await tick()
-  button('积分消耗').click(); await tick()
+  recordTab('orders').click(); await tick()
+  recordTab('usage').click(); await tick()
   expect(root.querySelectorAll('.heatmap-day')).toHaveLength(365)
   expect(mocks.daily).toHaveBeenCalledOnce()
 })
@@ -182,7 +189,7 @@ it('日期选择器可用键盘移动和关闭，结束日期不会选到今天�
 it('从个人中心查看订单并继续已有支付，不创建新订单', async () => {
   mocks.orders.mockResolvedValue({ orders: [{ out_trade_no: 'ZEDA' + 'a'.repeat(28), status: 'pending', product_name: '充值套餐', amount: 4.8,
     api_count: 2000, created_at: '2026-12-06T02:00:00Z', pay_link: 'synthetic-checkout' }], next_cursor: '' })
-  mount(); await tick(); button('充值订单').click(); await tick()
+  mount(); await tick(); recordTab('orders').click(); await tick()
   expect(mocks.orders.mock.calls[0].slice(1)).toEqual(['', 20]); expect(root.textContent).toContain('¥4.80')
   button('继续支付').click(); await tick(); expect(mocks.checkout).toHaveBeenCalledWith('synthetic-checkout')
 })

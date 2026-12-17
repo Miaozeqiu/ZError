@@ -4,8 +4,7 @@
     :aria-label="`${label}，${modelValue}`" :aria-expanded="open" :aria-controls="open ? calendarId : undefined"
     @click="open ? close() : show()" @keydown.down.prevent="show"
   >
-    <span>{{ modelValue.replaceAll('-', '/') }}</span>
-    <Icon icon="lucide:calendar-days" width="15" height="15" aria-hidden="true" />
+    {{ modelValue.replaceAll('-', '/') }}
   </button>
 
   <Teleport to="body">
@@ -157,23 +156,24 @@ watch(open, (shown, _, onCleanup) => {
 .date-trigger {
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 7px;
+  justify-content: center;
   min-height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--profile-line);
+  border: 0;
   border-radius: 9px;
   background: var(--bg-secondary);
-  color: var(--text-primary);
+  color: inherit;
   font: inherit;
   font-size: 13px;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.date-trigger svg, .date-weekday { color: var(--text-tertiary); }
-.date-trigger:hover, .date-trigger[aria-expanded="true"] { border-color: var(--form-input-hover-border, var(--border-focus)); }
+.date-weekday { color: var(--text-tertiary); }
+.date-trigger:hover, .date-trigger[aria-expanded="true"] { background: var(--profile-control); color: var(--text-primary); }
+.date-trigger:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
 
 .date-calendar {
   box-sizing: border-box;
