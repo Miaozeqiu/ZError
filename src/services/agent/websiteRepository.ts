@@ -6,7 +6,7 @@ import { readSecureDocument, writeSecureDocument, redactNative, isNativeSecureSt
 import { redactObject } from '../security/secretRedaction'
 import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatter } from './skillFormat'
 import { createWebsiteRepository, recoverCachedWebsiteDocument, repositoryPath, validateWebsiteSnapshot, type StoredWebsiteRepositoryDocument, type WebsiteRepositoryDocument, type WebsiteSnapshot } from './websiteRepositoryCore'
-import { websitePackageBranch, CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
+import { publishedWebsite, CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
 import { findOpenWebsite, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
 import { parseGitHubWebsiteUrl, type GitHubWebsiteSource } from './websiteRepositoryManifest'
 import { BUILTIN_WEBSITES, normalizeWebsiteHost, loadWebsiteIdentities, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
@@ -66,8 +66,9 @@ const loadRegistry = async () => {
     for (const [host, entry] of Object.entries(next.entries)) {
       validConfiguration(entry.configuration)
       const source = entry.configuration.source
-      if (source && source.branch === 'main' && websitePackageBranch(source) === 'release') {
-        source.branch = 'release'
+      if (source && publishedWebsite(source) && (source.branch !== 'main' || source.distribution !== 'github-releases')) {
+        source.branch = 'main'
+        source.distribution = 'github-releases'
         // Validators belong to the old branch. Keep the snapshot until a replacement verifies.
         delete entry.document.upstream.etag
         entry.document.upstream.checkedAt = 0
@@ -428,7 +429,9 @@ export const importWebsiteRepository = (candidate: WebsiteRepositoryCandidate) =
   const fetch = await request()
   const snapshot = usesOpenExperience(configuration, source)
     ? await downloadOpenWebsiteExperience(website, previousSnapshot, fetch)
-    : await downloadWebsiteRepository({ ...source, branch: candidate.revision }, previousSnapshot, fetch, website)
+    : publishedWebsite(source)
+      ? await downloadWebsiteRepository(source, previousSnapshot, fetch, website, Date.now(), candidate.revision)
+      : await downloadWebsiteRepository({ ...source, branch: candidate.revision }, previousSnapshot, fetch, website)
   return installWebsiteSnapshot(configuration, snapshot)
 })
 

@@ -6,7 +6,7 @@
 
 网站包的 `website.json`、`SKILL.md`、`site-graph.json`、图标和可选的 `runtime.json` 从同一 Git 提交读取。`runtime.json` 包含编译好的 IIFE JavaScript、SHA-256 和工具描述，不加载 TypeScript 源码。构建在站点仓库完成，客户端只验证和运行产物。
 
-官方适配仓库向 `main` 提交源码与网站资料，GitHub Actions 验证成功后将完整安装包发布到独立的 `release` 分支。发布提交记录源提交 SHA。PR 只校验。失败时沿用上一版，开发时可继续使用本地 HTTP 服务。旧客户端迁移期间保留 `main` 上的兼容运行包，新的构建不会改写它。
+官方适配仓库向 `main` 提交源码与网站资料，GitHub Actions 验证成功后将 `experience.json` 发布到 GitHub Releases。U 校园的学习器使用 `uai-learning.experience.json`。客户端按附件 ID 校验 SHA-256 和源提交，API 限流时通过 `release.json` 中的标签、长度和哈希下载对应版本。PR 只校验。失败时沿用上一版，开发时可继续使用本地 HTTP 服务。旧客户端迁移期间保留 `main` 上的兼容运行包，新的构建不会改写它。
 
 HTTP 快照在原有字段之外增加 `runtime`，内容就是 `runtime.json`。文档、图标、工具和产物作为一个快照验证、保存和替换。文件校验失败时保留旧快照。编译产物不放入经验正文，也不发送给模型。
 

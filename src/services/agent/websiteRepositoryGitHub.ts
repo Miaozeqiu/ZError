@@ -1,3 +1,4 @@
+import { readWebsiteRelease } from './websiteRelease'
 import { validateWebsiteRuntime, verifyWebsiteRuntime } from './websiteRuntime/protocol'
 import { validateWebsiteTools } from './websiteToolDefinitions'
 import { repositoryPath, validateWebsiteSnapshot, type WebsiteSnapshot } from './websiteRepositoryCore'
@@ -5,15 +6,16 @@ import { parseGitHubWebsiteUrl, repositoryIcon, websiteManifest, type GitHubWebs
 export type { GitHubWebsiteSource } from './websiteRepositoryManifest'
 const publishedSource = (id: string): GitHubWebsiteSource => {
   const owner = 'Miaozeqiu', name = 'ZError-' + id
-  return { owner, name, branch: 'release', root: 'skills/' + id, url: 'https://github.com/' + owner + '/' + name }
+  return { owner, name, branch: 'main', distribution: 'github-releases', root: 'skills/' + id, url: 'https://github.com/' + owner + '/' + name }
 }
 const publishedSources = [publishedSource('chaoxing'), publishedSource('zjooc'), publishedSource('zhihuishu'), publishedSource('uai')]
 export const [CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY] = publishedSources
+const requiresRuntime = (source: GitHubWebsiteSource) => source !== ZHIHUISHU_REPOSITORY
 // Both UAI sites share a repository. Match owner and repository, keeping the selected root.
-export const websitePackageBranch = ({ owner, name, branch }: { owner: string; name: string; branch?: string }) => {
-  if (branch && branch !== 'main') return branch
+export const publishedWebsite = ({ owner, name, branch }: { owner: string; name: string; branch?: string }) => {
+  if (branch && branch !== 'main' && branch !== 'release') return
   return publishedSources.find(source => source.owner.toLowerCase() === owner.toLowerCase()
-    && source.name.toLowerCase() === name.toLowerCase())?.branch ?? branch
+    && source.name.toLowerCase() === name.toLowerCase())
 }
 
 export type WebsiteRepositoryCandidate = { source: GitHubWebsiteSource; website: WebsiteManifest; icon: WebsiteRepositoryIcon; revision: string }
@@ -89,9 +91,17 @@ const githubReader = (source: { owner: string; name: string }, request: typeof f
   return { get, tree, blob, text: (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes), close: () => clearTimeout(timer) }
 }
 export const discoverWebsiteRepositories = async (input: string, request: typeof fetch): Promise<WebsiteRepositoryCandidate[]> => {
-  const parsed = parseGitHubWebsiteUrl(input), reader = githubReader(parsed, request, Date.now())
+  const parsed = parseGitHubWebsiteUrl(input)
+  const published = publishedWebsite(parsed)
+  if (published) {
+    const snapshots = await readWebsiteRelease({ ...published, root: parsed.root || '' }, request, Date.now(), requiresRuntime(published))
+    return snapshots.map(({ website, icon, revision }) => ({
+      website: website!, icon: icon!, revision, source: { ...published, root: 'skills/' + website!.id },
+    }))
+  }
+  const reader = githubReader(parsed, request, Date.now())
   try {
-    const branch = websitePackageBranch(parsed) || (await reader.get('')).data?.default_branch
+    const branch = parsed.branch || (await reader.get('')).data?.default_branch
     if (typeof branch !== 'string' || !branch || branch.length > 200) throw new Error('网站仓库默认分支无效')
     const head = (await reader.get(`/commits/${encodeURIComponent(branch)}`)).data
     if (!shaPattern.test(head?.sha)) throw new Error('网站仓库版本无效')
@@ -113,7 +123,14 @@ export const discoverWebsiteRepositories = async (input: string, request: typeof
   } finally { reader.close() }
 }
 export const downloadWebsiteRepository = async (source: GitHubWebsiteSource, previous: WebsiteSnapshot, request: typeof fetch,
-  expected: { id: string; host: string }, now = Date.now()): Promise<WebsiteSnapshot> => {
+  expected: { id: string; host: string }, now = Date.now(), pinned?: string): Promise<WebsiteSnapshot> => {
+  const published = publishedWebsite(source)
+  if (published) {
+    const [snapshot] = await readWebsiteRelease({ ...published, root: source.root }, request, now,
+      requiresRuntime(published), previous, pinned)
+    if (snapshot.website?.id !== expected.id || snapshot.website.host !== expected.host) throw new Error('网站发布包身份不符')
+    return snapshot
+  }
   const reader = githubReader(source, request, now)
   if (source.root && !/^(?:skills|\.agents\/skills)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(source.root)) { reader.close(); throw new Error('网站包目录无效') }
   try {

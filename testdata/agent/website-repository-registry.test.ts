@@ -98,14 +98,14 @@ describe('website repository registry', () => {
     const cached = {version:3,generation:4,migrated:true,supplement:'保留我的本地经验',upstream:{
       ...snapshot('chaoxing',host),tools:[{type:'function',function:{name:'old_tool'}}],
     }}
-    storage.value={version:2,entries:{[host]:{configuration:{id:'chaoxing',name:'学习通',host,source:{...CHAOXING_REPOSITORY,branch:'main'}},document:cached}}}
+    storage.value={version:2,entries:{[host]:{configuration:{id:'chaoxing',name:'学习通',host,source:{...CHAOXING_REPOSITORY,branch:'main',distribution:undefined}},document:cached}}}
     const original=structuredClone(storage.value)
     const runtime=runtimeFixture()
     const fetch=vi.fn(async()=>Response.json({...snapshot('chaoxing',host),runtime}))
     vi.stubGlobal('fetch',fetch)
     const mod=await import('../../src/services/agent/websiteRepository')
     expect(await mod.websiteRepositoryHosts()).toContain(host)
-    expect(mod.repositorySourceFor(host)?.branch).toBe('release')
+    expect(mod.repositorySourceFor(host)?.distribution).toBe('github-releases')
     expect(mod.isOpenWebsiteRepository(host)).toBe(true)
     await mod.repositoryForHost(host).ready()
     expect(mod.websiteToolsForHost(host)).toEqual([])
@@ -120,18 +120,18 @@ describe('website repository registry', () => {
 
   it('迁移直接导入的 UAI 学习器并保留目录、补充和已验证缓存', async () => {
     const host = 'ucontent.unipus.cn', id = 'uai-learning'
-    const source = { owner: 'Miaozeqiu', name: 'ZError-uai', branch: 'main', root: 'skills/uai-learning', url: 'https://github.com/Miaozeqiu/ZError-uai' }
+    const source = { owner: 'Miaozeqiu', name: 'ZError-uai', branch: 'release', root: 'skills/uai-learning', url: 'https://github.com/Miaozeqiu/ZError-uai' }
     const upstream = { ...snapshot(id, host), checkedAt: Date.now(), etag: 'old-main' }
     const document = { version: 3, generation: 1, migrated: true, supplement: 'local note', upstream }
     storage.value = { version: 2, entries: { [host]: { configuration: { id, name: id, host, source }, document } } }
     const mod = await import('../../src/services/agent/websiteRepository')
     await mod.websiteRepositoryHosts()
     expect(mod.isOpenWebsiteRepository(host)).toBe(false)
-    expect(mod.repositorySourceFor(host)).toEqual({ ...source, branch: 'release' })
+    expect(mod.repositorySourceFor(host)).toEqual({ ...source, branch: 'main', distribution: 'github-releases' })
     storage.download.mockRejectedValueOnce(new Error('offline'))
     await mod.refreshWebsiteRepository(host)
     const [target, cached] = storage.download.mock.calls[0]
-    expect(target).toMatchObject({ branch: 'release', root: 'skills/uai-learning' })
+    expect(target).toMatchObject({ branch: 'main', distribution: 'github-releases', root: 'skills/uai-learning' })
     expect(cached.etag).toBeUndefined()
     expect(mod.repositoryForHost(host).inspect().upstream.revision).toBe(upstream.revision)
     expect((await mod.repositoryForHost(host).read('SKILL.md')).content).toContain('local note')
