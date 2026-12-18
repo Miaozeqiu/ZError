@@ -2,7 +2,7 @@ import { validateWebsiteRuntime, verifyWebsiteRuntime } from './websiteRuntime/p
 import { validateWebsiteTools } from './websiteToolDefinitions'
 import { ZERROR_OPEN_ORIGIN } from '../app/openApi'
 import { validateWebsiteSnapshot, type WebsiteSnapshot } from './websiteRepositoryCore'
-import { limitedJson, WebsiteRepositoryHttpError } from './websiteRepositoryGitHub'
+import { limitedJson, websitePackageBranch, WebsiteRepositoryHttpError } from './websiteRepositoryGitHub'
 import { parseGitHubWebsiteUrl, websiteManifest, websiteManifestIdentity, type GitHubWebsiteSource } from './websiteRepositoryManifest'
 import { websiteHostAwait } from './websiteRuntime/abortable'
 
@@ -48,7 +48,7 @@ export async function findOpenWebsite(host: string, request: typeof fetch, stric
         const { owner, name, url } = parseGitHubWebsiteUrl(row.url)
         if (next.has(site.host) || typeof row.branch !== 'string' || !row.branch ||
           typeof row.root !== 'string' || (row.root && !/^(?:skills|\.agents\/skills)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.root))) throw new Error('Open 目录条目无效')
-        next.set(site.host, { ...site, source: { owner, name, url, branch: row.branch, root: row.root } })
+        next.set(site.host, { ...site, source: { owner, name, url, branch: websitePackageBranch({ owner, name, branch: row.branch }) ?? row.branch, root: row.root } })
       }
       catalog = next
       catalogError = undefined

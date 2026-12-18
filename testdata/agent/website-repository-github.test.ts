@@ -16,7 +16,7 @@ const fixture = (extra: Record<string, string> = {}) => {
   const request = vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     expect(init?.method).toBe('GET')
     expect((init?.headers as any).Authorization).toBeUndefined()
-    if (url.endsWith('/commits/main')) return Response.json({ sha: 'a'.repeat(40), commit: { tree: { sha: 'b'.repeat(40) } } }, { headers: { etag: '"etag"' } })
+    if (url.endsWith('/commits/main') || url.endsWith('/commits/release') || url.endsWith('/commits/dev')) return Response.json({ sha: 'a'.repeat(40), commit: { tree: { sha: 'b'.repeat(40) } } }, { headers: { etag: '"etag"' } })
     if (url.includes('/git/trees/')) return Response.json({ tree: entries, truncated: false })
     if (!url.includes('/git/blobs/')) return Response.json({ default_branch: 'main' })
     const text = Object.values(pack).find(text => url.endsWith(sha(text)))!
@@ -60,6 +60,20 @@ describe('GitHub website snapshot downloads', () => {
       source: { owner: 'owner', name: 'repo', branch: 'main', root: 'skills/chaoxing', url: 'https://github.com/owner/repo' },
       website, icon: { path: website.icon, dataUrl: `data:image/png;base64,${icon.toString('base64')}` }, revision: 'a'.repeat(40),
     }])
+  })
+  it.each([
+    ['Miaozeqiu/ZError-chaoxing', 'release'],
+    ['miaozeqiu/zerror-uai', 'release'],
+    ['Miaozeqiu/ZError-zjooc/tree/main/skills/chaoxing', 'release'],
+    ['Miaozeqiu/ZError-zhihuishu', 'release'],
+    ['Miaozeqiu/ZError-chaoxing/tree/dev/skills/chaoxing', 'dev'],
+    ['another/ZError-chaoxing', 'main'],
+    ['Miaozeqiu/unrelated', 'main'],
+  ])('uses a published package only for known sources %s', async (url, branch) => {
+    const { request } = fixture()
+    const [entry] = await discoverWebsiteRepositories(url, request as typeof fetch)
+    expect(entry.source.branch).toBe(branch)
+    expect(request.mock.calls.some(([url]) => url.endsWith('/commits/' + branch))).toBe(true)
   })
   it('rejects packages without an in-repository icon before importing any files', async () => {
     const { request, entries } = fixture()

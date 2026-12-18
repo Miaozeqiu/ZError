@@ -3,9 +3,19 @@ import { validateWebsiteTools } from './websiteToolDefinitions'
 import { repositoryPath, validateWebsiteSnapshot, type WebsiteSnapshot } from './websiteRepositoryCore'
 import { parseGitHubWebsiteUrl, repositoryIcon, websiteManifest, type GitHubWebsiteSource, type WebsiteManifest, type WebsiteRepositoryIcon } from './websiteRepositoryManifest'
 export type { GitHubWebsiteSource } from './websiteRepositoryManifest'
-export const CHAOXING_REPOSITORY: GitHubWebsiteSource = { owner: 'Miaozeqiu', name: 'ZError-chaoxing', branch: 'main', root: 'skills/chaoxing', url: 'https://github.com/Miaozeqiu/ZError-chaoxing' }
-export const ZJOOC_REPOSITORY: GitHubWebsiteSource = { owner: 'Miaozeqiu', name: 'ZError-zjooc', branch: 'main', root: 'skills/zjooc', url: 'https://github.com/Miaozeqiu/ZError-zjooc' }
-export const ZHIHUISHU_REPOSITORY: GitHubWebsiteSource = { owner: 'Miaozeqiu', name: 'ZError-zhihuishu', branch: 'main', root: 'skills/zhihuishu', url: 'https://github.com/Miaozeqiu/ZError-zhihuishu' }
+const publishedSource = (id: string): GitHubWebsiteSource => {
+  const owner = 'Miaozeqiu', name = 'ZError-' + id
+  return { owner, name, branch: 'release', root: 'skills/' + id, url: 'https://github.com/' + owner + '/' + name }
+}
+const publishedSources = [publishedSource('chaoxing'), publishedSource('zjooc'), publishedSource('zhihuishu'), publishedSource('uai')]
+export const [CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY] = publishedSources
+// Both UAI sites share a repository. Match owner and repository, keeping the selected root.
+export const websitePackageBranch = ({ owner, name, branch }: { owner: string; name: string; branch?: string }) => {
+  if (branch && branch !== 'main') return branch
+  return publishedSources.find(source => source.owner.toLowerCase() === owner.toLowerCase()
+    && source.name.toLowerCase() === name.toLowerCase())?.branch ?? branch
+}
+
 export type WebsiteRepositoryCandidate = { source: GitHubWebsiteSource; website: WebsiteManifest; icon: WebsiteRepositoryIcon; revision: string }
 export class WebsiteRepositoryHttpError extends Error {
   constructor(message: string, public retryAt = 0) { super(message) }
@@ -81,7 +91,7 @@ const githubReader = (source: { owner: string; name: string }, request: typeof f
 export const discoverWebsiteRepositories = async (input: string, request: typeof fetch): Promise<WebsiteRepositoryCandidate[]> => {
   const parsed = parseGitHubWebsiteUrl(input), reader = githubReader(parsed, request, Date.now())
   try {
-    const branch = parsed.branch || (await reader.get('')).data?.default_branch
+    const branch = websitePackageBranch(parsed) || (await reader.get('')).data?.default_branch
     if (typeof branch !== 'string' || !branch || branch.length > 200) throw new Error('网站仓库默认分支无效')
     const head = (await reader.get(`/commits/${encodeURIComponent(branch)}`)).data
     if (!shaPattern.test(head?.sha)) throw new Error('网站仓库版本无效')
