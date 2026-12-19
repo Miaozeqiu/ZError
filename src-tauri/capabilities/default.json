@@ -191,6 +191,8 @@
     "core:window:allow-unmaximize",
     "core:window:allow-close",
     "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-unminimize",
     "core:window:allow-is-maximized",
     "core:window:allow-set-focus"
   ]

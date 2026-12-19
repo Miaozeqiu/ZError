@@ -45,6 +45,8 @@ zerror browser open https://example.com
 
 指定 `host` 时，`websites install` 使用提供的经验 JSON 地址。软件会先校验网站域名与运行包，再保存这个网站的经验来源。
 
+调试结束后可用 `zerror websites install --json '{"host":"example.com","url":""}'` 清除自定义来源。已关联仓库的网站会恢复上游来源，仅通过自定义地址添加的网站会停止加载。
+
 `config set` 支持主题、语言、保存开关、题目显示、模型超时与重试次数、网络端口与局域网开关，以及搜索供应商和密钥等常用设置。窗口布局、账号、模型和仓库等有独立数据结构的设置通过各自命令管理。设置成功返回前会等待安全存储写入完成，桌面界面同步更新。界面自动保存和 CLI 共用文档写入队列；写入期间发生的其他修改会保留，同字段的较晚界面修改优先，并在回执前持久化。
 
 所有参数 schema 可通过 `zerror methods` 查询。`zerror call 方法 --json …` 与上述命令使用同一个接口，不允许任意调用内部 Tauri IPC 或执行宿主代码。PowerShell 下建议通过标准输入传入 JSON，避免命令行引号的差异。

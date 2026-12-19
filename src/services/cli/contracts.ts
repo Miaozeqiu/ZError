@@ -58,7 +58,7 @@ export const CLI_METHODS = {
   'browser.state': command('标签页状态', { id: text }, ['id']),
   'browser.show': command('在前台显示指定对话的当前标签，不新建或导航', { id: text, sessionId: text }, ['id', 'sessionId']),
   'websites.list': command('已安装的网站经验'),
-  'websites.install': command('安装网址对应的经验。指定 host 时，将 url 作为该网站的经验 JSON 地址', { url: text, host: text }, ['url']),
+  'websites.install': command('安装网址对应的经验。指定 host 时，url 为自定义经验 JSON 地址，空字符串表示清除自定义来源', { url: text, host: text }, ['url']),
   'websites.refresh': command('更新已安装的网站经验', { host: text }, ['host']),
   'websites.remove': command('移除网站及其本地配置、账号与经验；默认必需仓库受保护', { host: text, confirm: { type: 'boolean', enum: [true] } }, ['host', 'confirm']),
   'tools.list': command('工具目录与参数；网站工具按网址加载', { url: text }),
