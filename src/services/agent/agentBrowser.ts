@@ -119,6 +119,9 @@ export const ensureChatBrowserTab = (sessionId: string) => {
 
 /** 原生视图首次在后台创建；已经打开的标签不重复 open，避免抢显示和改变网址。 */
 export const ensureAgentBrowser = async (sessionId: string): Promise<string> => {
+  // CLI and background chats can open pages before the browser pane mounts.
+  // WebView2 needs a popup listener before the first navigation or click.
+  await startAgentBrowserWorkspace()
   const tab = ensureChatBrowserTab(sessionId)
   const pendingClose = closing.get(tab.id)
   if (pendingClose) {
