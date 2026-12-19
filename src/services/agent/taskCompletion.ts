@@ -1,9 +1,10 @@
 /** 一次模型回复结束前的任务检查；不发模型请求，也不执行网页操作。 */
 import type { AgentChatSession, AgentTodoItem } from './chatTypes'
 import { failedToolReceipt, receiptToolName, stepReceipt, type ToolReceipt } from './core/receipt'
-import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
+import { browserMutation } from './core/run'
+import { isWebsiteRuntimeToolName, websiteUrlInScope } from './websiteRuntime/protocol'
 import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
-import { logoutEvidence } from './logoutObservation'
+import { logoutEvidence, webOrigin } from './logoutObservation'
 
 export type AgentTaskOutcome = 'completed' | 'blocked' | 'incomplete'
 export type CompletionStep = { id: string; name: string; status: string; result?: string; arguments?: string; receipt?: ToolReceipt }
@@ -38,14 +39,15 @@ export function priorActionReceipts(session: AgentChatSession | undefined, assis
       : [])
 }
 
-type GoalSnapshot = Pick<TaskSnapshot, 'steps' | 'prior' | 'goalText' | 'browserId'>
+type GoalSnapshot = Pick<TaskSnapshot, 'steps' | 'prior' | 'goalText' | 'browserId' | 'url'>
 type PendingWorkflow = { id?: string; requiresCompletion: boolean }
 type PendingImport = Pick<ToolReceipt, 'result_id' | 'folderId' | 'total' | 'total_saved' | 'remaining'>
 
 /** 用同一套回执生成结束判定与恢复提示。旧回执能保留待办，不能替代本轮网页观察。 */
-function pendingActions({ steps, goalText, prior = [], browserId }: GoalSnapshot) {
+function pendingActions({ steps, goalText, prior = [], browserId, url }: GoalSnapshot) {
   const saves = new Map<string, PendingImport>()
   const logins = new Set<string>()
+  const uncertain = new Map<string, { host: string; tool: string; step: CompletionStep }>()
   const workflows = new Map<string, PendingWorkflow>()
   const requiresCompletion = requestsWorkflowCompletion(goalText)
   const requestsSignOut = Boolean(logoutGoal(goalText))
@@ -85,9 +87,18 @@ function pendingActions({ steps, goalText, prior = [], browserId }: GoalSnapshot
     const result = host.result
     const site = host.repository?.id || name.split('__')[0]
     if (!requestsSignOut && host.ok && (result?.loggedIn === false || result?.loginRequired || result?.challenge)) {
-      if (!(loginStatusOnly(goalText) && host.read_only && host.observed && !result.challenge)) logins.add(site)
+      if (!(loginStatusOnly(goalText) && host.read_only && host.observed && !result.challenge)) {
+        logins.add(site)
+        uncertain.delete(site)
+        if (step.status === 'done' && result.status === 'pending' && result.loggedIn === false
+          && !result.challenge && !result.loginRequired && result.ok !== false && host.repository?.host
+          && host.observed && host.observation_id === step.id && browserId && host.observed_browser_id === browserId) {
+          uncertain.set(site, { host: host.repository.host, tool: name, step })
+        }
+      }
     } else if (host.ok && result?.loggedIn === true && step.status === 'done' && result.ok !== false) {
       logins.delete(site)
+      uncertain.delete(site)
     }
 
     // 同一仓库工具的待办跨轮保留。其他工具、普通快照和缺字段的空回执均不能消除。
@@ -106,18 +117,55 @@ function pendingActions({ steps, goalText, prior = [], browserId }: GoalSnapshot
     const closed = host.workflowPending === false || result?.workflowPending === false
     if (result?.complete === true || (closed && !previous.requiresCompletion)) workflows.delete(name)
   }
+  // Only a newer, host-stamped observation on this tab may resolve an ambiguous login.
+  // A restored task retains the pending action but never inherits a previous page snapshot.
+  for (const [site, pending] of uncertain) {
+    const page = latestLoginPage(steps, pending.step, browserId!, pending.host, url)
+    if (page === 'signed_in') logins.delete(site)
+    if (page === 'signed_out') uncertain.delete(site)
+  }
   const missingSave = rejectedSave || (!saved && requestsLocalImport(goalText || '', fileToolUsed))
-  return { saves, logins, workflows, missingSave }
+  return { saves, logins, workflows, missingSave, uncertain }
+}
+
+function latestLoginPage(steps: CompletionStep[], pending: CompletionStep, browserId: string, host: string, url?: string) {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if (step === pending) return
+    if (step.status === 'running') continue
+    if (step.name === 'browser_get_page') {
+      const page = stepReceipt(step)
+      if (step.status !== 'done' || page.ok === false || page.observation_id !== step.id
+        || page.observed_browser_id !== browserId || !page.accountOrigin || !websiteUrlInScope(page.accountOrigin, host)
+        || (url !== undefined && webOrigin(url) !== page.accountOrigin)) return
+      return page.accountPage
+    }
+    if (browserMutation(step.name) || ['browser_select_tab', 'browser_dialog', 'browser_eval'].includes(step.name)
+      || (siteTool(step.name) && !stepReceipt(step).read_only)) return
+  }
+}
+
+export function loginRetryHint(state: GoalSnapshot, name: string) {
+  const { uncertain, logins } = pendingActions(state)
+  for (const [site, pending] of uncertain) {
+    if (state.url && !websiteUrlInScope(state.url, pending.host)) continue
+    if (siteTool(name) && name !== pending.tool && name !== 'browser_site_' + site + '__login') continue
+    return logins.has(site)
+      ? '登录待核对。用 browser_get_page 检查当前标签，确认仍在登录表单后才可再次填写。'
+      : '当前页面已经确认登录，不要再次填写或提交。请继续用户目标或结束任务。'
+  }
 }
 
 export function pendingActionContext(state: GoalSnapshot) {
-  const { saves, logins, workflows, missingSave } = pendingActions(state)
+  const { saves, logins, workflows, missingSave, uncertain } = pendingActions(state)
   if (!saves.size && !workflows.size && !logins.size && !missingSave) return
   // 只提供宿主回执中的引用和计数，不把模型参数、题目或网页正文放进系统上下文。
   const imports = [...saves.values()].filter(row => row.result_id).slice(0, 16)
   return {
     imports: imports.length ? imports : undefined,
     importHint: imports.length ? '只用原 result_id 在原目录续传未入库题，不能重发整批。' : missingSave ? '尚未取得完整的题目入库回执。' : undefined,
+    loginHint: [...uncertain.keys()].some(site => logins.has(site))
+      ? '登录结果待核对。先 browser_get_page 查看原标签，已登录就继续目标，不要重复填密、提交或打开课程试探。' : undefined,
     logins: logins.size ? [...logins].slice(0, 8) : undefined,
     workflows: workflows.size ? [...workflows].slice(0, 16).map(([tool, { id }]) => ({ tool, id })) : undefined,
   }
@@ -155,8 +203,9 @@ export function canReviewFinalReply(state: TaskSnapshot) {
     return step.status === 'failed' || result.ok === false || result.error || result.denied || step.name === 'browser_select_tab'
   })) return false
   const result = object(action.result)
+  const siteResult = stepReceipt(action).result
   return action.status === 'done' && result.ok === true && !result.challenge
-    && !stepReceipt(action).result?.watching
+    && !siteResult?.watching && !siteResult?.noProgress
     && result.loggedIn !== false && !result.loginRequired && !result.watching
 }
 

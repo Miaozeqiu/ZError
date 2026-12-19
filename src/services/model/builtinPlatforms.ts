@@ -18,7 +18,15 @@ export const ZE_DEFAULT_MODELS = [
 
 export function normalizeZEPlatform(platform: AIPlatform): AIPlatform {
   if (!isZEPlatform(platform)) return platform
-  const models = platform.models.filter(model => ZE_DEFAULT_MODELS.some(([id]) => id === (model.modelId || model.id)))
+  // Open can publish new models without a desktop release. Keep the offline list
+  // as a fallback only, and never mix custom model IDs into the managed provider.
+  const models = platform.models.filter(model => {
+    const id = model.modelId || model.id
+    if (platform.isRemote && model.isRemote) {
+      return model.id === `ze-default_${id}` && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(id)
+    }
+    return ZE_DEFAULT_MODELS.some(([builtin]) => builtin === id)
+  })
   return { ...platform, baseUrl: ZE_AI_BASE_URL, remoteBaseUrl: ZE_AI_BASE_URL, baseUrlOverride: undefined,
     apiKey: '', customHeaders: {}, apiProtocol: 'openai-chat', remoteApiProtocol: 'openai-chat', apiProtocolOverride: undefined,
     models: (models.length ? models : createZEDefaultPlatform().models).map(model => ({ ...model, apiProtocol: 'openai-chat', jsCode: undefined })) }

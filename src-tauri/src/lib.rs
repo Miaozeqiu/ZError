@@ -187,7 +187,8 @@ pub fn run() {
     ensure_tmpdir_same_volume_as_exe();
 
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+        // WebView2 内的网页由浏览器处理开窗。Windows 的应用外链仅在 main.ts 接管。
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(!cfg!(windows)).build())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())

@@ -12,6 +12,7 @@ describe('task completion boundary', () => {
     const ok = step('browser_click', { ok: true })
     for (const steps of [
       [step('browser_login', { ok: true, loggedIn: false })],
+      [step('browser_site_demo__catalog', { ok: true, observed: true, result: { noProgress: true } })],
       [step('browser_play', { ok: true, watching: true })],
       [ok, step('browser_select_tab', { ok: true })],
       [ok, step('browser_get_page', { ok: false })],

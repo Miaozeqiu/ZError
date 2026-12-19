@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
-use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
+#[cfg(not(windows))]
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::PageLoadEvent;
 use url::Url;
 
 const LABEL_PREFIX: &str = "app-browser-";
@@ -113,6 +115,11 @@ pub(crate) fn parse_url(raw: &str) -> Result<Url, String> {
 }
 
 fn open_webview_url(raw: &str) -> Result<WebviewUrl, String> {
+  // WebView2 treats exactly about:blank as an unnavigated popup target.
+  #[cfg(windows)]
+  if raw == "about:blank" {
+    return Ok(WebviewUrl::External(Url::parse(raw).unwrap()));
+  }
   if is_home(raw) {
     return Ok(home_webview_url());
   }
@@ -371,6 +378,7 @@ pub(crate) fn popup_should_drop(_opener: &str, raw: &str) -> bool {
   !url::Url::parse(raw.trim()).is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none())
 }
 
+#[cfg(not(windows))]
 fn defer_off_webview(app: AppHandle, job: impl FnOnce(&AppHandle) + Send + 'static) {
   std::thread::spawn(move || {
     std::thread::sleep(Duration::from_millis(40));
@@ -378,6 +386,7 @@ fn defer_off_webview(app: AppHandle, job: impl FnOnce(&AppHandle) + Send + 'stat
   });
 }
 
+#[cfg(not(windows))]
 fn handle_deferred_popup(app: &AppHandle, opener_id: &str, opener_url: &str, raw: &str) {
   if popup_should_drop(opener_url, raw) {
     return;
@@ -482,12 +491,14 @@ pub async fn browser_open(
   let data_dir = shared_data_dir(&app)?;
   let state_id = id.clone();
   let title_id = id.clone();
-  let popup_app = app.clone();
-  let popup_id = id.clone();
   let download_id = id.clone();
   remember_url(&id, &url);
 
-  let builder = WebviewBuilder::new(&label, parsed)
+  #[cfg(windows)]
+  let builder = crate::webview2::popup::tab_builder(&app, &id, label.clone(), parsed).await?;
+  #[cfg(not(windows))]
+  let builder = WebviewBuilder::new(&label, parsed);
+  let builder = builder
     .data_directory(data_dir)
     .focused(!hidden.unwrap_or(false))
     .accept_first_mouse(true)
@@ -507,8 +518,12 @@ pub async fn browser_open(
         _ => {},
       }
       true
-    })
-    .on_new_window(move |url, _features| {
+    });
+  #[cfg(not(windows))]
+  let builder = {
+    let popup_app = app.clone();
+    let popup_id = id.clone();
+    builder.on_new_window(move |url, _features| {
       if url.scheme() != "http" && url.scheme() != "https" {
         return NewWindowResponse::Deny;
       }
@@ -520,6 +535,8 @@ pub async fn browser_open(
       });
       NewWindowResponse::Deny
     })
+  };
+  let builder = builder
     .on_page_load(move |webview, payload| {
       let next = payload.url().to_string();
       remember_url(&state_id, &next);
@@ -575,7 +592,10 @@ pub async fn browser_open(
   };
   #[cfg(windows)]
   {
-    crate::webview2::install_dialog_handler(&webview, id.clone()).await?;
+    if let Err(error) = crate::webview2::install_handlers(&webview, id.clone()).await {
+      let _ = webview.close();
+      return Err(error);
+    }
     crate::browser_theme::apply_webview(&webview)?;
     if let Err(error) = crate::webview2::set_audio_muted(&webview, true).await {
       let _ = webview.close();
@@ -701,7 +721,11 @@ pub async fn browser_close(app: AppHandle, id: String) -> Result<(), String> {
   if let Ok(webview) = find_browser(&app, &id) {
     let handle = app.clone();
     let tab = id.clone();
-    let _ = app.run_on_main_thread(move || crate::browser_events::clear_dialog(&handle, &tab));
+    let _ = app.run_on_main_thread(move || {
+      #[cfg(windows)]
+      crate::webview2::popup::cancel_for(&tab);
+      crate::browser_events::clear_dialog(&handle, &tab);
+    });
     webview.close().map_err(|err| err.to_string())?;
   }
   forget_view(&id);
@@ -1682,6 +1706,13 @@ async fn linux_file_action(app: &AppHandle, id: &str, args: &serde_json::Value) 
 #[cfg(test)]
 mod tests {
   use super::popup_should_drop;
+  #[cfg(windows)]
+  #[test]
+  fn blank_tab_does_not_get_an_https_prefix() {
+    assert!(matches!(super::open_webview_url("about:blank"),
+      Ok(super::WebviewUrl::External(url)) if url.as_str() == "about:blank"));
+  }
+
   #[test]
   fn popups_validate_protocol_without_website_routes() {
     assert!(!popup_should_drop("https://example.org/", "https://example.org/embedded/content"));

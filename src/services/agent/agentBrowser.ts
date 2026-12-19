@@ -8,6 +8,7 @@ import {
 import { activeChat, chatStoreReady, createChat, isChatBusy, liveSession, newChatDraft, patchSession, sessions } from './chatStore'
 import { listenBrowserControl, registerBrowserControl } from '../browser/control'
 import { agentWatchBusy } from '../platform/panelAccess'
+import { packageWaitFor } from './websiteRuntime/submissionWait'
 
 export const agentBrowserTabs = ref<AppBrowser[]>(listAppBrowsers())
 export const agentBrowserExpanded = ref(false)
@@ -124,6 +125,13 @@ export const ensureAgentBrowser = async (sessionId: string): Promise<string> => 
     await pendingClose
     return ensureAgentBrowser(sessionId)
   }
+  await openChatBrowserView(sessionId, tab)
+  if (!liveSession(sessionId)) throw new Error('对话已不存在')
+  if (liveSession(sessionId)?.browserId !== tab.id) return ensureAgentBrowser(sessionId)
+  return tab.id
+}
+
+const openChatBrowserView = async (sessionId: string, tab: AppBrowser) => {
   let flight = opening.get(tab.id)
   if (!flight) {
     flight = (async () => {
@@ -134,9 +142,6 @@ export const ensureAgentBrowser = async (sessionId: string): Promise<string> => 
     opening.set(tab.id, flight)
   }
   await flight
-  if (!liveSession(sessionId)) throw new Error('对话已不存在')
-  if (liveSession(sessionId)?.browserId !== tab.id) return ensureAgentBrowser(sessionId)
-  return tab.id
 }
 
 /** 应用生命周期内只安装一组监听，背景对话的弹窗仍归属它自己的会话。 */
@@ -184,6 +189,21 @@ export const startAgentBrowserWorkspace = () => {
         ? [...sessions.value, newChatDraft.value].find(session => session && !session.parentId && browserIdsForChat(session).includes(state.openerId!))
         : activeChat.value
       if (!owner) return
+      // WebView2 等待新视图创建后才返回点击回执。先建视图，原工具退出后再切换，
+      // 避免误撤销已发出的点击；用户手动切换、关闭或取消仍立即生效。
+      const wait = state.openerId && packageWaitFor(state.openerId)
+      if (wait && wait.clickPending && !wait.signal.aborted && owner.browserId === state.openerId) {
+        const tab = createAppBrowser({ id: state.id, url: state.url, title: state.title }, newChatDraft.value?.id === owner.id)
+        patchSession(owner.id, current => ({ ...current, browserIds: [...browserIdsForChat(current), tab.id] }))
+        refreshAgentBrowsers()
+        wait.selectPopup ??= () => {
+          const current = liveSession(owner.id)
+          if (current && current.browserId === state.openerId && browserIdsForChat(current).includes(tab.id)
+            && !closing.has(tab.id) && opening.has(tab.id)) bindChatBrowser(owner.id, tab.id)
+        }
+        void openChatBrowserView(owner.id, tab).catch(error => console.error('[agent browser popup]', error))
+        return
+      }
       createChatBrowserTab(owner.id, { id: state.id, url: state.url, title: state.title })
       void ensureAgentBrowser(owner.id).catch(error => console.error('[agent browser popup]', error))
     }))

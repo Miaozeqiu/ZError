@@ -17,14 +17,14 @@ export const READ_AGENT_SKILL_FILE_TOOL = {
   type: 'function' as const,
   function: {
     name: 'read_agent_skill_file',
-    description: '按相对路径读原文和写入范围，更新前必读。',
+    description: '按相对路径读原文和写入范围，更新前必读。省略 path 仅列文件。',
     parameters: {
       type: 'object',
       properties: {
         skill_id: { type: 'string' },
         path: { type: 'string' },
       },
-      required: ['skill_id', 'path'],
+      required: ['skill_id'],
     },
   },
 }

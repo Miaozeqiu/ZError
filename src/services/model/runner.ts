@@ -15,7 +15,7 @@ import { changesQuestionBank, createToolStepIds, toolBatchLocks } from './toolSc
 import { estimateRequestTextTokens, compactAgentRequestMessages, historyImageBudget, projectHistoryImages } from './agentRequestContext'
 import { resolveContextBudget, agentOutputLimit, calibratedTokens, reportedInputTokens, type ContextSample, estimateContextTokens, ContextCapacityError } from './contextBudget'
 import { compactExecutionContext, isContextOverflow, isPinnedContextMessage } from './contextCompaction'
-import { SUMMARY_SYSTEM, summarizeRecord } from './contextSummary'
+import { SUMMARY_SYSTEM, summarizeRecord, summaryChunkTokens } from './contextSummary'
 import { redactReplayMessages, replayAsBackground, thinkingBlocksOf, type ThinkingBlock } from './replayState'
 
 export interface ModelToolCall {
@@ -541,7 +541,7 @@ export async function runTextModel(
         try {
           compacted = await compactExecutionContext({ messages: input.messages, keepTokens: Math.floor(contextBudget.target * (force ? 0.3 : 0.5)),
           summarize: (text, previous) => summarizeRecord({ text, previous, signal: abortController.signal,
-            chunkTokens: Math.max(512, Math.min(8000, Math.floor(contextBudget.inputLimit * 0.45))),
+            chunkTokens: summaryChunkTokens(contextBudget.inputLimit),
             summarize: prompt => runTextModel(prompt, undefined, { systemPrompt: SUMMARY_SYSTEM, tools: [], maxRounds: 1,
               contextSummaryOnly: true, contextModel: model, outputTokenLimit: Math.min(4096, contextBudget.outputReserve), timeoutMs,
               useAgentModel: options?.useAgentModel, useVisionModel: options?.useVisionModel, signal: abortController.signal,

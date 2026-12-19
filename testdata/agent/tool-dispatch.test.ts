@@ -87,6 +87,22 @@ describe('浏览器工具都能分发', () => {
     expect(syncPeekedUrl).toHaveBeenCalledOnce()
   })
 
+  it('原生导航用实际网址确认重定向，不在即将销毁的页面上执行脚本', async () => {
+    const from = 'http://localhost:1420/browser-home.html'
+    const url = 'https://i.chaoxing.com/'
+    const landed = 'https://passport2.chaoxing.com/login'
+    const getBrowserState = vi.fn().mockResolvedValueOnce({ url: from }).mockResolvedValue({ url: landed })
+    const evalBrowserView = vi.fn(), liveHref = vi.fn()
+    const ctx = Object.assign(mockCtx('browser_navigate'), {
+      args: { url }, nativeNavigation: true, currentUrl: async () => from, getBrowserState, evalBrowserView, liveHref,
+      navigateBrowserView: vi.fn(), peekAppBrowserUrl: () => url, pageHostMatches: (value: string) => value === landed,
+    })
+    expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: true, url: landed })
+    expect(getBrowserState).toHaveBeenCalledTimes(2)
+    expect(evalBrowserView).not.toHaveBeenCalled()
+    expect(liveHref).not.toHaveBeenCalled()
+  })
+
   it('注册过的 browser_* 不会回未知工具', async () => {
     const names = [...BROWSER_PRIMITIVE_TOOLS.map((tool) => tool.function.name)]
       .filter((name) => name.startsWith('browser_') && !handledOutside.has(name))

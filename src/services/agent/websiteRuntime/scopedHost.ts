@@ -162,7 +162,9 @@ export function scopedWebsiteHost(input: {
       catch (error) {
         active()
         // 只读查询遇到真实的文档切换时返回明确回执，让仓库重新观察；绝不重放填写或点击。
-        if (command === 'document.query' && String(error).includes('文档已更换')) {
+        // WebView2 may report the isolated world's URL guard as a script exception.
+        // Only translate it when the native frame tree confirms the original document is gone.
+        if (command === 'document.query' && /文档已更换|Runtime\.evaluate: script_exception/.test(String(error))) {
           const expected = documentRecord(args.document)
           const fresh = await browserDocuments(input.browserId, input.host)
           active()

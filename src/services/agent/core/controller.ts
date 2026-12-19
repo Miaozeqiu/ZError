@@ -188,6 +188,21 @@ export const createRunController = (input: {
         if (generatesText) current.state = failed ? 'not_completed' : 'verified'
         else current.state = failed ? (rejected ? 'not_completed' : 'uncertain') : 'dispatched'
       }
+      // Count business-level stalls once per package invocation. Nested DOM
+      // reads and checklist updates say nothing about the requested outcome.
+      if (!failed && siteTool && result.ok === true && result.result?.noProgress === true) {
+        const count = (run.usage.noProgress || 0) + 1
+        run.usage.noProgress = count
+        result.recovery = {
+          code: 'no_progress',
+          hint: count > 1
+            ? '网站工具仍未推进任务。已有候选时核对标识，缺少信息就询问用户，否则说明具体阻塞。不要重复读取或手动重放工具内部操作。'
+            : '网站工具已执行，但目标尚未达成。按返回的候选或阻塞原因处理，不要重复原调用。',
+        }
+        raw = JSON.stringify(result)
+      } else if (!failed && siteTool && result.ok === true && result.observed === true) {
+        run.usage.noProgress = 0
+      }
       if (!failed && typeof result.snapshot === 'string' && result.snapshot.trim()) {
         const snap = result.snapshot.replace(/ref=e\d+/g, 'ref=[current]')
         if (snap !== recentSnapshot) run.usage.noProgress = 0

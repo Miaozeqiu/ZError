@@ -11,7 +11,7 @@ import { siteGraphAgentSnap } from '../browser/siteGraph'
 import { hasUsableVisionModel, modelConfigManager, modelHasVision } from '../model/config'
 import { estimateImageTokens } from '../model/imageBudget'
 import { agentOutputLimit, resolveContextBudget } from '../model/contextBudget'
-import { SUMMARY_SYSTEM, summarizeRecord } from '../model/contextSummary'
+import { SUMMARY_SYSTEM, summarizeRecord, summaryChunkTokens } from '../model/contextSummary'
 import { redactObject } from '../security/secretRedaction'
 import { runTextModel } from '../model/runner'
 import { runStudyProgressEvaluation } from '../study/progressAgent'
@@ -249,7 +249,7 @@ const runContextCompaction = async (sessionId: string) => {
   const packed = [transcript, jobLines ? `已完成子 Agent：\n${jobLines}` : ''].filter(Boolean).join('\n\n')
   if (!packed) return
   const text = await summarizeRecord({ text: packed, previous: summary?.text,
-    chunkTokens: Math.max(512, Math.min(8000, Math.floor(budget.inputLimit * 0.45))),
+    chunkTokens: summaryChunkTokens(budget.inputLimit),
     summarize: prompt => {
       if (!sessions.value.some(item => item.id === sessionId)) throw new Error('对话已关闭，停止归档')
       return runTextModel(prompt, undefined, {

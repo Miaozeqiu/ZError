@@ -203,18 +203,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     if (clicked?.ok) {
       if (navigation.isNavigationTab(text)) return JSON.stringify(clicked)
       const seen = await observeAfterClick(browserId, { ok: true, text: clicked.text || text }, from, frame)
-      if (/^(我学的课|已学的课|我教的课)$/.test(text)) {
-        const extra = clicked as { tab?: string; frame?: string; already?: boolean }
-        return JSON.stringify({
-          ...seen,
-          spaceTab: extra.tab,
-          frame: extra.frame,
-          already: extra.already,
-          hint: extra.tab === '我学的课'
-            ? '已在「我学的课」。直接 click_text 课名，不要再点页签，不要 eval。'
-            : undefined,
-        })
-      }
       return JSON.stringify(seen)
     }
     if (!clicked?.error) {
@@ -292,7 +280,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
       return reject(blocked, loop.recipe)
     }
     if (/\.src\s*=/.test(script) && navigation.isCourseListUrl(script)) {
-      return reject('切课表用 click_text「我学的课」点页签，不要改 iframe src。')
+      return reject('使用本站课程列表工具，不要改 iframe src。')
     }
     const frame = String(args.frame || '').trim()
     const frameId = String(args.frameId || '').trim()

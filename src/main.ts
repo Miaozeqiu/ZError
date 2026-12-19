@@ -31,6 +31,13 @@ async function initApp() {
     });
   }
   
+  // Windows 的 opener 自动拦截会影响第三方 WebView2 页面，只在应用界面处理外链。
+  if (window.__TAURI_INTERNALS__ && /^Win/i.test(navigator.platform)) {
+    const { openAppLink } = await import('./services/app/openAppLink');
+    window.addEventListener('click', openAppLink);
+    import.meta.hot?.dispose(() => window.removeEventListener('click', openAppLink));
+  }
+
   // 初始化主题系统
   initGlobalTheme().then(() => {
     console.log('Theme system initialized');

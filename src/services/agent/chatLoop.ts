@@ -2,11 +2,11 @@ import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
 import { grantAttachments } from './attachmentGrants'
 import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
 import { estimateTextTokens } from '../model/contextBudget'
-import { recoveryMode } from './taskGoals'
+import { recoveryMode, requestsLogin } from './taskGoals'
 import { newRun, classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
-import { peekAppBrowserUrl } from '../browser/appBrowser'
+import { isBrowserHome, peekAppBrowserUrl } from '../browser/appBrowser'
 import { isModelStopped } from '../model/runner'
 import { finishStudyGraphStream, studyGraphStream } from '../study/graphStream'
 import { finalizeStudySessionSummary } from '../study/timelineSummary'
@@ -57,7 +57,7 @@ import { runAgentTurnLoop } from './subagent/runtime'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { useSettings } from '../app/settings'
 import { claimBrowserForNewMessage } from '../browser/control'
-import { experienceHostForPage, websiteRepositoryHosts } from './websiteRepository'
+import { experienceHostForPage, installedLoginEntry, websiteRepositoryHosts } from './websiteRepository'
 
 const matchSubjectInText = <T extends { id: number; name: string }>(text: string, subjects: T[]) => {
   const raw = String(text || '')
@@ -255,6 +255,8 @@ export const sendChatMessage = async (
     await prepareTurn(abort.signal, () => Promise.all([
       experienceHostForPage(currentUrl).catch(() => ''),
     ]))
+    const loginEntry = !checkpoint && requestsLogin(promptBody) && (!currentUrl || isBrowserHome(currentUrl))
+      ? await prepareTurn(abort.signal, () => installedLoginEntry(promptBody).catch(() => undefined)) : undefined
     const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
     const loop = await runAgentTurnLoop({
       sessionId,
@@ -275,6 +277,9 @@ export const sendChatMessage = async (
         const assistant = current?.messages.find(message => message.id === assistantId)
         const steps = assistant?.steps || []
         const extra = topicInstructions(additionalTopics(topics, steps, !!id))
+        if (loginEntry && !steps.some(step => step.name.startsWith('browser_')) && (!id || isBrowserHome(peekAppBrowserUrl(id)))) {
+          return [extra, '【已安装网站的登录入口】' + loginEntry.url + '。直接用 browser_navigate 打开。到站后用实时目录中的 ' + loginEntry.tool + '，它会核对登录状态及处理安全填写。无需预加载、重复安装或提前读文件。'].filter(Boolean).join('\n')
+        }
         if (!id) return extra
         const url = peekAppBrowserUrl(id) || ''
         const workflow = browserWorkflowForTurn(currentTools(), steps)

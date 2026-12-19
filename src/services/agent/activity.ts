@@ -4,6 +4,12 @@ import { canonicalSkillToolName } from './skillToolNames'
 
 export const describeActivity = (name: string, args: any, status: ImportTaskStep['status'], extra?: any) => {
   name = canonicalSkillToolName(name)
+  if (name.startsWith('browser_site_') && name.includes('__') && status === 'done' && extra?.result) {
+    const outcome = extra.result
+    if (outcome.noProgress === true) return { label: '网站操作尚未取得进展' }
+    if (outcome.status === 'listed' && Array.isArray(outcome.items)) return { label: `读取了 ${outcome.items.length} 个列表条目` }
+    if (outcome.status === 'opened' && outcome.items?.length === 1) return { label: '已核对并打开所选条目' }
+  }
   if (name === 'set_website_icon') return {
     target: extra?.host || args?.website || '当前网站',
     label: status === 'running' ? '正在保存网站图标' : status === 'failed' ? '保存网站图标失败' : '已保存网站图标',
@@ -863,7 +869,7 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     }
   }
   if (name === 'read_agent_skill_file') {
-    const path = extra?.path || args?.path || '文件'
+    const path = extra?.path || args?.path || '文件索引'
     return {
       target: extra?.id || args?.skill_id || 'Skill',
       label:

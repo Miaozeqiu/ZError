@@ -163,22 +163,30 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       return JSON.stringify({
         ok: false,
         error: navigation.isCourseListUrl(url)
-          ? '严格模式下课表用 click_text 点页签打开。'
+          ? '严格模式下请使用本站只读课表工具。'
           : navigation.frameHint,
       })
     }
     const navWarning = blockedNav
       ? (navigation.isCourseListUrl(url)
-        ? '这是课表/iframe 地址，通常应留在外壳里点页签，而不是顶层打开。'
+        ? '这是课表内嵌地址，请优先使用本站课程列表工具。'
         : navigation.frameHint)
       : undefined
     const target = url
-    const from = await liveHref(browserId).catch(() => currentUrl(browserId))
+    const from = ctx.nativeNavigation === true ? nowCourse : await liveHref(browserId).catch(() => currentUrl(browserId))
     await navigateBrowserView(browserId, target)
     onNavigation?.()
     let landed = ''
     for (let i = 0; i < 20; i++) {
       await wait(400)
+      if (ctx.nativeNavigation === true) {
+        // 仅使用原生视图已到达的地址，不能把预先写入的目标网址当成导航回执。
+        const actual = (await getBrowserState(browserId).catch(() => null))?.url
+        if (!actual || (actual === from && from !== target)) continue
+        landed = actual
+        if (pageHostMatches(actual, target)) break
+        continue
+      }
       // CDP 失联时 eval 会空；CEF 帧事件仍会写 state / peek，不能只信 evaluate
       const href = await evalBrowserView(
         browserId,

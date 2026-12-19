@@ -586,7 +586,7 @@ const nextSkillHint = (id: string, files: string[]) => {
     return '写文件细则：read_agent_skill_file(skill-edit, references/edit.md)。'
   }
   if (id === 'chaoxing') {
-    return '按任务读 files 里的 references/login.md、study.md 或 homework.md。保存经验时先读取 SKILL.md 的 local_experience。'
+    return `登录优先直接调用本站登录工具。需细节时传 skill_id=${id} 和 path=references/login.md。保存经验时先读取 SKILL.md 的 local_experience。`
   }
   if (files.some((file) => file === 'references/workflow.md')) {
     return '细则：read_agent_skill_file 读 references/workflow.md。'

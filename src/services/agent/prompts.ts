@@ -3,20 +3,20 @@ import type { SkillCatalogEntry } from './agentSkills'
 import { campusPermissionPrompt } from './campusPolicy'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 
-const HOME_NAVIGATION_INSTRUCTIONS = '已知网址直接调用 browser_navigate。只给站名先用 browser_home_shortcuts(action=list)，包含文件夹内的网站。多项先辨认，本地和网站经验都没有可用地址时再 web_search。仅按要求修改入口。'
+const HOME_NAVIGATION_INSTRUCTIONS = '已知网址直接调用 browser_navigate。无网址先用 browser_home_shortcuts(action=list)，包含文件夹内的网站。同名先辨认，本地和网站经验都没有可用地址时再 web_search。仅按要求改入口。'
 
 const CREDENTIAL_INSTRUCTIONS = [
   '真实凭据先 protect_credentials 加密，不复述、索要或从历史恢复明文。不凭旧引用或同值猜归属，网站不明先临时登记并请用户关联。API Key 仅供对应服务，禁止填网页。',
-  '登录用 browser_request_credentials。已隐藏的网站凭据、旧密码被拒或要求修改时传 replace_rejected=true。browser_type 只用本站 secret_ref，禁止脚本取密。Skill、图谱和摘要只记变量。',
+  '优先本站登录工具，手动用 browser_request_credentials。已隐藏的网站凭据、密码被拒或要求修改传 replace_rejected=true。browser_type 只用本站 secret_ref，禁止脚本取密。Skill、图谱和摘要只记变量。',
 ].join('\n')
 
 const WEB_SAFETY = '只操作本对话标签页。协议勾选用 browser_set_checked，items 传 ref、checked=true、effect="accept_terms"，等宿主确认，拒绝即停。'
-const WEB_PROGRESS = '受阻用 browser_finish(blocked)，监控或计划中用 browser_finish(watching)，恢复后核对进度。'
+const WEB_PROGRESS = '本站工具返回列表时，按用户目标核对候选并使用返回的标识，不猜地址或手动重做工具内部步骤。受阻用 browser_finish(blocked)，监控或计划中用 browser_finish(watching)，恢复后核对进度。'
 const SITE_FILES = '按需 read_agent_skill_file，skill_id="site-learn"。本站 sites/<主网站域名>/SKILL.md，登录 references/login.md，视频 references/video.md，定位 references/navigation.md，保存 references/workflow.md。写前本轮须读本站文件，遵守 write_scope。'
 
 export const browserWorkflowInstructions = [
   WEB_SAFETY, WEB_PROGRESS,
-  '怎么做：优先本站工具。只用最新 ref，找不到用 browser_find，导航或失效后 browser_get_page。视频未命中重新定位，不能改播当前条。确认播放后 browser_watch，已有监控不重复登记。',
+  '怎么做：优先本站工具。只用最新 ref，找不到用 browser_find，导航、失效或登录 pending 时用 browser_get_page 核对。视频未命中重新定位，不能改播当前条。确认播放后 browser_watch，已有监控不重复登记。',
   SITE_FILES,
 ].join('\n')
 
@@ -101,6 +101,7 @@ export const buildLearningSystemPrompt = (options: LearningPromptOptions = {}) =
 
 export const siteToolWorkflowInstructions = [
   WEB_SAFETY, WEB_PROGRESS,
+  '用户只查列表时，按本轮回执简要回答，缺失字段说明未显示即可。勿附加无关的历史待办或用旧清单推断当前状态。',
   '优先本站工具，核对目标页面和课时。专用工具无法处理时用最新 ref 或文字定位。只按写入范围保存经验证的通用步骤，排除账号、会话参数和答案。',
 ].join('\n')
 
@@ -119,7 +120,7 @@ export const topicInstructions = (topics: ReadonlySet<PromptTopic>) => [
   topics.has('study') && '沿用指定 folder_id、subject_id 或当前科目，缺少信息先查询，不重复创建。图谱操作先核对已有节点。',
   topics.has('quiz') && '练习选择题或判断题用 present_quiz，成功后提示查看右侧练习页，无需复述选项。讲解题目直接回答。',
   topics.has('campus') && campusPermissionPrompt(),
-  topics.has('navigation') && '网页任务先核对目标网站，未安装时主动 install_website_repository。website_experience 是导航后的安装回执。多步网页任务用 browser_todo，核实后勾选，改目标说明原因。',
+  topics.has('navigation') && '网页任务先核对目标网站，未安装时主动 install_website_repository。website_experience 是导航后的安装回执。需要跟踪多个独立目标时用 browser_todo，核实后勾选。单个网站流程无需拆成操作清单。',
 ].filter(Boolean).join('\n')
 
 export const buildAgentSystemPrompt = (options: LearningPromptOptions & { overlay?: string; hasSummary?: boolean; topics?: ReadonlySet<PromptTopic> } = {}) => [
@@ -128,7 +129,7 @@ export const buildAgentSystemPrompt = (options: LearningPromptOptions & { overla
   CREDENTIAL_INSTRUCTIONS,
   '校园题库用应用工具，写入或走网页须明确授权，核对目标，禁止绕过权限。',
   HOME_NAVIGATION_INSTRUCTIONS,
-  '按索引 read_agent_skill，需要细节再 read_agent_skill_file，已知步骤不重读。缺参数用 load_agent_tools。',
+  '按需 read_agent_skill，附录用 read_agent_skill_file(skill_id,path)。缺工具用 load_agent_tools。',
   buildSkillCatalogText(options.catalog || []),
   options.overlay && `【附加规则】\n${options.overlay}`,
   options.topics && topicInstructions(options.topics),

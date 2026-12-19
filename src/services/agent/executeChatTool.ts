@@ -19,7 +19,7 @@ import { getAgentPolicy } from './agentPolicy'
 import { campusWriteDenial } from './campusPolicy'
 import { requestAgentApproval } from './agentApproval'
 import { noteFailAttempt, shouldBlockRepeatFail } from './failGate'
-import { priorActionReceipts } from './taskCompletion'
+import { loginRetryHint, priorActionReceipts } from './taskCompletion'
 import { accountControl, hasLogoutControl, observeAccountPage, webOrigin } from './logoutObservation'
 import { logoutGoal } from './taskGoals'
 import { stepReceipt } from './core/receipt'
@@ -145,6 +145,19 @@ export const executeChatTool = async (input: {
     }
   }
 
+  if (browserId && (call.name === 'browser_request_credentials' || (call.name === 'browser_type' && args.secret_ref)
+    || isWebsiteRuntimeToolName(call.name))) {
+    const { liveSession } = await import('./chatStore')
+    const session = liveSession(ctx.sessionId)
+    const current = session?.messages.find(message => message.id === ctx.assistantId)
+    if (current && args.read_only !== true) {
+      const { peekAppBrowserUrl } = await import('../browser/appBrowser')
+      const hint = loginRetryHint({ steps: current.steps, prior: priorActionReceipts(session, ctx.assistantId),
+        browserId, url: peekAppBrowserUrl(browserId) }, call.name)
+      if (hint) return JSON.stringify({ ok: false, dispatched: false, reason: 'verification_required', error: hint })
+    }
+  }
+
   if (isWebsiteRuntimeToolName(call.name)) {
     const { executeInstalledWebsiteTool } = await import('./websiteRuntime/installedTool')
     return executeInstalledWebsiteTool(call.name, args, ctx, browserId)
@@ -184,7 +197,13 @@ export const executeChatTool = async (input: {
   }
 
   if (call.name === 'read_agent_skill_file') {
-    const { placeSiteLearnPath, readAgentSkillFileContent } = await import('./agentSkills')
+    const { placeSiteLearnPath, readAgentSkillFileContent, listSkillFiles, skillSurfaceFiles } = await import('./agentSkills')
+    if (!String(args.path ?? '').trim()) {
+      const id = String(args.skill_id || '').trim()
+      const files = skillSurfaceFiles(await listSkillFiles(id))
+      if (!files.length) return JSON.stringify({ ok: false, error: '未找到可读取的 Skill 文件' })
+      return JSON.stringify({ ok: true, id, files, hint: '这是文件索引。需要原文时使用 skill_id 和 files 中的完整 path。' })
+    }
     const target = resolveWebsiteSkillTarget(String(args.skill_id || '').trim(), String(args.path || '').trim())
     const id = target.skillId
     let path = target.path
@@ -429,9 +448,9 @@ export const executeChatTool = async (input: {
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>
         ok = parsed.ok !== false && !parsed.error
-        if (logout && call.name === 'browser_get_page' && ok && !parsed.empty && !parsed.snapshotStale && typeof parsed.snapshot === 'string' && parsed.snapshot.trim()) {
+        if (call.name === 'browser_get_page' && ok && !parsed.empty && !parsed.snapshotStale && typeof parsed.snapshot === 'string' && parsed.snapshot.trim()) {
           const accountOrigin = webOrigin(parsed.url)
-          if (accountOrigin) raw = JSON.stringify({ ...parsed, accountOrigin, accountPage: observeAccountPage(parsed.snapshot) })
+          if (accountOrigin) raw = JSON.stringify({ ...parsed, accountOrigin, accountPage: observeAccountPage(parsed.snapshot, !logout) })
         }
         if (ok && origin && (hover && control?.menu || click && control?.logout && args.button !== 'right')) {
           raw = JSON.stringify({ ...parsed, accountAction: hover
