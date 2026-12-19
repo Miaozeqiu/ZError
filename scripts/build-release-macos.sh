@@ -18,6 +18,17 @@ config="$(mktemp -d)"
 trap 'rm -rf "$config"' EXIT
 printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "$config/tauri.conf.json"
 
+# Rust cache can restore the build script output without the native archives.
+# The upstream build script treats even an empty lib directory as a cache hit.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  for dir in src-tauri/target/sherpa-onnx-prebuilt/sherpa-onnx-v*-osx-arm64-static-lib; do
+    if [[ -d "$dir/lib" && ! -s "$dir/lib/libsherpa-onnx-c-api.a" ]]; then
+      mv "$dir" "$config/"
+    fi
+  done
+  cargo clean --manifest-path src-tauri/Cargo.toml --release --target "$target" -p sherpa-onnx-sys
+fi
+
 node scripts/tauri-cli.mjs build --ci --target "$target" --bundles app --config "$config/tauri.conf.json" -- --locked
 bundle="$root/src-tauri/target/$target/release/bundle"
 app="$bundle/macos/ZError.app"

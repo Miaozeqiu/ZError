@@ -17,7 +17,7 @@ vi.mock('../../src/services/agent/chatStore', () => ({
 }))
 vi.mock('../../src/services/agent/agentBrowser', () => ({
   browserIdsForChat: (session: AgentChatSession) => session.browserIds || [],
-  createChatBrowserTab: fixture.open, ensureAgentBrowser: fixture.ensure,
+  createChatBrowserTab: fixture.open, ensureAgentBrowser: fixture.ensure, retainCliBrowser: vi.fn(),
 }))
 vi.mock('../../src/services/browser/appBrowser', () => ({ listAppBrowsers: fixture.listTabs, setBrowserZoom: fixture.zoom }))
 vi.mock('../../src/services/agent/websiteRuntime/checkpoints', () => ({ websiteCheckpoints: { list: fixture.listCheckpoints } }))

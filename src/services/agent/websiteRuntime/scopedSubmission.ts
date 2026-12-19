@@ -39,13 +39,16 @@ function isAgreementControl(target: Target) {
 }
 
 // 包可把可能触发提交的按钮显式标为 submit。声明普通交互不能覆盖宿主发现的提交信号。
-export function needsSubmissionConfirmation(target: Target, homework: boolean) {
+export function needsSubmissionConfirmation(target: Target, homework: boolean, url = '') {
   const label = target.label.replace(/\s+/g, '')
   if (homework && /^(?:checkbox|radio|option)$/i.test(target.role || '')) return false
   if (submitText.test(label)) return true
   if (/^(?:登录|登陆|signin|login|搜索|search)$/i.test(label)) return false
   if (/submit|hand[-_]?in|turn[-_]?in|finish[-_]?(?:exam|quiz|test)/i.test(target.hint || '')) return true
   if (!homework) return false
+  // Only the list's navigation button. Explicit submission effects and
+  // submit-like hints still take precedence, even with a navigation label.
+  if (/^(去作业|查看作业)$/.test(label) && target.role === 'button' && /\/(homework|assignments?)\/?$/i.test(url.split(/[?#]/)[0])) return false
   if (/^(?:checkbox|radio|option|textbox|tab|link|label)$/i.test(target.role || '') || ordinary.test(label)) return false
   return (
     !label || /^(?:确认|确定|完成|结束|上交|继续|ok|confirm|done|finish)$/i.test(label) || /button/i.test(target.role || '')
@@ -97,7 +100,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   signal.throwIfAborted()
   wait?.signal.throwIfAborted()
   const agreement = args.effect === 'accept_terms' || isAgreementControl(target)
-  const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url))
+  const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url), url)
   if (draftOnly) {
     if (!target.identity) return refused('批量填写目标已变化，请重新读取页面')
     if (agreement || submission) return refused('请单独核对并执行提交或协议确认')

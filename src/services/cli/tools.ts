@@ -8,7 +8,7 @@ import { executeChatTool } from '../agent/executeChatTool'
 import { createHostToolRunner } from '../agent/hostToolRunner'
 import { createBrowserControlGate } from '../agent/browserControlGate'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
-import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat } from '../agent/agentBrowser'
+import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat, retainCliBrowser } from '../agent/agentBrowser'
 import { listAppBrowsers, peekAppBrowserUrl } from '../browser/appBrowser'
 import { pendingAgentApproval } from '../agent/agentApproval'
 import { createChatToolContext } from '../agent/chatToolContextFactory'
@@ -106,6 +106,7 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
     // always checkpoints each actual browser mutation, including nested package calls.
     if (!await isCliPageRead(call, browserId())) await store.flushChatCheckpoint()
     const result = await redactNative(await execute(call))
+    if (call.name.startsWith('browser_')) retainCliBrowser(browserId())
     let error = ''
     let parsed: any
     try { parsed = JSON.parse(result); if (parsed && (parsed.ok === false || parsed.error || parsed.denied)) error = String(parsed.error || '工具未成功执行') } catch { /* Text tool result. */ }

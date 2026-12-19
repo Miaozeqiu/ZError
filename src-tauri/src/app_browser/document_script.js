@@ -157,6 +157,18 @@ SOFTWARE.
   }
   if (action === 'reveal') { node.scrollIntoView({ block: 'center', behavior: 'instant' }); return { ok: true, dispatched: true }; }
   if (action === 'scroll') {
+    // The PDF viewer owns a separate scroll surface. Never claim that changing
+    // the embed element's scrollTop advanced that surface.
+    if (node.matches('embed,object') && (node.type === 'application/pdf' ||
+        /\.pdf(?:$|[?#])/i.test(node.getAttribute('src') || node.getAttribute('data') || ''))) {
+      const r = node.getBoundingClientRect()
+      const left = Math.max(r.left, 0), top = Math.max(r.top, 0)
+      const right = Math.min(r.right, innerWidth), bottom = Math.min(r.bottom, innerHeight)
+      const x = (left + right) / 2, y = (top + bottom) / 2
+      if (window !== window.top || !visible(node) || right <= left || bottom <= top ||
+          document.elementFromPoint(x, y) !== node) return {ok:false,reason:'covered',dispatched:false}
+      return {ok:true,dispatched:false,pdfWheel:{x,y}}
+    }
     node.scrollBy({ top: args.amount, behavior: 'instant' });
     return { ok: true, dispatched: true, top: node.scrollTop };
   }

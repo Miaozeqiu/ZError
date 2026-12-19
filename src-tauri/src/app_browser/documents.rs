@@ -532,6 +532,22 @@ pub(super) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
         }
         fallback(app, id, Some(&doc), &projected).await?
     };
+    if action == "scroll" && result.get("pdfWheel").is_some() {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(engine) = &engine {
+            if doc != rows[0] || engine.documents().await?.first() != Some(&doc) {
+                return Err(STALE.into());
+            }
+            let point = &result["pdfWheel"];
+            let x = point["x"].as_f64().filter(|n| *n >= 0.0).ok_or(STALE)?;
+            let y = point["y"].as_f64().filter(|n| *n >= 0.0).ok_or(STALE)?;
+            engine.command(&doc, "Input.dispatchMouseEvent", json!({
+                "type":"mouseWheel", "x":x, "y":y, "deltaX":0, "deltaY":args["amount"]
+            })).await?;
+            return Ok(json!({"ok":true,"dispatched":true,"nativeWheel":true}));
+        }
+        return Ok(json!({"ok":false,"reason":"pdf_scroll_unsupported","dispatched":false}));
+    }
     if matches!(
         action,
         "query" | "glyphs" | "value" | "image" | "compare" | "media_read" | "media_wait" | "media_sources"

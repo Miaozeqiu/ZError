@@ -37,7 +37,7 @@ export const browserHandlers = {
   },
   'browser.open': async (p, context) => {
     const url = webUrl(p.url)
-    const [store, { browserIdsForChat, createChatBrowserTab, ensureAgentBrowser }, { listAppBrowsers }] = await Promise.all([
+    const [store, { browserIdsForChat, createChatBrowserTab, ensureAgentBrowser, retainCliBrowser }, { listAppBrowsers }] = await Promise.all([
       import('../../agent/chatStore'), import('../../agent/agentBrowser'), import('../../browser/appBrowser'),
     ])
     await store.chatStoreReady
@@ -64,6 +64,7 @@ export const browserHandlers = {
       throw new Error('流程标签仍存在或属于其他对话，请使用原标签')
     }
     const tab = createChatBrowserTab(session.id, { url, ...(browserId ? { id: browserId } : {}) })
+    retainCliBrowser(tab.id)
     await ensureAgentBrowser(session.id)
     return { id: tab.id, sessionId: session.id, url }
   },
