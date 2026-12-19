@@ -42,7 +42,7 @@ import { applyBrowserControl, browserControlState, setBrowserControl } from '../
 import { listAppBrowsers, saveTemporaryBrowsers } from '../../src/services/browser/appBrowser'
 import {
   agentBrowserExpanded, bindChatBrowser, browserIdsForChat, currentAgentBrowsers,
-  ensureAgentBrowser, startAgentBrowserWorkspace,
+  ensureAgentBrowser, startAgentBrowserWorkspace, retainCliBrowser, agentBrowserHasTasks, suspendAgentBrowsers,
 } from '../../src/services/agent/agentBrowser'
 import { assembleAgentTools, availableAgentTools } from '../../src/services/agent/tools'
 import { buildAgentSystemPrompt } from '../../src/services/agent/prompts'
@@ -117,6 +117,27 @@ describe('统一 Agent 浏览器工作区', () => {
     expect(native.invoke).toHaveBeenCalledWith('browser_open', expect.objectContaining({ id, hidden: true }))
     await ensureAgentBrowser(chat.id)
     expect(native.invoke.mock.calls.filter(call => call[0] === 'browser_open')).toHaveLength(1)
+  })
+
+  it('隐藏面板时连续 CLI 回合保留当前网页，空闲后恢复自动挂起', async () => {
+    const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
+    const chat = createChat()
+    const id = await ensureAgentBrowser(chat.id)
+    vi.useFakeTimers()
+    try {
+      retainCliBrowser(id)
+      await vi.advanceTimersByTimeAsync(45_000)
+      retainCliBrowser(id)
+      await vi.advanceTimersByTimeAsync(45_000)
+      suspendAgentBrowsers(() => true)
+      expect(agentBrowserHasTasks.value).toBe(true)
+      expect(closeBrowserView).not.toHaveBeenCalledWith(id)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(agentBrowserHasTasks.value).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(id)
+    } finally { vi.useRealTimers() }
   })
 
   it('空白对话打开浏览器时不进入历史，创建正式对话后复用同一个浏览器', async () => {

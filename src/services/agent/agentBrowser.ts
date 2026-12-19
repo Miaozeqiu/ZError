@@ -18,6 +18,14 @@ export const requestAgentBrowserReveal = (sessionId: string) => {
 }
 const opening = shallowReactive(new Map<string, Promise<void>>())
 const closing = shallowReactive(new Map<string, Promise<boolean>>())
+// A CLI workflow spans distinct tool calls. Keep the same live DOM between
+// a click and its verification even when the browser pane is dismissed.
+const cliIdleTimers = shallowReactive(new Map<string, ReturnType<typeof setTimeout>>())
+export const retainCliBrowser = (id: string) => {
+  if (!id) return
+  clearTimeout(cliIdleTimers.get(id))
+  cliIdleTimers.set(id, setTimeout(() => cliIdleTimers.delete(id), 60_000))
+}
 let listeners: Promise<void> | undefined
 const unlisteners: Array<() => void> = []
 
@@ -38,7 +46,7 @@ export const currentAgentBrowserOpen = computed(() => {
   return Boolean(id && opening.has(id) && !closing.has(id))
 })
 export const agentBrowserHasTasks = computed(() =>
-  isChatBusy.value || [...opening.keys()].some(id => agentWatchBusy(id)),
+  isChatBusy.value || [...opening.keys()].some(id => cliIdleTimers.has(id) || agentWatchBusy(id)),
 )
 
 export const bindChatBrowser = (sessionId: string, browserId: string) => {
@@ -63,6 +71,8 @@ const closeAgentBrowserWhen = (id: string, shouldClose: () => boolean) => {
     await opening.get(id)?.catch(() => undefined)
     if (!shouldClose()) return false
     await closeBrowserView(id)
+    clearTimeout(cliIdleTimers.get(id))
+    cliIdleTimers.delete(id)
     opening.delete(id)
     return true
   })().finally(() => { closing.delete(id) })

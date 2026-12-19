@@ -101,6 +101,7 @@ export const buildLearningSystemPrompt = (options: LearningPromptOptions = {}) =
 
 export const siteToolWorkflowInstructions = [
   WEB_SAFETY, WEB_PROGRESS,
+  '先核对网页状态中的当前位置。已在目标页时直接用对应站点工具，不从入口重走。站点回执已核实目标和结果时直接复用，页面变化、证据缺失或冲突时再查。',
   '用户只查列表时，按本轮回执简要回答，缺失字段说明未显示即可。勿附加无关的历史待办或用旧清单推断当前状态。',
   '优先本站工具，核对目标页面和课时。专用工具无法处理时用最新 ref 或文字定位。只按写入范围保存经验证的通用步骤，排除账号、会话参数和答案。',
 ].join('\n')
