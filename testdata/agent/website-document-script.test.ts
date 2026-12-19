@@ -9,6 +9,39 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 describe('原生固定文档脚本', () => {
+  it('Windows 只为当前可见 HTTPS PDF 追加页码，保留签名查询和原节点，不重复加载同页', () => {
+    document.body.innerHTML = '<embed type="application/pdf" src="https://cdn.example/a.pdf?file=1%2F2"><div></div>'
+    const pdf = document.querySelector('embed')!
+    const sibling = pdf.nextSibling
+    vi.spyOn(pdf, 'getBoundingClientRect').mockReturnValue({left:1,top:2,right:201,bottom:302} as DOMRect)
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    const hit = vi.fn().mockReturnValue(pdf)
+    Object.defineProperty(document,'elementFromPoint',{value:hit, configurable:true})
+    try {
+      const args = {action:'scroll', selector:'embed', amount:320, pdfPaging:true, pdfPage:2}
+      const hint = () => run({action:'query',selector:'embed',limit:1,pdfPaging:true}).nodes[0].scroll.pdfPageHint
+      expect(hint()).toBe(1)
+      expect(run(args)).toEqual({ok:true,dispatched:true,pdfPage:2})
+      expect(pdf.src).toBe('https://cdn.example/a.pdf?file=1%2F2#page=2')
+      expect(pdf.nextSibling).toBe(sibling)
+      expect(hint()).toBe(2)
+      expect(run(args).dispatched).toBe(false)
+      expect(run({...args,pdfPage:0}).ok).toBe(false)
+      expect(run({...args,pdfPaging:false,pdfPage:3}).ok).toBe(false)
+      hit.mockReturnValue(sibling)
+      expect(run({...args,pdfPage:3}).reason).toBe('covered')
+      hit.mockReturnValue(pdf)
+      for (const src of ['https://cdn.example/a.pdf#zoom=90','https://cdn.example/a.html','http://cdn.example/a.pdf','data:application/pdf,']) {
+        pdf.src = src
+        expect(hint()).toBeUndefined()
+        expect(run(args).dispatched).toBe(false)
+        expect(pdf.src).toBe(src)
+      }
+    } finally {
+      if (original) Object.defineProperty(document,'elementFromPoint',original)
+      else Reflect.deleteProperty(document,'elementFromPoint')
+    }
+  })
   it('内嵌 PDF 只在可见区域内定位滚轮，遮挡时不发送输入', () => {
     document.body.innerHTML = '<embed type="application/pdf"><div></div>'
     const pdf = document.querySelector('embed')!

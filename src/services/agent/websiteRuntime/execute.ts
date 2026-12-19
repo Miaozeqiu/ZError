@@ -47,7 +47,7 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'document.glyphs': { scoped: true, mutates: false, schema: objectSchema({ ...element, characters: string,
     raster: objectSchema({ size: { type: 'integer', minimum: 32, maximum: 512 }, fontSize: { type: 'integer', minimum: 16, maximum: 512 }, baseline: { type: 'integer', minimum: 0, maximum: 512 }, threshold: { type: 'integer', minimum: 0, maximum: 255 }, coarse: { type: 'integer', minimum: 8, maximum: 32 }, fine: { type: 'integer', minimum: 8, maximum: 32 } }, ['size', 'fontSize', 'baseline', 'threshold', 'coarse', 'fine']) }, ['document', 'selector', 'characters', 'raster']) },
   'document.reveal': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
-  'document.scroll': { scoped: true, mutates: true, schema: objectSchema({ ...element, amount: { type: 'integer', minimum: -10000, maximum: 10000 } }, ['document', 'selector', 'amount']) },
+  'document.scroll': { scoped: true, mutates: true, schema: objectSchema({ ...element, amount: { type: 'integer', minimum: -10000, maximum: 10000 }, pdfPage: { type:'integer', minimum:1, maximum:9999 } }, ['document', 'selector', 'amount']) },
   'document.select': { scoped: true, mutates: true, schema: objectSchema({ ...element, index: { type: 'integer', minimum: 1, maximum: 10000 } }, ['document', 'selector', 'index']) },
   'document.value': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
   'document.image': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },

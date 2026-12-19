@@ -516,6 +516,9 @@ pub(super) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
         crate::secret_browser::guard(app, id).await?;
     }
     let mut projected = args.clone();
+    if matches!(action, "query" | "scroll") {
+        projected["pdfPaging"] = json!(cfg!(windows) && doc == rows[0]);
+    }
     if action == "query" {
         projected["allowFlags"] = json!(crate::secret_browser::guard(app, id).await.is_ok());
     }
@@ -673,6 +676,11 @@ fn validate_action(args: &Value) -> Result<(), String> {
             || !raster["threshold"].as_u64().is_some_and(|n| n <= 255)
         {
             return Err("字形读取参数无效".into());
+        }
+    }
+    if let Some(page) = args.get("pdfPage") {
+        if args["action"] != "scroll" || !page.as_u64().is_some_and(|n| (1..=9999).contains(&n)) {
+            return Err("PDF 页码无效".into());
         }
     }
     if args["action"] == "scroll"
