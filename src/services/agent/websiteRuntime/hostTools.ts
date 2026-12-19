@@ -11,7 +11,7 @@ import { packageWaitFor } from './submissionWait'
 export const WEBSITE_HOST_TOOLS: ToolDefinition[] = ['browser_package_read', 'browser_package_act'].map(name => ({
   type: 'function', function: { name, parameters: { type: 'object', properties: {
     service_scope: { type: 'string' }, service_op: { type: 'string' }, request: { type: 'object' }, host: { type: 'string' }, action: { type: 'string' }, effect: {type: 'string', enum:['interact','draft','submit','accept_terms']}, document: { type: 'object' },
-    amount: { type: 'integer' }, index: { type: 'integer' }, url: { type: 'string' }, offset: { type: 'integer' }, selector: { type: 'string' }, nth: { type: 'integer' }, limit: { type: 'integer' },
+    amount: { type: 'integer' }, pdfPage: { type:'integer', minimum:1, maximum:9999 }, index: { type: 'integer' }, url: { type: 'string' }, offset: { type: 'integer' }, selector: { type: 'string' }, nth: { type: 'integer' }, limit: { type: 'integer' },
     attributes: { type: 'array', items: { type: 'string' }, maxItems: 12 }, characters: { type: 'string' }, raster: { type: 'object' }, text: { type: 'string' }, muted: { type: 'boolean' }, secret_ref: { type: 'string' },
     textLimit: { type: 'integer' }, sources: { type: 'array', items: { type: 'string' }, maxItems: 13 },
     until: { type: 'string' }, timeoutMs: { type: 'integer' }, wait_id: { type: 'string' }, edits: documentEdits,

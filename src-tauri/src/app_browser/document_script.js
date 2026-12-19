@@ -19,6 +19,17 @@
     return { ok: true, dispatched: true };
   }
   const candidates = document.querySelectorAll(args.selector);
+  // WebView2's PDF surface can acknowledge a wheel event without moving.
+  // Only the host may derive a page fragment from the already displayed PDF.
+  const pdfLocation = node => {
+    if (!args.pdfPaging || window !== window.top || !node.matches('embed[type="application/pdf"]') || !node.getAttribute('src')) return null;
+    try {
+      const url = new URL(node.src, document.baseURI);
+      if (url.protocol !== 'https:' || url.username || url.password || !/\.pdf$/i.test(url.pathname) ||
+          (url.hash && !/^#page=[1-9]\d{0,3}$/.test(url.hash))) return null;
+      return { url, page: Number(url.hash.slice(6) || 1) };
+    } catch { return null; }
+  };
   const matches = Array.from(candidates).slice(0, 101);
   const visible = node => node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
   const privateNode = node => node.type === 'password' || node.hasAttribute('data-zerror-private') || node.closest('[data-zerror-private]');
@@ -44,7 +55,7 @@
       index: offset + index + 1, selector: locator(node), tag: node.tagName.toLowerCase(),
       text: privateNode(node) || node instanceof HTMLTextAreaElement ? '' : String(node.textContent || '').slice(0, textLimit),
       visible: visible(node), disabled: Boolean(node.disabled), checked: Boolean(node.checked),
-      selected: Boolean(node.selected), scroll: { top: node.scrollTop || 0, max: Math.max(0, node.scrollHeight - node.clientHeight), viewport: node.clientHeight || 0 },
+      selected: Boolean(node.selected), scroll: { top: node.scrollTop || 0, max: Math.max(0, node.scrollHeight - node.clientHeight), viewport: node.clientHeight || 0, pdfPageHint: pdfLocation(node)?.page },
       choice: ['radio','checkbox'].includes(node.type) && /^[A-Z]$/.test(node.value) ? node.value : '',
       hasValue: 'value' in node && Boolean(node.value),
       // A boolean flag is sufficient for hidden feature switches, never disclose their value.
@@ -157,6 +168,7 @@ SOFTWARE.
   }
   if (action === 'reveal') { node.scrollIntoView({ block: 'center', behavior: 'instant' }); return { ok: true, dispatched: true }; }
   if (action === 'scroll') {
+    if (args.pdfPage != null && !node.matches('embed[type="application/pdf"]')) return {ok:false,reason:'not_pdf',dispatched:false};
     // The PDF viewer owns a separate scroll surface. Never claim that changing
     // the embed element's scrollTop advanced that surface.
     if (node.matches('embed,object') && (node.type === 'application/pdf' ||
@@ -167,6 +179,19 @@ SOFTWARE.
       const x = (left + right) / 2, y = (top + bottom) / 2
       if (window !== window.top || !visible(node) || right <= left || bottom <= top ||
           document.elementFromPoint(x, y) !== node) return {ok:false,reason:'covered',dispatched:false}
+      if (args.pdfPage != null) {
+        const pdf = pdfLocation(node);
+        const page = args.pdfPage;
+        if (!pdf || !Number.isInteger(page) || page < 1 || page > 9999) return {ok:false,reason:'invalid_pdf_page',dispatched:false};
+        if (pdf.url.hash === '#page=' + page) return {ok:true,dispatched:false,pdfPage:page};
+        pdf.url.hash = 'page=' + page;
+        // A fragment-only write on a connected embed leaves the old viewer in place.
+        // Reattach the same element, preserving its position, listeners and source query.
+        const parent = node.parentNode, next = node.nextSibling;
+        parent.removeChild(node);
+        try { node.src = pdf.url.href; } finally { parent.insertBefore(node, next); }
+        return {ok:true,dispatched:true,pdfPage:page};
+      }
       return {ok:true,dispatched:false,pdfWheel:{x,y}}
     }
     node.scrollBy({ top: args.amount, behavior: 'instant' });
