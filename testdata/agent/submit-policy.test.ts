@@ -76,6 +76,19 @@ it('普通导航、输入、选择选项和只读脚本不打扰用户', async (
   expect(io.dispatch).toHaveBeenCalledTimes(3)
   expect(io.approve).not.toHaveBeenCalled()
 })
+it('作业列表只放行普通导航，作答页、提交提示和显式提交仍须确认', async () => {
+  io.label = '去作业'
+  io.document.url = 'https://academy.example/homework'
+  rememberPageRefs(browserId, [{ id: 'e1', role: 'button', name: io.label, locator: { by: 'text', value: io.label } }])
+  expect(await checkSubmission(input('browser_click', { ref: 'e1' }))).toBeUndefined()
+  expect(await documentClick()).toEqual({ ok: true })
+  expect(io.approve).not.toHaveBeenCalled()
+  expect(await documentClick({ effect: 'submit' })).toMatchObject({ denied: true })
+  expect(await documentClick({ selector: '#submit' })).toMatchObject({ denied: true })
+  io.document.url += '/do/1'
+  expect(await documentClick()).toMatchObject({ denied: true })
+  expect(io.dispatch).toHaveBeenCalledTimes(1)
+})
 it('直接点击、缓存引用和作答页回车均逐次确认，不能用脚本直接提交', async () => {
   rememberPageRefs(browserId, [{ id: 'e1', role: 'button', name: '交卷', locator: { by: 'text', value: '交卷' } }])
   for (const tool of [
