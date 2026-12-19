@@ -9,6 +9,23 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 describe('原生固定文档脚本', () => {
+  it('内嵌 PDF 只在可见区域内定位滚轮，遮挡时不发送输入', () => {
+    document.body.innerHTML = '<embed type="application/pdf"><div></div>'
+    const pdf = document.querySelector('embed')!
+    vi.spyOn(pdf, 'getBoundingClientRect').mockReturnValue({left:10,top:-80,right:210,bottom:240} as DOMRect)
+    const hit = vi.fn().mockReturnValue(pdf)
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    Object.defineProperty(document,'elementFromPoint',{value:hit, configurable:true})
+    try {
+      const args = {action:'scroll', selector:'embed', amount:320}
+      expect(run(args)).toMatchObject({ok:true,dispatched:false,pdfWheel:{x:110,y:120}})
+      hit.mockReturnValue(document.querySelector('div'))
+      expect(run(args)).toMatchObject({ok:false,reason:'covered',dispatched:false})
+    } finally {
+      if (original) Object.defineProperty(document,'elementFromPoint',original)
+      else Reflect.deleteProperty(document,'elementFromPoint')
+    }
+  })
   it('显式读回答案字段，但登录页和私密节点仍不可读取', () => {
     expect(run({ action: 'value', selector: '#account' })).toMatchObject({ ok: false, reason: 'private_input' })
     document.body.innerHTML = '<textarea id="answer">已有答案</textarea><input id="hidden" type="hidden" value="private">'
