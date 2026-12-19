@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { estimateImageTokens } from '../../src/services/model/imageBudget'
 import { agentOutputLimit, calibratedTokens, reportedInputTokens, resolveContextBudget, estimateContextTokens, IMAGE_CONTEXT_TOKENS } from '../../src/services/model/contextBudget'
-import { splitSummaryText, summarizeRecord } from '../../src/services/model/contextSummary'
+import { splitSummaryText, summarizeRecord, summaryChunkTokens } from '../../src/services/model/contextSummary'
 import { compactExecutionContext } from '../../src/services/model/contextCompaction'
 import { compactAgentRequestMessages } from '../../src/services/model/agentRequestContext'
 import { clipTranscript } from '../../src/services/agent/modelHistory'
@@ -77,6 +77,11 @@ describe('context projections and loss-aware compaction', () => {
     expect(projected[0].content).toEqual(image)
     expect(typeof projected[1].content).toBe('string')
     expect(projected[2].content).toEqual(image)
+  })
+  it('keeps conservative chunks for small windows and bounds large archive passes', () => {
+    expect(summaryChunkTokens(6400)).toBe(2880)
+    expect(summaryChunkTokens(48000)).toBe(21600)
+    expect(summaryChunkTokens(200000)).toBe(24576)
   })
   it('feeds the entire original text to bounded summary requests, including message tails and early records', async () => {
     const text = '首条约定'.repeat(1000) + '🙂'.repeat(200) + '末尾不能提交'

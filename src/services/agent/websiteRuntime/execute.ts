@@ -8,6 +8,7 @@ export type WebsiteHost = {
   browserId: string
   readOnly: () => boolean
   isActive: () => boolean
+  popupPending?: () => boolean
   currentUrl: (scopedDocument?: boolean) => Promise<string>
   invoke: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
   waitForPage: (timeoutMs: number) => Promise<Record<string, unknown>>
@@ -109,8 +110,9 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       if (step.done) {
         if (requiresResumeRead) throw new Error('流程恢复后必须先核对实际页面')
         validateWebsiteValue(step.value, pinned.tool.result, '网站工具结果')
-        return { ok: true, observed, read_only: !mutated, repository: { id: pinned.siteId, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
+        return { ok: true, observed, read_only: !mutated, repository: { id: pinned.siteId, host: pinned.host, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
       }
+      if (host.popupPending?.()) throw new Error('点击已打开新标签，请先核对新页面，不要重复点击')
       const command = step.value as { op?: unknown; args?: unknown } | null
       if (!command || typeof command.op !== 'string' || !Object.hasOwn(commands, command.op)
         || !pinned.tool.commands.includes(command.op as WebsiteCommandName)) throw new Error('网站流程请求了未声明的宿主能力')

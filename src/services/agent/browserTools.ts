@@ -19,7 +19,7 @@ import {
   typeBrowserElement,
 } from '../browser/appBrowser'
 import { captchaScreenshotHint, collectPageCaptchaHits, materializeCaptchaImages } from '../browser/captchaImages'
-import { asObject, evalBrowserFrames, evalBrowserViewMain, isEvalActBusy, waitMs } from '../browser/eval'
+import { asObject, evalBrowserFrames, evalBrowserViewMain, isCefEngine, isEvalActBusy, waitMs } from '../browser/eval'
 import { notePageProbe, resetPageProbe } from './pageProbe'
 
 import {
@@ -182,8 +182,11 @@ export const executeBrowserTool = async (input: {
     })
   }
   const { packAgentPanel } = await import('../platform/panelAccess')
+  // WebView2 exposes the live top-level URL. An eval against the outgoing page can
+  // lose its title callback during a redirect and wait for the full native timeout.
+  const nativeNavigation = name === 'browser_navigate' && !await isCefEngine()
   const loop = readBrowserLoop({
-    url: await liveHref(browserId),
+    url: nativeNavigation ? await currentUrl(browserId) : await liveHref(browserId),
     sessionId,
     panel: packAgentPanel(browserId),
   })
@@ -221,7 +224,7 @@ export const executeBrowserTool = async (input: {
       const rejected = await checkSubmission({ ...input, args: item, url })
       return rejected ? JSON.parse(rejected) : undefined
     },
-    currentUrl, graphUrlOf, liveHref, resetPageProbe,
+    currentUrl, graphUrlOf, liveHref, nativeNavigation, resetPageProbe,
     notePageProbe, readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
     graphNodeId, siteGraphNodeForUrl, navigation: siteNavigationFor(loop.url),
     browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,

@@ -471,7 +471,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           if (event.name === 'browser_finish' && extra?.ok && extra.finished && extra.status === 'done' && ['updated', 'covered'].includes(extra.learning?.decision) && extra.learning?.path) {
             patchMessage(sessionId, assistantId, { skillEvidence: [{ path: extra.learning.path, verifiedAt: Date.now(), browserId: liveSession(sessionId)?.browserId || '', outcome: 'validated' }] })
           }
-          const receipt = receiptToolName(event.name, extra) || event.name === 'save_questions' ? toolReceipt(extra) : undefined
+          const receipt = receiptToolName(event.name, extra) || event.name === 'save_questions' || event.name === 'browser_get_page' ? toolReceipt(extra) : undefined
           const status: 'failed' | 'done' = event.error || failedToolReceipt(event.name, extra) ? 'failed' : 'done'
           debug({
             type: 'tool_end',

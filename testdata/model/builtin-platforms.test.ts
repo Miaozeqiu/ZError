@@ -63,6 +63,30 @@ it('重启和同步保留启用状态，并移除默认平台旧的用户密钥�
   })
 })
 
+it('Open 新增的 ZE 模型和能力在同步和重启后保留，连接仍使用固定配置', async () => {
+  const manager = await load()
+  const ze = manager.getPlatforms().find(item => item.id === 'ze-default')!
+  const model = ze.models[0]
+  remote.fetch.mockResolvedValue({ platforms: [{
+    ...ze, baseUrl: 'https://example.invalid', models: [
+      { ...model, hasVision: true },
+      { ...model, id: 'ze-default_glm-5.4', modelId: 'glm-5.4', hasVision: true, supportsTools: false },
+      { ...model, id: 'ze-default_deepseek-v4-pro', modelId: 'deepseek-v4-pro', hasVision: false, supportsTools: true },
+      { ...model, id: 'custom_unrelated', modelId: 'unrelated' },
+    ],
+  }] })
+  await manager.syncRemotePlatforms()
+  await manager.save()
+  const restored = await load()
+  for (const current of [manager, restored]) {
+    const platform = current.getPlatforms().find(item => item.id === 'ze-default')!
+    expect(platform.baseUrl).toBe('https://webapi.zerrorai.com/ai/v1')
+    expect(platform.models.map(m => [m.modelId, m.hasVision, m.supportsTools])).toEqual([
+      [model.modelId, true, true], ['glm-5.4', true, false], ['deepseek-v4-pro', false, true],
+    ])
+  }
+})
+
 it('删除后重启不恢复，主动重置配置才恢复干净的默认项', async () => {
   let manager = await load()
   manager.updatePlatform('ze-default', { apiKey: 'synthetic-key', name: '用户修改' })

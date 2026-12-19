@@ -176,7 +176,9 @@ describe('context maintenance in the actual model loop', () => {
       executeTool: execute, maxRounds: 4, onEvent: event => events.push(event),
     })).toBe('已核对')
     expect(main).toBe(4); expect(execute).toHaveBeenCalledTimes(3)
-    expect(summaries).toBe(3) // All 18k characters enter three bounded archive requests.
+    expect(summaries).toBe(1)
+    const archive = api.fetch.mock.calls.map(([, init]) => JSON.parse(init.body)).find(request => request.messages[0]?.content === SUMMARY_SYSTEM)
+    expect(JSON.stringify(archive.messages)).toContain('旧'.repeat(18000))
     expect(events.filter(event => event.type === 'context_compacted')).toHaveLength(1)
   })
   it.each([6200, 8000])('defers a truncated soft summary only when the intact %i-token record still fits', async size => {

@@ -9,10 +9,21 @@ vi.mock('../../src/services/app/settings', async () => {
 })
 import { cliHandlers, dispatchCli } from '../../src/services/cli/commands'
 import { CLI_METHODS } from '../../src/services/cli/contracts'
+const setSource = vi.hoisted(() => vi.fn())
+vi.mock('../../src/services/agent/websiteRepository', () => ({ setWebsiteExperienceUrl: setSource }))
 
 describe('typed CLI registry', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.settings.theme = 'auto'; mocks.settings.modelRetryCount = 2; mocks.write.mockImplementation(async (_name, value) => value); mocks.invoke.mockResolvedValue([]) })
   it('registers exactly every advertised method', () => expect(Object.keys(cliHandlers).sort()).toEqual(Object.keys(CLI_METHODS).sort()))
+  it('clears a custom website source only with a specific host and explicit empty url', async () => {
+    for (const input of [{ url: '' }, { host: 'example.com' }, { host: '', url: '' }, { host: 'example.com', url: ' ' }]) {
+      await expect(dispatchCli('websites.install', input)).rejects.toThrow()
+    }
+    expect(setSource).not.toHaveBeenCalled()
+    await expect(dispatchCli('websites.install', { host: 'example.com', url: '' }))
+      .resolves.toEqual({ clearedCustomSource: 'example.com' })
+    expect(setSource).toHaveBeenCalledWith('example.com', '')
+  })
   it('preserves UI edits made while CLI storage is pending', async () => {
     let finish!: () => void
     mocks.write.mockImplementationOnce(async (_name, value) => { await new Promise<void>(r => { finish = r }); return value })

@@ -1,5 +1,5 @@
 export type WebsiteManifest = { version: 1; id: string; name: string; host: string; icon: string }
-export type GitHubWebsiteSource = { owner: string; name: string; branch: string; root: string; url: string }
+export type GitHubWebsiteSource = { distribution?: 'github-releases'; owner: string; name: string; branch: string; root: string; url: string }
 export type WebsiteRepositoryIcon = { path: string; dataUrl: string }
 const domain = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
 export const websiteManifestIdentity = (value: unknown): Pick<WebsiteManifest, 'id' | 'name' | 'host'> => {

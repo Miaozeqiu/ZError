@@ -54,6 +54,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     if (siteTools.length) {
       selected.add('browser_set_checked')
       selected.add('browser_verify_operation')
+      selected.add('browser_finish')
     }
   }
   for (const name of siteTools) selected.add(name)

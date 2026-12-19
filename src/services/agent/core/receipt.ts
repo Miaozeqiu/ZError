@@ -3,7 +3,9 @@ import type { AccountAction, AccountPage } from '../logoutObservation'
 
 // 从原始回执中只提取控制字段。大段网页正文、图片和错误详情不进入任务判定。
 type SiteResult = {
+  status?: 'pending'
   complete?: boolean
+  noProgress?: boolean
   loggedIn?: boolean
   loginRequired?: boolean
   challenge?: boolean
@@ -22,7 +24,7 @@ export type ToolReceipt = SiteResult & {
   accountPage?: AccountPage
   accountOrigin?: string
   accountAction?: AccountAction
-  repository?: { id?: string; revision?: string; sha256?: string }
+  repository?: { id?: string; host?: string; revision?: string; sha256?: string }
   result?: SiteResult
   result_id?: string
   folderId?: number
@@ -37,9 +39,10 @@ const fields = (value: unknown): Fields | undefined =>
 
 const flags = (value: Fields) => {
   const output: SiteResult = {}
-  for (const key of ['ok', 'complete', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
+  for (const key of ['ok', 'complete', 'noProgress', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
     if (typeof value[key] === 'boolean') output[key] = value[key]
   }
+  if (value.status === 'pending') output.status = 'pending'
   if (value.challenge) output.challenge = true
   return output
 }
@@ -67,7 +70,7 @@ export function toolReceipt(input: unknown): ToolReceipt {
   const repository = fields(value.repository)
   if (repository) {
     receipt.repository = {}
-    for (const key of ['id', 'revision', 'sha256'] as const) {
+    for (const key of ['id', 'host', 'revision', 'sha256'] as const) {
       if (typeof repository[key] === 'string') receipt.repository[key] = repository[key]
     }
   }

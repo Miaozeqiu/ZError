@@ -24,6 +24,7 @@ vi.mock('../../src/services/agent/agentSkills', () => ({
   skillFileWriteError: (_id: string, path: string) => path.includes('fixtures/') ? '网站不保存测试页面，请在真实网页验证' : null,
   placeSiteLearnPath: (path: string) => ({ path }), readAgentSkillFileContent: api.read, writeAgentSkillFileContent: api.write,
   saveSkillFileContent: api.saveFile,
+  listSkillFiles: async () => ['SKILL.md', 'references/login.md'], skillSurfaceFiles: (files: string[]) => files,
 }))
 vi.mock('../../src/services/agent/agentPolicy', () => ({ getAgentPolicy: () => ({ writeSkills: api.policy }) }))
 vi.mock('../../src/services/agent/agentApproval', () => ({ requestAgentApproval: api.approve }))
@@ -47,6 +48,16 @@ describe('站点 Skill 写入的真实工具入口', () => {
     api.read.mockResolvedValue({ content: '# 在线步骤\n\n## 本地补充经验\n\n# 原有步骤', local_experience: '# 原有步骤', repository_version: 'revision:1' })
     api.write.mockResolvedValue({ ok: true })
     api.approve.mockResolvedValue(true)
+  })
+  it('缺 path 时只返回索引，既不读取文件正文也不产生写入授权', async () => {
+    const result = JSON.parse(await executeChatTool({
+      call: { id: 'index', name: 'read_agent_skill_file', arguments: JSON.stringify({ skill_id: 'chaoxing' }) },
+      ctx: { sessionId: 'chat', assistantId: 'answer', browserId: () => '', abort: new AbortController().signal } as any,
+    }))
+    expect(result).toMatchObject({ ok: true, files: ['SKILL.md', 'references/login.md'] })
+    expect(result).not.toHaveProperty('content')
+    expect(result).not.toHaveProperty('write_scope')
+    expect(api.read).not.toHaveBeenCalled()
   })
   it('首次访问的经验文件缺失是成功查询，随后创建并一次收尾；旧工具别名也保留有效证据', async () => {
     const host = 'menhu.haou.edu.cn'

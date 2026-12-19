@@ -69,6 +69,13 @@ export async function executeWebsiteHostTool(name: string, args: Record<string, 
       currentBrowser: ctx.browserId, signal:ctx.abort, url })
     if (rejected) return rejected
     ctx.abort.throwIfAborted()
+    const wait = packageWaitFor(browserId)
+    if (wait) {
+      wait.signal.throwIfAborted()
+      wait.clickPending = true
+      try { return JSON.stringify(await callProtocol(browserId, 'website_document', args, epoch)) }
+      finally { wait.clickPending = false }
+    }
   }
   const result = await callProtocol(browserId, 'website_document', args, epoch)
   return JSON.stringify(result)

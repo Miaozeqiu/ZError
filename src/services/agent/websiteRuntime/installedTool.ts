@@ -1,4 +1,4 @@
-import { registerPackageWait, savePackageCheckpoint } from './submissionWait'
+import { packageWaitFor, registerPackageWait, savePackageCheckpoint } from './submissionWait'
 import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
@@ -86,12 +86,25 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   try {
     let state = saved?.state
     let writes = 0
+    let initialDocument = true
     const host: WebsiteHost = {
       signal: scope.signal, browserId,
       readOnly: () => ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict',
       isActive: active,
+      popupPending: () => Boolean(packageWaitFor(browserId)?.selectPopup),
       currentUrl: async allowFrames => {
-        const state = await browserDocuments(browserId, installed.host)
+        // A newly restored native view may still be on about:blank. Only wait
+        // before the first scope check. Never retry a dispatched command.
+        let state
+        for (let attempt = 0; ; attempt++) {
+          scope.signal.throwIfAborted()
+          try { state = await browserDocuments(browserId, installed.host); break }
+          catch (error) {
+            if (!initialDocument || attempt >= 3 || !String(error).includes('当前页面不在网站授权范围内')) throw error
+            await waitForWebsitePage(browserId, scope.signal, 200 * (attempt + 1))
+          }
+        }
+        initialDocument = false
         if (!allowFrames && (state.documents.length > 1 || state.blockedFrames > 0)) throw new Error('包含 iframe 的页面请使用绑定文档身份的 document 命令')
         return state.documents[0].url
       },
@@ -144,8 +157,9 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     return JSON.stringify(await redactNative({ ok: false, error: error instanceof Error ? error.message : String(error) }))
   } finally {
     clearTimeout(deadline)
-    clearWait(); scoped.dispose(); services.dispose()
+    scoped.dispose(); services.dispose()
     ctx.abort.removeEventListener('abort', abort)
     stopRepository(); stopBrowser(); stopSelection()
+    clearWait()
   }
 }

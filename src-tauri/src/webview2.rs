@@ -13,7 +13,9 @@ use zeroize::Zeroizing;
 
 use crate::browser_geometry::{PAGE_H, PAGE_W};
 
-pub(crate) async fn install_dialog_handler(view: &Webview, id: String) -> Result<(), String> {
+pub(crate) mod popup;
+
+pub(crate) async fn install_handlers(view: &Webview, id: String) -> Result<(), String> {
     use webview2_com::{take_pwstr, Microsoft::Web::WebView2::Win32::*, ScriptDialogOpeningEventHandler};
     use windows_core::PWSTR;
     struct HeldDialog(ICoreWebView2Deferral);
@@ -26,6 +28,7 @@ pub(crate) async fn install_dialog_handler(view: &Webview, id: String) -> Result
         let result = (|| unsafe {
             let core = platform.controller().CoreWebView2()?;
             core.Settings()?.SetAreDefaultScriptDialogsEnabled(crate::browser_control::user_input_allowed(&id))?;
+            popup::install(&app, &id, &core, platform.environment())?;
             let handler = ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()); };
                 let mut kind = COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT;

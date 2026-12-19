@@ -94,6 +94,18 @@ it('课程音频绑定同一文档中的音频元素，并排除临时媒体与�
   expect(run(args)).toMatchObject({ ok: false, reason: 'private_page' })
 })
 
+it('跨域听力材料只接受播放器实际加载的音源', () => {
+  const source = 'https://s2.cldisk.com/audio/example.mp3'
+  document.body.innerHTML = `<audio title="${source}"><source src="${source}"></audio>`
+  const args = { action: 'media_sources', selector: 'audio', sources: [source] }
+  expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
+  const audio = document.querySelector('audio')!
+  Object.defineProperty(audio, 'currentSrc', { configurable: true, value: source })
+  expect(run(args)).toEqual({ ok: true })
+  Object.defineProperty(audio, 'currentSrc', { value: 'https://s2.cldisk.com/audio/other.mp3' })
+  expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
+})
+
 it('额外 DOM 属性只有通过原生凭据隔离后才投影，私密属性和值始终排除', () => {
   document.body.innerHTML = '<div id="row" data-course="42" onclick="openCourse(42)" value="private" style="color:red">课程</div>'
   const args = { action: 'query', selector: '#row', limit: 1, attributes: ['data-course','onclick','value','style'] }

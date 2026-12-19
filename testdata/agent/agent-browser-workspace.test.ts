@@ -46,6 +46,7 @@ import {
 } from '../../src/services/agent/agentBrowser'
 import { assembleAgentTools, availableAgentTools } from '../../src/services/agent/tools'
 import { buildAgentSystemPrompt } from '../../src/services/agent/prompts'
+import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
 
 describe('统一 Agent 浏览器工作区', () => {
   beforeEach(() => {
@@ -105,6 +106,10 @@ describe('统一 Agent 浏览器工作区', () => {
     const chat = createChat()
     expect(listAppBrowsers()).toHaveLength(0)
     const [id, same] = await Promise.all([ensureAgentBrowser(chat.id), ensureAgentBrowser(chat.id)])
+    expect(native.opened).toBeTypeOf('function')
+    const listener = native.listen.mock.calls.findIndex(call => call[0] === 'app-browser-opened')
+    const opened = native.invoke.mock.calls.findIndex(call => call[0] === 'browser_open')
+    expect(native.listen.mock.invocationCallOrder[listener]).toBeLessThan(native.invoke.mock.invocationCallOrder[opened])
     expect(id).toBe(same)
     expect(activeChat.value?.browserId).toBe(id)
     expect(agentBrowserExpanded.value).toBe(false)
@@ -198,6 +203,38 @@ describe('统一 Agent 浏览器工作区', () => {
     expect(activeChat.value?.id).toBe(front.id)
     expect(sessions.value.find(chat => chat.id === owner.id)?.browserId).toBe('popup-background')
     expect(browserIdsForChat(sessions.value.find(chat => chat.id === owner.id))).toEqual([openerId, 'popup-background'])
+  })
+
+  it.each(['finish', 'manual', 'abort'])('网站点击先创建弹窗再按实际操作状态切换 %s', async mode => {
+    const owner = createChat()
+    const openerId = await ensureAgentBrowser(owner.id)
+    await startAgentBrowserWorkspace()
+    const control = new AbortController()
+    const clear = registerPackageWait(openerId, { signal: control.signal, clickPending: true, pause: vi.fn(), resume: vi.fn() })
+    const id = 'site-popup-' + mode
+    native.opened?.({ payload: { id, openerId, url: 'https://example.com/course' } })
+    await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith('browser_open', expect.objectContaining({ id, hidden: true })))
+    expect(activeChat.value?.browserId).toBe(openerId)
+    expect(browserIdsForChat(activeChat.value)).toEqual([openerId, id])
+    if (mode === 'manual') bindChatBrowser(owner.id, 'manual-tab')
+    if (mode === 'abort') control.abort()
+    clear()
+    expect(activeChat.value?.browserId).toBe(mode === 'finish' ? id : mode === 'manual' ? 'manual-tab' : openerId)
+  })
+
+  it('空白弹窗在原对话打开，后续导航更新同一个标签', async () => {
+    const owner = createChat()
+    const openerId = await ensureAgentBrowser(owner.id)
+    await startAgentBrowserWorkspace()
+    const id = 'popup-blank'
+    native.opened?.({ payload: { id, openerId, url: 'about:blank' } })
+    await ensureAgentBrowser(owner.id)
+    expect(native.invoke).toHaveBeenCalledWith('browser_open', expect.objectContaining({ id, url: 'about:blank' }))
+    native.state?.({ payload: { id, url: 'https://example.org/next', title: '下一页' } })
+    expect(browserIdsForChat(activeChat.value)).toEqual([openerId, id])
+    expect(currentAgentBrowsers.value.find(tab => tab.id === id)).toMatchObject({
+      url: 'https://example.org/next', title: '下一页',
+    })
   })
 
   it('标签页接收实时网页标题，加载完成保留标题，新导航清除旧标题', async () => {

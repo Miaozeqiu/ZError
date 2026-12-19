@@ -31,7 +31,7 @@ const sameWebsite = (left: string, right: string) => {
 }
 
 /** 只读取顶层快照中的控件和明确的状态文本，忽略嵌入页、帮助正文和错误页。 */
-export function observeAccountPage(snapshot: string): AccountPage | undefined {
+export function observeAccountPage(snapshot: string, requireLoginProof = false): AccountPage | undefined {
   const lines = snapshot.split('\n').filter(line => /^- (?!iframe\b)/.test(line))
   const labels = lines.flatMap(line => {
     if (/\[disabled\]|\[hidden\]/.test(line)) return []
@@ -39,7 +39,7 @@ export function observeAccountPage(snapshot: string): AccountPage | undefined {
     return row ? [{ role: row[1], label: compact(row[2]) }] : []
   })
   const has = (pattern: RegExp) => labels.some(({ role, label }) => interactive.test(role) && pattern.test(label))
-  if (has(logout)) return 'signed_in'
+  if (!requireLoginProof && has(logout)) return 'signed_in'
   const signIn = has(login)
   const signedOut = labels.some(({ role, label }) => /^(?:text|status|heading|alert|generic)$/i.test(role)
     && /^(?:当前(?:登录)?状态[：:]?)?(?:未登录|已退出登录|退出登录成功|您尚未登录|signedout|loggedout)[。.!！]?$/i.test(label))
@@ -47,6 +47,14 @@ export function observeAccountPage(snapshot: string): AccountPage | undefined {
   if ((signIn && credentialForm) || (signedOut && signIn && !has(accountMenu))) return 'signed_out'
   // 访客页也可能保留个人中心导航。登录入口只有配合已核实的退出操作才能用来收尾。
   if (signIn) return 'sign_in_entry'
+  if (requireLoginProof) {
+    if (credentialForm || signedOut) return
+    // A profile link alone may be public. Only keep the classification, never the account label.
+    const namedAccount = labels.some(({ role, label }) => /^(heading|status|text)$/.test(role)
+      && /^(?:账号|账户|当前用户|account)[：:](?!未登录|游客|guest|请登录)\S+$/i.test(label))
+    if (has(logout) || (namedAccount && (has(accountMenu) || has(/^(?:我的)?课程(?:菜单项(?:已访问)?)?$/)))) return 'signed_in'
+    return
+  }
   if (has(accountMenu)) return 'signed_in'
 }
 

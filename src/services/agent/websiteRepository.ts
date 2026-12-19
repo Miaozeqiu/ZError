@@ -6,10 +6,11 @@ import { readSecureDocument, writeSecureDocument, redactNative, isNativeSecureSt
 import { redactObject } from '../security/secretRedaction'
 import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatter } from './skillFormat'
 import { createWebsiteRepository, recoverCachedWebsiteDocument, repositoryPath, validateWebsiteSnapshot, type StoredWebsiteRepositoryDocument, type WebsiteRepositoryDocument, type WebsiteSnapshot } from './websiteRepositoryCore'
-import { CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
+import { publishedWebsite, CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
 import { findOpenWebsite, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
 import { parseGitHubWebsiteUrl, type GitHubWebsiteSource } from './websiteRepositoryManifest'
 import { BUILTIN_WEBSITES, normalizeWebsiteHost, loadWebsiteIdentities, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
+import { loginEntryUrl, loginTarget } from './websiteLoginEntry'
 import { websiteHostAwait } from './websiteRuntime/abortable'
 export { CHAOXING_REPOSITORY, ZJOOC_REPOSITORY }
 export type { WebsiteRepositoryCandidate }
@@ -65,6 +66,14 @@ const loadRegistry = async () => {
     const ids = new Map<string, string>(BUILTIN_WEBSITES.map(site => [site.id, site.host]))
     for (const [host, entry] of Object.entries(next.entries)) {
       validConfiguration(entry.configuration)
+      const source = entry.configuration.source
+      if (source && publishedWebsite(source) && (source.branch !== 'main' || source.distribution !== 'github-releases')) {
+        source.branch = 'main'
+        source.distribution = 'github-releases'
+        // Validators belong to the old branch. Keep the snapshot until a replacement verifies.
+        delete entry.document.upstream.etag
+        entry.document.upstream.checkedAt = 0
+      }
       if (entry.configuration.host !== host || (ids.has(entry.configuration.id) && ids.get(entry.configuration.id) !== host)) throw new Error('网站仓库索引身份冲突')
       entry.document = recoverCachedWebsiteDocument(entry.document)
       validateWebsiteSnapshot(entry.document.upstream, entry.configuration)
@@ -240,6 +249,17 @@ export const websiteIdentityLocked = (host: string, customUrl = websiteRepositor
 const wasRemovedFromOpen = (host: string) => registry.removedOpenHosts?.includes(host) ?? false
 export const repositorySourceFor = (host: string) => configurations.get(host)?.source
 export const websiteRepositoryHosts = async () => { await loadRegistry(); return [...configurations.keys()] }
+
+export async function installedLoginEntry(goal: string) {
+  await loadRegistry()
+  const site = loginTarget(goal, [...configurations.values()])
+  if (!site || wasRemovedFromOpen(site.host)) return
+  const graph = await repositoryForHost(site.host).read('site-graph.json')
+  const tool = websiteToolsForHost(site.host).find(row => row.function.name.endsWith('__login'))
+  if (!tool || !graph.content) return
+  const url = loginEntryUrl(graph.content, site.host)
+  if (url) return { url, host: site.host, tool: tool.function.name }
+}
 
 const pending = new Map<string, Promise<void>>()
 const lastCustomCheck = new Map<string, number>()
@@ -421,7 +441,9 @@ export const importWebsiteRepository = (candidate: WebsiteRepositoryCandidate) =
   const fetch = await request()
   const snapshot = usesOpenExperience(configuration, source)
     ? await downloadOpenWebsiteExperience(website, previousSnapshot, fetch)
-    : await downloadWebsiteRepository({ ...source, branch: candidate.revision }, previousSnapshot, fetch, website)
+    : publishedWebsite(source)
+      ? await downloadWebsiteRepository(source, previousSnapshot, fetch, website, Date.now(), candidate.revision)
+      : await downloadWebsiteRepository({ ...source, branch: candidate.revision }, previousSnapshot, fetch, website)
   return installWebsiteSnapshot(configuration, snapshot)
 })
 

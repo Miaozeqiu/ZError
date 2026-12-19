@@ -13,6 +13,22 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('counts stalled website results without failing a valid observation or counting nested calls', async () => {
+    const { controller, read } = setup()
+    const name = 'browser_site_demo__catalog'
+    const invoke = (id: string, noProgress: boolean) => controller.execute(call(id, name), async () =>
+      JSON.stringify({ ok: true, observed: true, read_only: true, result: { noProgress } }))
+    const receipt = JSON.parse(await invoke('empty', true))
+    expect(receipt).toMatchObject({ observation_id: 'empty', recovery: { code: 'no_progress' }, ok: true })
+    await controller.execute(call('query', 'browser_package_read', { action: 'query' }), async () => '{"ok":true}')
+    await controller.execute(call('todo', 'browser_todo'), async () => '{"ok":true}')
+    expect(read().usage).toMatchObject({ noProgress: 1, failures: 0 })
+    expect(JSON.parse(await invoke('again', true)).recovery.hint).toContain('不要重复')
+    expect(read().usage.noProgress).toBe(2)
+    await invoke('found', false)
+    expect(read().usage.noProgress).toBe(0)
+    controller.dispose()
+  })
   it('常规回合不发送运行计数，接近上限或恢复未核验操作时才提示', () => {
     const { controller } = setup()
     expect(controller.context()).toBe('')

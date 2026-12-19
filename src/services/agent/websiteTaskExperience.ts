@@ -11,7 +11,7 @@ export async function prepareWebsiteTaskExperience(url: string, signal: AbortSig
       host: installed.host,
       revision: installed.revision,
       tools: installed.tools,
-      hint: '先读取 site-learn 的 sites/' + installed.host + '/SKILL.md，再直接调用工具列表中的本站工具。',
+      hint: '本站工具已就绪，按目标直接调用。需要细节时再读 sites/' + installed.host + '/SKILL.md。',
     }
   } catch (error) {
     signal.throwIfAborted()

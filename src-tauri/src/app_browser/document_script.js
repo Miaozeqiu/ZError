@@ -62,6 +62,7 @@
       for (const value of values) {
         if (!value || !/^https?:\/\//i.test(value)) continue;
         const source = new URL(value, document.baseURI);
+        if (source.hostname === 's2.cldisk.com' && (video || value !== node.currentSrc || source.protocol !== 'https:')) continue;
         source.protocol = 'https:';
         source.hash = '';
         observed.add(source.href);

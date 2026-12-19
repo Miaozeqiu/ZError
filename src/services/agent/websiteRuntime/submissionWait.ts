@@ -2,6 +2,8 @@ import type { WorkflowSubmissions } from './checkpoints'
 
 type PackageWait = {
   signal: AbortSignal; pause: () => void; resume: () => void
+  clickPending?: boolean
+  selectPopup?: () => void
   submissions?: WorkflowSubmissions & { sessionId: string; host: string }
 }
 const packageWaits = new Map<string, PackageWait>()
@@ -10,7 +12,9 @@ const packageWaits = new Map<string, PackageWait>()
 export function registerPackageWait(browserId: string, wait: PackageWait) {
   packageWaits.set(browserId, wait)
   return () => {
-    if (packageWaits.get(browserId) === wait) packageWaits.delete(browserId)
+    if (packageWaits.get(browserId) !== wait) return
+    packageWaits.delete(browserId)
+    if (!wait.signal.aborted) wait.selectPopup?.()
   }
 }
 
