@@ -72,12 +72,16 @@ describe('visible video watch progress', () => {
     let notifyResize: () => void = () => {}
     const disconnect = vi.fn()
     vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { notifyResize = callback }
+      constructor(callback: ResizeObserverCallback) {
+        notifyResize = () => callback([{
+          borderBoxSize: [{ blockSize: height, inlineSize: 800 }],
+        } as ResizeObserverEntry], this as unknown as ResizeObserver)
+      }
       observe() {}
       disconnect = disconnect
     })
     let height = 108
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ height } as DOMRect))
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     const sizes: number[] = []
     const props = reactive({
       draft: '', threadPinned: true, composerFiles: [], composerImages: [], sending: true,
@@ -88,6 +92,9 @@ describe('visible video watch progress', () => {
     mount(() => h(Composer, { ...props, onHeightChange: (value: number) => sizes.push(value) }, {
       status: () => h(BrowserAgentWatchBar, { browserId: 'video-tab' }),
     }))
+    expect(measure).not.toHaveBeenCalled()
+    notifyResize()
+    expect(sizes).toEqual([108])
     const composer = root.querySelector('.composer')!
     const status = composer.querySelector('.composer-status')!
     const box = composer.querySelector('form.composer-box')!

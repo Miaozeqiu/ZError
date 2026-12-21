@@ -34,14 +34,6 @@ export function useModelSettings() {
 
     icons.loadPlatformIcons()
     icons.loadRemoteModelIconMappings()
-
-    if (orderedPlatforms.value.length > 0) {
-      state.selectedPlatform.value = orderedPlatforms.value[0]
-    }
-
-    nextTick(() => {
-      scroll.updatePlatformScrollbarThumb()
-    })
   })
 
   onUnmounted(() => {
@@ -54,13 +46,18 @@ export function useModelSettings() {
     scroll.cleanupScrollTimers()
   })
 
-  watch(state.selectedPlatform, async () => {
+  // Render the initial selection in the first pass, before the platform list measures moves.
+  state.selectedPlatform.value = orderedPlatforms.value[0] ?? null
+  watch(scroll.detailContent, (_, __, onCleanup) => {
+    const observer = scroll.observeDetailResize()
+    onCleanup(() => observer?.disconnect())
+  }, { flush: 'post' })
+  watch(state.selectedPlatform, () => {
     platform.closePlatformProtocolDropdown()
-    await nextTick()
     scroll.updateScrollbarThumb()
     scroll.updatePlatformScrollbarThumb()
-    scroll.observeDetailResize()
-  })
+  }, { flush: 'post' })
+  onMounted(scroll.updatePlatformScrollbarThumb)
 
   watch(() => modelConfig.platforms.length, async () => {
     await nextTick()

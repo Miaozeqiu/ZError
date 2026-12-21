@@ -1048,14 +1048,17 @@ const onContextScroll = (event: Event) => {
 onMounted(() => {
   // Measure the whole overlay, including monitoring/approval status and attachments.
   // The thread reserves this space without directly changing its scroll position.
-  const measure = () => {
-    const height = composerRoot.value?.getBoundingClientRect().height || 0
+  const root = composerRoot.value
+  const updateHeight = (height: number) => {
     if (height > 0) emit('height-change', Math.ceil(height))
   }
-  measure()
-  if (typeof ResizeObserver !== 'undefined' && composerRoot.value) {
-    composerObserver = new ResizeObserver(measure)
-    composerObserver.observe(composerRoot.value)
+  if (root && typeof ResizeObserver !== 'undefined') {
+    composerObserver = new ResizeObserver(([entry]) => {
+      updateHeight(entry.borderBoxSize?.[0]?.blockSize ?? root.getBoundingClientRect().height)
+    })
+    composerObserver.observe(root, { box: 'border-box' })
+  } else if (root) {
+    updateHeight(root.getBoundingClientRect().height)
   }
   window.addEventListener('resize', closeContextTip)
   window.addEventListener('blur', interruptSpeechPress)

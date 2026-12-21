@@ -5,7 +5,7 @@ import { startInstalledWebsiteSync } from './services/agent/websiteRepository';
 import { siteAccountsReady } from './services/agent/siteAccounts';
 import { modelConfigManager } from './services/model/config';
 import { settingsManager } from './services/app/settings';
-import { ref, onMounted, onUnmounted, computed, defineAsyncComponent, reactive } from "vue";
+import { ref, onMounted, onUnmounted, computed, reactive } from "vue";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import AppHeader from "./views/AppHeader.vue";
 import Sidebar from "./views/Sidebar.vue";
@@ -21,14 +21,21 @@ import { initGlobalTheme } from "./composables/useTheme";
 import { useAppUpdate } from "./composables/useAppUpdate";
 import { useExclusiveMenu } from "./composables/useExclusiveMenu";
 import { agentBrowserExpanded } from './services/agent/agentBrowser';
+import { defineWorkspace, warmWorkspaces } from './services/ui/workspaceLoader';
 
-// Split independent workspaces while keeping their existing mounted lifetime.
-const Settings = defineAsyncComponent(() => import('./views/Settings.vue'));
-const QuestionBank = defineAsyncComponent(() => import('./views/QuestionBank.vue'));
-const CampusWorkspace = defineAsyncComponent(() => import('./views/campus/CampusWorkspace.vue'));
-const Study = defineAsyncComponent(() => import('./views/Study.vue'));
-const Agent = defineAsyncComponent(() => import('./views/Agent.vue'));
-const Profile = defineAsyncComponent(() => import('./views/Profile.vue'));
+const Settings = defineWorkspace(() => import('./views/Settings.vue'));
+const QuestionBank = defineWorkspace(() => import('./views/QuestionBank.vue'));
+const CampusWorkspace = defineWorkspace(() => import('./views/campus/CampusWorkspace.vue'));
+const Study = defineWorkspace(() => import('./views/Study.vue'));
+const Agent = defineWorkspace(() => import('./views/Agent.vue'));
+const Profile = defineWorkspace(() => import('./views/Profile.vue'));
+
+const workspaces = { agent: Agent, questions: QuestionBank, settings: Settings, study: Study, campus: CampusWorkspace, profile: Profile }
+let stopWarming: (() => void) | undefined
+onMounted(() => {
+  stopWarming = warmWorkspaces(Object.values(workspaces))
+})
+onUnmounted(() => stopWarming?.())
 
 // 当前活跃的页面
 const activeTab = ref('home');
@@ -479,7 +486,7 @@ onUnmounted(() => {
     <!-- 主要内容区域 -->
     <div class="main-content">
       <!-- 侧边导航栏 -->
-      <Sidebar :active-tab="activeTab" @navigate="handleNavigate" />
+      <Sidebar :active-tab="activeTab" @navigate="handleNavigate" @preload="workspaces[$event].preload()" />
       
       <!-- 内容区域 -->
       <div class="content-area">
@@ -679,38 +686,12 @@ html[data-window-backdrop="mica"] .app-container {
   height: 100%;
 }
 
-.page-switch-enter-active,
-.page-switch-leave-active {
-  transition:
-    opacity 360ms cubic-bezier(0.2, 0.7, 0.2, 1),
-    transform 360ms cubic-bezier(0.2, 0.7, 0.2, 1);
+.workspace-loading {
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  font-size: 14px;
 }
-
-.page-switch-enter-active {
-  z-index: 1;
-}
-
-.page-switch-leave-active {
-  z-index: 0;
-  pointer-events: none;
-}
-
-.page-switch-enter-from {
-  opacity: 0;
-  transform: translateY(12px);
-}
-
-.page-switch-leave-to {
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .page-switch-enter-active,
-  .page-switch-leave-active {
-    transition: none;
-  }
-}
-
 
 :root {
   font-family: -apple-system, BlinkMacSystemFont, Inter, Avenir, Helvetica, Arial, sans-serif;
