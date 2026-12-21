@@ -1,6 +1,6 @@
 use std::{
     sync::{mpsc, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::{
@@ -10,7 +10,7 @@ use cpal::{
 use parking_lot::Mutex;
 use tauri::ipc::Channel;
 
-use super::RecordingPhase;
+use super::{dictation::Packet, RecordingPhase};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -20,16 +20,12 @@ pub(super) enum Control {
     DeviceFailed,
 }
 
-pub(super) struct Audio {
-    pub sample_rate: i32,
-    pub samples: Vec<f32>,
-}
-
 pub(super) fn record(
     control: mpsc::Sender<Control>,
     receiver: mpsc::Receiver<Control>,
     phase: &Channel<RecordingPhase>,
-) -> Result<Option<Audio>, String> {
+    tx: mpsc::Sender<Packet>,
+) -> Result<(), String> {
     let device = cpal::default_host()
         .default_input_device()
         .ok_or("找不到麦克风，请检查系统的声音输入设置")?;
@@ -45,7 +41,7 @@ pub(super) fn record(
     }
 
     let limit = rate as usize * LIMIT.as_secs() as usize;
-    let samples = Arc::new(Mutex::new(Vec::with_capacity(limit)));
+    let samples = Arc::new(Mutex::new(Vec::with_capacity(rate as usize)));
     macro_rules! input_stream {
         ($sample:ty) => {
             device.build_input_stream(
@@ -81,24 +77,73 @@ pub(super) fn record(
         .play()
         .map_err(|_| "无法录音，请检查麦克风是否可用")?;
     if phase.send(RecordingPhase::Recording).is_err() {
-        return Ok(None);
+        return Ok(());
     }
 
-    let action = receiver.recv_timeout(LIMIT);
-    drop(stream);
-    match action {
-        Ok(Control::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
-        Ok(Control::DeviceFailed) => return Err("麦克风已断开，请重新录音".into()),
-        Ok(Control::Finish) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+    let start = Instant::now();
+    let mut deadline = start + LIMIT;
+    let mut stopping = false;
+    let mut last_voice = None;
+    let mut sent = 0;
+    let mut stream = Some(stream);
+    loop {
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(65));
+        let stop = match receiver.recv_timeout(wait) {
+            Ok(Control::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Control::DeviceFailed) => return Err("麦克风已断开，请重新录音".into()),
+            Ok(Control::Finish) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        };
+        let now = Instant::now();
+        let done = now >= deadline;
+        if done {
+            drop(stream.take());
+        }
+        let chunk = {
+            let mut buffer = samples.lock();
+            let chunk = buffer[..buffer.len().min(limit - sent)].to_vec();
+            buffer.clear();
+            chunk
+        };
+        let level = rms(&chunk);
+        if level > 0.004 {
+            last_voice = Some(now);
+        }
+        sent += chunk.len();
+        if !chunk.is_empty() && tx.send(Packet::Samples(rate, chunk)).is_err() {
+            // The decoder returned its own error (e.g. a damaged model).
+            return Ok(());
+        }
+        if done || sent == limit {
+            drop(stream.take());
+            if phase.send(RecordingPhase::Transcribing).is_ok() {
+                let _ = tx.send(Packet::Finish);
+            }
+            return Ok(());
+        }
+        if stop && !stopping {
+            stopping = true;
+            let recent =
+                last_voice.is_some_and(|at| now.duration_since(at) < Duration::from_millis(400));
+            deadline = deadline.min(now + Duration::from_millis(if recent { 260 } else { 120 }));
+        }
+        if !stopping
+            && phase
+                .send(RecordingPhase::Meter {
+                    level: (level.sqrt() * 255.0).min(100.0) as u8,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                })
+                .is_err()
+        {
+            return Ok(());
+        }
     }
-    let samples = std::mem::take(&mut *samples.lock());
-    if !has_sound(&samples, rate as usize) {
-        return Err("没有听清语音，请重新录音".into());
-    }
-    Ok(Some(Audio {
-        sample_rate: rate as i32,
-        samples,
-    }))
+}
+
+pub(super) fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
 
 fn accumulate<T: SizedSample>(input: &[T], channels: usize, limit: usize, output: &mut Vec<f32>)
@@ -113,7 +158,7 @@ where
     );
 }
 
-fn has_sound(samples: &[f32], sample_rate: usize) -> bool {
+pub(super) fn has_sound(samples: &[f32], sample_rate: usize) -> bool {
     let frame_size = sample_rate / 50;
     samples.len() >= sample_rate / 4
         && samples.chunks_exact(frame_size).any(|frame| {

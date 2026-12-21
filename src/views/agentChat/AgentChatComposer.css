@@ -324,6 +324,43 @@
   line-height: 1.4;
 }
 
+.speech-indicator, .speech-levels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.speech-levels {
+  width: 62px;
+  height: 18px;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.speech-levels i {
+  width: 2px;
+  border-radius: 2px;
+  background: #d43f49;
+}
+.speech-elapsed { font-variant-numeric: tabular-nums; }
+.speech-discard {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 3px 6px;
+}
+.speech-discard:hover { color: var(--text-primary); }
+.speech-preview {
+  max-height: 3em;
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.composer-speech { touch-action: none; user-select: none; }
+
 .composer-add,
 .composer-speech {
   flex-shrink: 0;

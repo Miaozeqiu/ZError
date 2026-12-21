@@ -94,9 +94,17 @@
         />
       </div>
       <p v-if="imageError" class="composer-image-notice" role="status">{{ imageError }}</p>
-      <p v-if="speechStatus || speechError" class="composer-speech-status" role="status">
-        {{ speechError || speechStatus }}
-      </p>
+      <div v-if="speechStatus || speechError" class="composer-speech-status">
+        <div class="speech-indicator">
+          <span v-if="speechPhase === 'recording'" class="speech-levels" aria-hidden="true">
+            <i v-for="(level, index) in speechLevels" :key="index" :style="{ height: Math.max(2, level * 0.16) + 'px' }" />
+          </span>
+          <span role="status">{{ speechError || speechStatus }}</span>
+          <span v-if="speechPhase === 'recording'" class="speech-elapsed">{{ Math.floor(speechElapsed / 60) }}:{{ String(speechElapsed % 60).padStart(2, '0') }}</span>
+          <button v-if="speechPhase !== 'idle'" type="button" class="speech-discard" title="取消语音输入 (Esc)" @click="cancelSpeech">取消</button>
+        </div>
+        <div v-if="speechPreview" ref="previewRef" class="speech-preview" aria-label="语音识别预览">{{ speechPreview }}</div>
+      </div>
       <p v-if="composerImages.length && !agentHasVision" class="composer-image-notice" role="status">
         发送图片需要支持视觉的模型。<button type="button" @click="emit('choose-vision-model')">选择视觉模型</button>
       </p>
@@ -112,6 +120,7 @@
         @compositionstart="onComposerCompositionStart"
         @compositionend="onComposerCompositionEnd"
         @keydown="onComposerKeydown"
+        @blur="endSpeechPress(-2, true)"
         @mousedown="onComposerMouseDown"
         @mouseup="onComposerMouseUp"
         @keyup="onComposerKeyup"
@@ -178,9 +187,18 @@
           type="button"
           class="composer-speech"
           :class="{ 'is-recording': speechPhase === 'recording' }"
-          :title="speechLabel"
+          :title="speechPhase === 'idle' ? '点击录音，或按住说话、松开结束（输入框内 Ctrl+Shift+M）' : speechLabel"
+          aria-keyshortcuts="Control+Shift+M"
           :aria-label="speechLabel"
-          @click="toggleSpeech"
+          @pointerdown="onSpeechDown"
+          @pointerup="endSpeechPress($event.pointerId)"
+          @pointercancel="endSpeechPress($event.pointerId, true)"
+          @lostpointercapture="endSpeechPress($event.pointerId, true)"
+          @contextmenu.prevent
+          @click="onSpeechClick"
+          @keydown.space.prevent="onSpeechSpace"
+          @keyup.space.prevent="endSpeechPress(-1)"
+          @blur="endSpeechPress(-1, true)"
           @keydown.esc="onSpeechEscape"
         >
           <svg v-if="speechPhase === 'recording'" viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true">
@@ -509,7 +527,8 @@ const onComposerMouseUp = () => {
   saveComposerSelection()
 }
 
-const onComposerKeyup = () => {
+const onComposerKeyup = (event: KeyboardEvent) => {
+  if (event.code === 'KeyM') endSpeechPress(-2)
   ejectCaretFromMention()
   saveComposerSelection()
 }
@@ -693,18 +712,48 @@ const insertComposerText = (text: string) => {
   resizeComposer()
 }
 
-const {
-  phase: speechPhase, status: speechStatus, error: speechError, downloadProgress: speechDownloadProgress,
-  toggle: toggleSpeech, cancel: cancelSpeech,
-} = useComposerSpeech(text => {
+let pendingDictation = ''
+const appendDictation = (text: string) => {
+  if (composing.value) {
+    pendingDictation += (pendingDictation ? '\n' : '') + text
+    return
+  }
   const input = composerRef.value
   if (!input) return
   // 语音追加到现有草稿，保留录音期间新输入的文字和文件夹引用。
   savedComposerRange = null
-  insertComposerText((draft.value.trim() ? '\n' : '') + text)
+  insertComposerText((serializeComposer(input).trim() ? '\n' : '') + text)
   saveComposerSelection()
-})
+}
 
+const {
+  phase: speechPhase, status: speechStatus, error: speechError, downloadProgress: speechDownloadProgress,
+  preview: speechPreview, levels: speechLevels, elapsed: speechElapsed,
+  pressStart: startSpeechPress, pressEnd: endSpeechPress, interruptPress: interruptSpeechPress,
+  toggle: toggleSpeech, cancel: discardRecording,
+} = useComposerSpeech(appendDictation)
+const cancelSpeech = () => {
+  pendingDictation = ''
+  discardRecording()
+}
+
+const previewRef = ref<HTMLElement | null>(null)
+watch(speechPreview, () => {
+  if (previewRef.value) previewRef.value.scrollTop = previewRef.value.scrollHeight
+}, { flush: 'post' })
+let startedOnDown = false
+const onSpeechDown = (event: PointerEvent) => {
+  if (event.button !== 0 || !event.isPrimary) return
+  startedOnDown = startSpeechPress(event.pointerId)
+  if (startedOnDown) (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+const onSpeechClick = (event: MouseEvent) => {
+  if (!startedOnDown || event.detail === 0) toggleSpeech()
+  startedOnDown = false
+}
+const onSpeechSpace = (event: KeyboardEvent) => {
+  if (!event.repeat && !startSpeechPress(-1)) toggleSpeech()
+}
 const speechLabel = computed(() => {
   if (speechPhase.value === 'idle') return '语音输入'
   if (speechPhase.value === 'recording') return '停止录音'
@@ -784,9 +833,20 @@ const onComposerCompositionEnd = () => {
   compositionEndedAt = Date.now()
   syncDraftFromComposer()
   resizeComposer()
+  if (pendingDictation) {
+    appendDictation(pendingDictation)
+    pendingDictation = ''
+  }
 }
 
 const onComposerKeydown = (event: KeyboardEvent) => {
+  if (event.code === 'KeyM' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
+    && !event.isComposing && !composing.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat && !startSpeechPress(-2)) toggleSpeech()
+    return
+  }
   if (event.key === 'Escape') {
     if (speechPhase.value !== 'idle') onSpeechEscape(event)
     else if (props.sending) emit('stop')
@@ -998,6 +1058,7 @@ onMounted(() => {
     composerObserver.observe(composerRoot.value)
   }
   window.addEventListener('resize', closeContextTip)
+  window.addEventListener('blur', interruptSpeechPress)
   document.addEventListener('pointerdown', onAttachmentOutside)
   window.addEventListener('scroll', onContextScroll, true)
 })
@@ -1006,6 +1067,7 @@ onUnmounted(() => {
   cancelSpeech()
   composerObserver?.disconnect()
   window.removeEventListener('resize', closeContextTip)
+  window.removeEventListener('blur', interruptSpeechPress)
   document.removeEventListener('pointerdown', onAttachmentOutside)
   window.removeEventListener('scroll', onContextScroll, true)
 })
