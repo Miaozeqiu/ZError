@@ -21,7 +21,7 @@ const groups: Record<string, string[]> = {
   本地查题: ['list_questions', 'search_questions'],
   本地存题: ['move_questions', 'save_questions', 'update_question_metrics'],
   练习错题: ['list_recent_wrong_questions', 'get_practice_history', 'add_practice_note', 'present_quiz'],
-  校园课程: ['get_campus_status', 'list_campus_courses', 'create_campus_course', 'rename_campus_course'],
+  应用内校园题库课程: ['get_campus_status', 'list_campus_courses', 'create_campus_course', 'rename_campus_course'],
   校园试卷: ['list_campus_papers', 'create_campus_paper', 'update_campus_paper', 'set_campus_paper_archived', 'reorder_campus_paper_questions'],
   校园题目: ['list_campus_uncategorized_questions', 'list_campus_questions', 'search_campus_questions', 'check_campus_question_duplicate', 'list_campus_tags', 'save_campus_questions', 'update_campus_question'],
   科目: ['list_subjects', 'get_subject', 'create_subject', 'rename_subject', 'delete_subject', 'attach_study_subject', 'detach_study_subject', 'merge_subjects', 'split_subject'],
@@ -93,6 +93,15 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (active) for (const name of collect(active.steps || [])) selected.add(name)
   // 继续当前流程所需的下一步随回执提供，避免为确认、监控收尾再跑一轮发现。
   if (session?.browserId) {
+    const siteStep = [...(active?.steps || [])].reverse().find(step => siteTools.includes(step.name))
+    if (siteStep?.status === 'done') {
+      const receipt = parseToolArgs(siteStep.result || '')
+      const data = receipt.result
+      if (receipt.ok === true && data && typeof data === 'object' && 'questions' in data
+        && Array.isArray(data.questions) && data.questions.some(q => q?.visual === true && q.supported === false)) {
+        selected.add('browser_screenshot')
+      }
+    }
     if (active?.steps?.some(step => step.name === 'browser_request_credentials' && step.status === 'done')) {
       selected.add('browser_set_checked')
     }
@@ -145,6 +154,11 @@ export function loadAgentTools(available: NamedTool[], names: unknown) {
   const matched = new Set<string>()
   for (const name of current) {
     const group = groupByName.get(name)
+    // 旧对话可能仍按原组名请求加载。
+    if (group === '应用内校园题库课程' && requested.has('校园课程')) {
+      matched.add('校园课程')
+      selected.add(name)
+    }
     if (requested.has(name)) matched.add(name)
     if (group && requested.has(group)) matched.add(group)
     if (requested.has(name) || (group && requested.has(group))) selected.add(name)

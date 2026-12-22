@@ -99,6 +99,17 @@ describe('管理校园课程和试卷', () => {
     setAgentPolicy({ campusUpload: true, campusEdit: true })
   })
 
+  it('工具定义和空列表都明确课程来自应用内校园题库', async () => {
+    for (const name of ['get_campus_status', 'list_campus_courses']) {
+      const description = CHAT_TOOLS.find(tool => tool.function.name === name)?.function.description
+      expect(description).toContain('应用内校园题库')
+      expect(description).toContain('站点工具')
+    }
+    request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse([]))
+    expect(await callCampusTool('list_campus_courses', {}))
+      .toMatchObject({ count: 0, courses: [], message: expect.stringContaining('校园题库') })
+  })
+
   it('用表单提交改名，并区分待审核记录和原课程', async () => {
     request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(
       jsonResponse({ course: { ID: 22, Name: '劳动经济学导论', Status: 'pending', ParentID: 7 } }),

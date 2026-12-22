@@ -158,12 +158,26 @@ it('有站点工具时按需提供高级浏览器操作，网页观察与安全�
   expect(afterSwitch.find(tool => tool.function.name === LOAD_AGENT_TOOLS)!.function.description).toContain('页面操作')
 })
 
+it('题目需要视觉核对时直接提供截图，普通站点回执不扩大工具目录', () => {
+  const catalog = assembleAgentTools('', 'zjooc.cn')
+  const names = (visual: boolean, supported: boolean) => modelAgentTools(catalog, { browserId: 'tab', messages: [
+    { role: 'assistant', status: 'streaming', steps: [{ name: 'browser_site_zjooc__login', status: 'done',
+      result: JSON.stringify({ ok: true, result: { questions: [{ visual, supported }] } }) }] },
+  ] } as any).map(tool => tool.function.name)
+  expect(names(true, false)).toContain('browser_screenshot')
+  expect(names(true, true)).not.toContain('browser_screenshot')
+  expect(names(false, false)).not.toContain('browser_screenshot')
+})
+
 it('站点工具使用简短流程，回退普通浏览器操作时恢复完整流程', () => {
   const tools = assembleAgentTools('', 'zjooc.cn')
   const packageCall = { name: 'browser_site_zjooc__login' }
   expect(browserWorkflowForTurn(tools, [packageCall])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_todo' }])).toBe(siteToolWorkflowInstructions)
-  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [{ name: 'browser_navigate' }, { name: 'browser_get_state' }])).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }])).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [{ ...packageCall, status: 'error' }, { name: 'browser_get_page' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_click' }, { name: 'browser_find' }])).toBe(browserWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }, packageCall])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(assembleAgentTools(''))).toBe(browserWorkflowInstructions)
 })

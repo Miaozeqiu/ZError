@@ -74,7 +74,7 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
         verified: identity.status === 'verified',
         message: identity.campus
           ? identity.status === 'verified'
-            ? `当前学校「${identity.campus.name}」，已认证。用 list_campus_courses 看课，save_campus_questions 上传，update_campus_question 改题。`
+            ? `当前学校「${identity.campus.name}」，已认证。用 list_campus_courses 查看校园题库课程，save_campus_questions 上传，update_campus_question 改题。`
             : `当前学校「${identity.campus.name}」。可以看题；上传或改题需要先完成校园认证。`
           : '已登录，但还没有绑定学校。请先打开校园题库页选择学校。',
       })
@@ -95,10 +95,10 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
         count: courses.length,
         courses: courses.map(summarizeCampusCourse),
         message: courses.length
-          ? '用 course_id 调用 list_campus_papers 查看试卷。不要根据课程上的数量判断有没有试卷或题目。'
+          ? '用 course_id 调用 list_campus_papers 查看校园题库试卷。不要根据课程上的数量判断有没有试卷或题目。'
           : keyword
-            ? `没有找到名称包含「${keyword}」的课程。`
-            : '这所学校还没有课程。',
+            ? `校园题库中没有找到名称包含「${keyword}」的课程。`
+            : '这所学校的校园题库还没有课程。',
       }))
     } catch (err) {
       return JSON.stringify({ error: campusFail(err, '查看校园课程失败') })

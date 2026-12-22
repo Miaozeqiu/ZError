@@ -35,6 +35,27 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 describe('website repository registry', () => {
+  it('首页浏览从已安装仓库读取入口，不联网，不把登录或其他站点当作当前站点', async () => {
+    const host = 'academy.example', id = 'academy'
+    const { source } = candidate(id, host)
+    const upstream = { ...snapshot(id, host), runtime: runtimeFixture() }
+    const url = 'https://academy.example/courses'
+    upstream.files['site-graph.json'] = JSON.stringify({ id, host, hostPattern: 'academy', edges: [],
+      nodes: [{ id: 'home', title: '课程', path: '/courses', summary: '课程首页', row: 0, col: 0, patterns: ['/courses'], entryUrl: url }] })
+    storage.value = { version: 2, entries: { [host]: { configuration: { id, host, name: '我的课堂', source },
+      document: { version: 3, generation: 1, migrated: true, supplement: '', upstream } } } }
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const mod = await import('../../src/services/agent/websiteRepository')
+    expect(await mod.installedBrowseEntry('帮我看看我的课堂还有什么任务')).toEqual({ host, url })
+    expect(await mod.installedLoginEntry('登录我的课堂')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('打开我的课堂和在浙学')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('打开在浙学')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('我的课堂是什么')).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(storage.download).not.toHaveBeenCalled()
+  })
+
   it('停止下载后释放安装队列，允许立即重试，迟到结果不会覆盖新版本', async () => {
     const root = 'https://open.zerrorai.com/v1/website-experience'
     const host = 'school.example', entry = candidate('school', host)

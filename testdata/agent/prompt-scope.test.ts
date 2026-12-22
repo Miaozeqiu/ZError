@@ -86,6 +86,8 @@ describe('Agent 按本轮任务组装提示', () => {
     const loaded = JSON.parse(loadAgentTools(available, ['文件', 'read_range', '校园课程', 'create_campus_course', '不存在']))
     expect(loaded.loaded).toEqual(['get_file_info', 'read_range', 'list_campus_courses'])
     expect(loaded.unavailable).toEqual(['create_campus_course', '不存在'])
+    expect(JSON.stringify(modelAgentTools(available))).toContain('应用内校园题库课程')
+    expect(JSON.parse(loadAgentTools(available, ['应用内校园题库课程']))).toEqual({ loaded: ['list_campus_courses'] })
     expect(JSON.stringify(modelAgentTools(available))).toContain('new_extension')
     expect(JSON.parse(loadAgentTools(available, ['new_extension'])).loaded).toEqual(['new_extension'])
   })

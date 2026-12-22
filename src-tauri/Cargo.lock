@@ -8126,6 +8126,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows 0.56.0",
+ "windows 0.61.3",
  "windows-core 0.61.2",
  "zeroize",
  "zip 0.6.6",

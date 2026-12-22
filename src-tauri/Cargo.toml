@@ -79,6 +79,8 @@ javascriptcore-rs = { version = "=1.1.2", features = ["v2_28"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
+# CapturePreview 的 IStream 必须与 webview2-com 所用的 windows 类型一致。
+windows-webview = { package = "windows", version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "0.61"
 runas = "1.0"
 windows = { version = "0.56", features = ["Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com", "Security_Credentials_UI", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WinRT", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Registry"] }

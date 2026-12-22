@@ -332,7 +332,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_screenshot',
-      description: '拍摄当前页可视区域，保留已有 ref，不自动更新快照。用于布局、遮挡或验证码识图；题干与选项优先用快照/只读结构提取。验证码同时附原图（若有）。',
+      description: '拍摄当前页可视区域，保留已有 ref。用于布局、遮挡、验证码识图。站点工具已标明题目需视觉核对时直接截图，不重复提取文字。验证码同时附原图（若有）。',
       parameters: { type: 'object', properties: {} },
     },
   },

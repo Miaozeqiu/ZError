@@ -5,7 +5,7 @@ export const CAMPUS_TOOLS = [
     type: 'function',
     function: {
       name: 'get_campus_status',
-      description: '查看校园题库登录和学校绑定。用户问校园题、学校课、试卷或同学分享的题时先调用。',
+      description: '查看应用内校园题库账号的登录和学校绑定。查询该题库的课程、试卷或共享题目时先调用。网课网站的登录状态用对应站点工具核对。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -13,7 +13,7 @@ export const CAMPUS_TOOLS = [
     type: 'function',
     function: {
       name: 'list_campus_courses',
-      description: '列出当前学校的校园课程。可用 name 按课名筛选。看校园题前先调用。',
+      description: '列出应用内校园题库中当前学校的课程，用于查找试卷和题目。可用 name 按课名筛选。查网课网站的已选课程或学习进度用对应站点工具。',
       parameters: {
         type: 'object',
         properties: {
@@ -50,7 +50,7 @@ export const CAMPUS_TOOLS = [
     type: 'function',
     function: {
       name: 'list_campus_papers',
-      description: '列出某门校园课下的试卷/文件夹。必须用 course_id 或 course_name。include_archived=true 时同时列出已归档试卷。',
+      description: '列出应用内校园题库某门课程下的试卷或文件夹。必须用 course_id 或 course_name。include_archived=true 时同时列出已归档试卷。',
       parameters: {
         type: 'object',
         properties: {

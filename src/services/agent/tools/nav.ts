@@ -177,9 +177,15 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     await navigateBrowserView(browserId, target)
     onNavigation?.()
     let landed = ''
-    for (let i = 0; i < 20; i++) {
-      await wait(400)
-      if (ctx.nativeNavigation === true) {
+    const native = ctx.nativeNavigation === true
+    // WebView2 在首个响应到达前仍会报告旧地址。只延长等待首次跳转的时间，不重发导航。
+    let waitedMs = 0
+    while (waitedMs < (native && !landed ? 20_000 : 8_000)) {
+      const delay = native && waitedMs < 400 ? 200 : waitedMs >= 8_000 ? 800 : 400
+      await wait(delay)
+      waitedMs += delay
+      ctx.signal?.throwIfAborted?.()
+      if (native) {
         // 仅使用原生视图已到达的地址，不能把预先写入的目标网址当成导航回执。
         const actual = (await getBrowserState(browserId).catch(() => null))?.url
         if (!actual || (actual === from && from !== target)) continue

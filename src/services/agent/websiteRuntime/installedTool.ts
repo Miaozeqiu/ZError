@@ -9,13 +9,17 @@ import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
 import { executeWebsitePackage, type WebsiteHost } from './execute'
 import { waitForWebsitePage } from './pageEvents'
-import { WEBSITE_TOOL_TIMEOUT_MS, websiteUrlInScope } from './protocol'
+import { WEBSITE_TOOL_TIMEOUT_MS, websiteUrlInScope, type WebsiteCommandName } from './protocol'
 import { scopedWebsiteHost } from './scopedHost'
 import { websiteCheckpoints, sameWorkflowInput, type WebsiteCheckpoint } from './checkpoints'
 import { validateWebsiteRuntime, verifyWebsiteRuntime } from './protocol'
 
 const activeInvocations = new Map<string, { background: boolean; control: AbortController; finished: Promise<void> }>()
 const restoreDelays = [200, 400, 800, 1500, 2500, 4000, 5000, 6000, 7000, 8000]
+const retryableReads = new Set<WebsiteCommandName>(['document.list', 'document.frames', 'document.query', 'document.value', 'document.compare', 'media.read'])
+const isDocumentTimeout = (error: unknown) =>
+  /^(?:浏览器文档操作失败 )?\[(?:Page\.(?:getFrameTree|createIsolatedWorld)|DOM\.(?:getFrameOwner|describeNode)|Runtime\.evaluate): timeout\]$/
+    .test(error instanceof Error ? error.message : String(error))
 export async function executeInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToolContext, browserId: string, options: { background?: boolean } = {}) {
   // A tab can belong to a parent chat and a subagent. They still share one document.
   const key = browserId
@@ -71,6 +75,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   let remaining = WEBSITE_TOOL_TIMEOUT_MS, started = performance.now()
   let deadline: ReturnType<typeof setTimeout> | undefined
   const timeoutError = new Error('网站工具超过单次执行时间限制')
+  const frameTimeout = new Error('读取网页文档超时。请保留当前页面，先核对上次操作，不要重复执行。')
   const resume = () => {
     if (scope.signal.aborted) return
     started = performance.now()
@@ -89,18 +94,35 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     let state = saved?.state
     let writes = 0
     let initialDocument = true
+    // WebView2 can time out during the scope check *after* a successful navigation.
+    // Spend one retry per invocation on the failed read only, within the original deadline.
+    let retriedRead = false
+    const withDocumentRecovery = async <T>(command: WebsiteCommandName, execute: () => Promise<T>): Promise<T> => {
+      for (;;) {
+        try { return await execute() }
+        catch (error) {
+          scope.signal.throwIfAborted()
+          if (!isDocumentTimeout(error)) throw error
+          // A CDP method name alone never makes a call safe to repeat.
+          if (retriedRead || !retryableReads.has(command)) throw frameTimeout
+          retriedRead = true
+          await waitForWebsitePage(browserId, scope.signal, 750)
+          revoke()
+          scope.signal.throwIfAborted()
+        }
+      }
+    }
     const host: WebsiteHost = {
       signal: scope.signal, browserId,
       readOnly: () => ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict',
       isActive: active,
       popupPending: () => Boolean(packageWaitFor(browserId)?.selectPopup),
       currentUrl: async allowFrames => {
-        // A newly restored native view may still be on about:blank. Only wait
-        // before the first scope check. Never retry a dispatched command.
+        // Only the initial scope check may wait for a restored about:blank tab.
         let state
         for (let attempt = 0; ; attempt++) {
           scope.signal.throwIfAborted()
-          try { state = await browserDocuments(browserId, installed.host); break }
+          try { state = await withDocumentRecovery('document.list', () => browserDocuments(browserId, pinned.host)); break }
           catch (error) {
             if (!initialDocument || !String(error).includes('当前页面不在网站授权范围内')) throw error
             // The tab cache may still say "personal space" while the new WebView
@@ -116,7 +138,14 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         if (!allowFrames && (state.documents.length > 1 || state.blockedFrames > 0)) throw new Error('包含 iframe 的页面请使用绑定文档身份的 document 命令')
         return state.documents[0].url
       },
-      scoped: async (command, input) => await redactNative(await scoped.execute(command, input)),
+      scoped: async (command, input) => {
+        const receipt = await withDocumentRecovery(command, async () => {
+          const result: Record<string, unknown> = await scoped.execute(command, input)
+          if (result.ok === false && isDocumentTimeout(result.error)) throw result.error
+          return result
+        })
+        return await redactNative(receipt)
+      },
       checkpoint: async nextState => {
         await savePackageCheckpoint(browserId, () => websiteCheckpoints.save({
           id: checkpointId, sessionId: ctx.sessionId, browserId, name, installed: pinned,
@@ -162,8 +191,8 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     return JSON.stringify(await redactNative({ ...result, workflow_id: checkpointId, workflow_tool: name, workflowPending }))
   } catch (error) {
     if (ctx.abort.aborted) throw error
-    if (error === timeoutError || scope.signal.reason === timeoutError) {
-      return JSON.stringify({ ok: false, reason: 'website_tool_timeout', error: timeoutError.message,
+    if (error === frameTimeout || error === timeoutError || scope.signal.reason === timeoutError) {
+      return JSON.stringify({ ok: false, reason: 'website_tool_timeout', error: error === frameTimeout ? frameTimeout.message : timeoutError.message,
         ...(checkpointWritten ? { workflow_id: checkpointId, workflow_tool: name, workflowPending: true } : {}) })
     }
     return JSON.stringify(await redactNative({ ok: false, error: error instanceof Error ? error.message : String(error) }))

@@ -102,17 +102,22 @@ export const buildLearningSystemPrompt = (options: LearningPromptOptions = {}) =
 export const siteToolWorkflowInstructions = [
   WEB_SAFETY, WEB_PROGRESS,
   '先核对网页状态中的当前位置。已在目标页时直接用对应站点工具，不从入口重走。站点回执已核实目标和结果时直接复用，页面变化、证据缺失或冲突时再查。',
-  '用户只查列表时，按本轮回执简要回答，缺失字段说明未显示即可。勿附加无关的历史待办或用旧清单推断当前状态。',
+  '只查列表就按本轮回执回答。查找目标时按回执续读未读范围。已读完仍无匹配就说明当前账号的查询范围，请用户确认账号或名称，不切账号、不跨库搜索或改用网页重复查找。',
   '优先本站工具，核对目标页面和课时。专用工具无法处理时用最新 ref 或文字定位。只按写入范围保存经验证的通用步骤，排除账号、会话参数和答案。',
 ].join('\n')
 
 export const browserWorkflowForTurn = (
   tools: readonly { function: { name: string } }[],
-  steps: readonly { name?: string }[] = [],
+  steps: readonly { name?: string; status?: string }[] = [],
 ) => {
-  const lastBrowserTool = [...steps].reverse().find(({ name }) => name?.startsWith('browser_')
-    && !['browser_todo', 'browser_run_status', 'browser_watch', 'browser_finish'].includes(name))?.name
-  return (!lastBrowserTool || isWebsiteRuntimeToolName(lastBrowserTool)) && tools.some(tool => isWebsiteRuntimeToolName(tool.function.name))
+  // Navigation and passive snapshots do not imply that the site tool failed.
+  // Keep manual guidance after an actual fallback, until the next site action.
+  const last = [...steps].reverse().find(({ name }) => name?.startsWith('browser_')
+    && !['browser_todo', 'browser_run_status', 'browser_watch', 'browser_finish',
+      'browser_get_page', 'browser_get_state', 'browser_find', 'browser_screenshot'].includes(name))
+  const useSite = !last?.name || (last.status !== 'error' && last.status !== 'failed'
+    && (isWebsiteRuntimeToolName(last.name) || ['browser_navigate', 'browser_open_tab', 'browser_select_tab', 'browser_reload'].includes(last.name)))
+  return useSite && tools.some(tool => isWebsiteRuntimeToolName(tool.function.name))
     ? siteToolWorkflowInstructions : browserWorkflowInstructions
 }
 

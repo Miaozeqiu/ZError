@@ -9,7 +9,7 @@ vi.mock('../../src/services/security/secureStore', () => ({
   readSecureDocument: api.read, writeSecureDocument: api.write, redactNative: api.redact, isNativeSecureStore: () => false,
 }))
 vi.mock('../../src/services/app/database', () => ({ databaseService: { listStudySubjects: api.subjects } }))
-vi.mock('../../src/services/browser/appBrowser', () => ({ peekAppBrowserUrl: api.pageUrl }))
+vi.mock('../../src/services/browser/appBrowser', () => ({ peekAppBrowserUrl: api.pageUrl, isBrowserHome: (url: string) => !url || url === 'zerror://home' }))
 vi.mock('../../src/services/agent/agentBrowser', () => ({
   ensureAgentBrowser: async (sessionId: string) => (await import('../../src/services/agent/chatStore')).liveSession(sessionId)?.browserId || 'watched-video',
   requestAgentBrowserReveal: vi.fn(), releaseChatBrowsers: vi.fn(),
@@ -51,8 +51,8 @@ vi.mock('../../src/services/agent/executeChatTool', () => ({ executeChatTool: as
     startNativeWatch('watched-video', ctx.sessionId, { current: 10, duration: 7200, paused: false }, { readTick: api.tick })
     return JSON.stringify({ ok: true, watching: true })
   }
-  const status = JSON.parse(call.arguments).status
-  return JSON.stringify({ ok: true, status, finished: status !== 'watching', awaitingVideo: status === 'watching' })
+  const { status, summary } = JSON.parse(call.arguments)
+  return JSON.stringify({ ok: true, status, summary, finished: status !== 'watching', awaitingVideo: status === 'watching' })
 } }))
 vi.mock('../../src/services/agent/chatWatch', () => ({ stopWatchFor: api.stopWatch }))
 vi.mock('../../src/services/agent/agentApproval', async importOriginal => ({ ...await importOriginal<typeof import('../../src/services/agent/agentApproval')>(), cancelApprovalsForSession: vi.fn() }))
@@ -150,6 +150,39 @@ describe('same task completion through the real chat loop and model runner', () 
     const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
     expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
   })
+  it('首页只提供已安装网站的浏览地址，导航后即移除提示并使用实时站点工具', async () => {
+    await init()
+    const repository = await import('../../src/services/agent/websiteRepository')
+    const url = 'https://academy.example/courses'
+    const entry = vi.spyOn(repository, 'installedBrowseEntry').mockResolvedValue({ url, host: 'academy.example' })
+    api.pageUrl.mockReturnValue('zerror://home')
+    api.disabledTools.add('browser_site_academy__study')
+    api.disabledTools.add('browser_site_academy__login')
+    api.fetch.mockResolvedValueOnce(tool('browser_navigate', 'open', { url }))
+      .mockResolvedValueOnce(tool('browser_site_academy__study', 'catalog'))
+      .mockResolvedValueOnce({ content: '已核对课程。' })
+    api.execute.mockImplementationOnce(async () => {
+      api.pageUrl.mockReturnValue(url)
+      api.disabledTools.clear()
+      return JSON.stringify({ ok: true, url })
+    }).mockResolvedValueOnce('{"ok":true,"observed":true,"read_only":true,"result":{"complete":true}}')
+    const pending = send('帮我看看我的课堂里还有什么任务')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const requests = api.fetch.mock.calls.map(([, options]) => JSON.parse(options.body))
+    const systems = requests.map(request => request.messages
+      .filter((item: any) => item.role === 'system').map((item: any) => item.content).join('\n'))
+    expect(entry).toHaveBeenCalledOnce()
+    expect(systems[0]).toContain('【已安装网站的浏览入口】' + url)
+    expect(systems[0]).toContain('第一步直接用 browser_navigate')
+    expect(systems[0]).not.toContain('【已安装网站的登录入口】')
+    expect(systems[1]).not.toContain('【已安装网站的浏览入口】')
+    expect(requests[0].tools.map((t: any) => t.function.name)).not.toContain('browser_site_academy__study')
+    expect(requests[1].tools.map((t: any) => t.function.name)).toContain('browser_site_academy__study')
+    expect(api.execute.mock.calls.slice(0, 2).map(([call]) => call.name))
+      .toEqual(['browser_navigate', 'browser_site_academy__study'])
+    entry.mockRestore()
+  })
+
   it('按组发现新任务后只追加对应规则，首条系统消息与已加载工具保持稳定', async () => {
     await init()
     api.fetch.mockResolvedValueOnce(tool('load_agent_tools', 'group', { names: ['文件'] }))
@@ -420,10 +453,10 @@ describe('same task completion through the real chat loop and model runner', () 
       .mockResolvedValueOnce(tool('browser_finish', 'rejected', { status: 'done', summary: '做完了' }))
       .mockResolvedValueOnce({ content: '先结束本次处理。' })
       .mockResolvedValueOnce(tool('browser_finish', 'blocked', { status: 'blocked', summary: '需要用户完成验证码' }))
-      .mockResolvedValueOnce({ content: '需要你完成验证码，提交尚未完成。' })
     const pending = send('提交并核对')
     await vi.advanceTimersByTimeAsync(0); await pending
-    expect(api.fetch).toHaveBeenCalledTimes(5)
+    expect(api.fetch).toHaveBeenCalledTimes(4)
+    expect(store.activeChat.value!.messages.at(-1)!.content).toContain('需要用户完成验证码')
     expect(store.activeChat.value!.messages.at(-1)!).toMatchObject({ status: 'done', taskOutcome: 'blocked', todos: [{ status: 'pending' }] })
   })
   it('stops repeated non-actionable final replies as incomplete instead of showing success or using all 80 rounds', async () => {
@@ -455,10 +488,9 @@ describe('same task completion through the real chat loop and model runner', () 
     api.fetch.mockResolvedValueOnce(tool('browser_todo', 'adopt', { action: 'check', id: 'saved' }))
       .mockResolvedValueOnce({ content: '现在已保存。' })
       .mockResolvedValueOnce(tool('browser_finish', 'blocked', { status: 'blocked', summary: '需要用户确认提交范围' }))
-      .mockResolvedValueOnce({ content: '已保存，提交核对仍待处理。' })
     const pending = send('继续上次的任务')
     await vi.advanceTimersByTimeAsync(0); await pending
-    expect(api.fetch).toHaveBeenCalledTimes(4)
+    expect(api.fetch).toHaveBeenCalledTimes(3)
     expect(store.activeChat.value!.messages.at(-1)!).toMatchObject({ taskOutcome: 'blocked', todos: [
       { id: 'saved', status: 'done' }, { id: 'verify', status: 'pending' },
     ] })
@@ -545,12 +577,12 @@ describe('same task video waiting with the actual model runner and watch event c
   it('wakes the same task with an explicit failure when its monitor disappears', async () => {
     const run = await start()
     api.fetch.mockReset().mockResolvedValueOnce(tool('browser_finish', 'blocked-call', { status: 'blocked', summary: '监控已丢失，需要用户核对' }))
-      .mockResolvedValue({ content: '监控登记丢失，当前任务受阻。' })
     const { stopNativeWatch } = await import('../../src/services/browser/videoWatch')
     stopNativeWatch('watched-video')
     await vi.advanceTimersByTimeAsync(0); await run.pending
     expect(store.activeChat.value!.messages).toHaveLength(2)
-    expect(store.activeChat.value!.messages.at(-1)!.content).toContain('当前任务受阻')
+    expect(api.fetch).toHaveBeenCalledOnce()
+    expect(store.activeChat.value!.messages.at(-1)!.content).toContain('监控已丢失，需要用户核对')
   })
 })
 
@@ -767,6 +799,42 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     expect(api.execute.mock.calls[1]?.[0].name).toBe('browser_get_page')
   })
 
+  it('宿主确认受阻后保留回执摘要，同批网页调用不再派发，用户继续时可重新观察', async () => {
+    const summary = '请先在网页完成验证。'
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, finished: true, status: 'blocked', summary }))
+    const batch = tool('browser_finish', 'blocked', { status: 'blocked', summary: '请求中的摘要' })
+    batch.tool_calls.push(...tool('browser_click', 'click', { ref: 'e1' }).tool_calls, ...tool(study, 'again').tool_calls)
+    const first = await sendTurn('查看课程', [batch])
+    expect(first.status).toBe('blocked')
+    expect(first.message).toMatchObject({ content: summary, taskOutcome: 'blocked', run: { status: 'blocked' } })
+    expect(first.message.transcript?.at(-1)).toMatchObject({ role: 'assistant', content: summary })
+    expect(api.fetch).toHaveBeenCalledOnce()
+    expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual(['browser_finish'])
+    for (const step of first.message.steps.slice(1)) {
+      expect(JSON.parse(step.result!)).toMatchObject({ dispatched: false, reason: 'task_blocked' })
+    }
+    api.execute.mockResolvedValueOnce('{"ok":true,"snapshot":"课程页面"}')
+    await sendTurn('继续', [tool('browser_get_page', 'check'), { content: '已核对当前页面。' }])
+    expect(api.execute.mock.calls[1]?.[0].name).toBe('browser_get_page')
+  })
+
+  it('受阻回执被拒绝或仍需核验时继续处理，不能清除结果不确定的操作', async () => {
+    const summary = '请核对提交是否成功。'
+    api.execute.mockResolvedValueOnce('{"ok":false,"finished":false,"status":"blocked","summary":"未验收","error":"描述过短"}')
+      .mockRejectedValueOnce(new Error('点击后连接中断'))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, finished: true, status: 'blocked', summary }))
+    const turn = await sendTurn('提交并确认', [
+      tool('browser_finish', 'rejected', { status: 'blocked', summary: '受阻' }),
+      tool('browser_click', 'click', { ref: 'e1' }),
+      tool('browser_finish', 'premature', { status: 'done', summary: '已提交' }),
+      tool('browser_finish', 'blocked', { status: 'blocked', summary }),
+    ])
+    expect(api.fetch).toHaveBeenCalledTimes(4)
+    expect(JSON.parse(turn.message.steps[2]!.result!)).toMatchObject({ dispatched: false, reason: 'verification_required' })
+    expect(turn.message).toMatchObject({ content: summary, taskOutcome: 'blocked',
+      run: { status: 'blocked', operations: [{ tool: 'browser_click', state: 'uncertain' }] } })
+  })
+
   it('网站工具用完宿主预算也只报告阻塞，不向模型请求重放', async () => {
     api.execute.mockResolvedValueOnce(JSON.stringify({ ok: false, reason: 'website_tool_timeout',
       error: '超时', workflowPending: true, workflow_id: 'saved' }))
@@ -792,13 +860,12 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
 
   it('继续时一次新快照只能解除恢复检查，原网站工作流仍需对应的完成回执', async () => {
     api.execute.mockResolvedValueOnce(receipt({ workflowPending: true, status: 'awaiting_credit' }))
-      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"blocked"}')
+      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"blocked","summary":"等待确认任务点。"}')
       .mockResolvedValueOnce('{"ok":true,"snapshot":"进度待确认"}')
       .mockResolvedValueOnce(receipt({ workflowPending: false, complete: true }))
       .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done"}')
     const first = await sendTurn('完成当前章节全部任务', [
       load(study), tool(study, 'start'), tool('browser_finish', 'blocked', { status: 'blocked', summary: '等待确认任务点。' }),
-      { content: '等待平台确认。' },
     ])
     expect(first.status).toBe('blocked')
     const resumed = await sendTurn('继续', [tool('browser_get_page', 'read'), { content: '进度仍待确认。' }])
