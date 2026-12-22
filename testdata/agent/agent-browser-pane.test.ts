@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 const native = vi.hoisted(() => ({ ensure: vi.fn(), hide: vi.fn(), show: vi.fn(), bounds: vi.fn(), close: vi.fn(), control: vi.fn(), audio: vi.fn(), rect: { x: 300, y: 100, width: 800, height: 450 } }))
 const state = vi.hoisted(() => ({} as Record<string, any>))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({ dialog: null }) }))
@@ -77,6 +78,34 @@ describe('浏览器小窗原生视图生命周期', () => {
     vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
   })
   afterEach(() => { app?.unmount(); app = undefined; root?.remove(); vi.unstubAllGlobals() })
+
+  it('Windows 仅在展开且可见时模糊主界面，收起或被遮挡后立即恢复', async () => {
+    const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+    const blurred = () => document.body.querySelector(':scope > .agent-browser-pane.blur-workspace') !== null
+    try {
+      await mount()
+      expect(blurred()).toBe(false)
+      clickToggle()
+      await vi.waitFor(() => expect(blurred()).toBe(true))
+      props.obscured = true
+      await nextTick()
+      expect(blurred()).toBe(false)
+      props.obscured = false
+      await nextTick()
+      expect(blurred()).toBe(true)
+      props.active = false
+      await nextTick()
+      expect(blurred()).toBe(false)
+      props.active = true
+      await nextTick()
+      expect(blurred()).toBe(true)
+      clickToggle()
+      await vi.waitFor(() => expect(state.expanded.value).toBe(false))
+      expect(blurred()).toBe(false)
+    } finally {
+      platform.mockRestore()
+    }
+  })
 
   it('展开后显示浏览器，收起后恢复实时预览且不关闭', async () => {
     await mount()
@@ -161,6 +190,30 @@ describe('浏览器小窗原生视图生命周期', () => {
     expect(document.querySelector('.browser-error')?.textContent).toContain('切换失败')
   })
 
+  it('用户新开标签时等原生注册和显示完成后再查询弹窗，不闪现仅观看报错', async () => {
+    state.expanded.value = true
+    state.userControl.value = true
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledWith('tab-one'))
+    let opened!: (id: string) => void
+    native.ensure.mockImplementationOnce(() => new Promise<string>(resolve => { opened = resolve }))
+    const ipc = vi.mocked(invoke)
+    ipc.mockClear()
+    ipc.mockImplementationOnce(async () => {
+      if (!native.show.mock.calls.some(([id]) => id === 'tab-two')) throw 'BROWSER_AGENT_CONTROL: 浏览器当前仅供观看，请先取得控制权'
+      return { dialog: { id: 'confirm', kind: 'confirm', message: '继续浏览？' } }
+    })
+    state.tab.value = { id: 'tab-two', title: '导航', url: 'about:blank', zoom: 1 }
+    await vi.waitFor(() => expect(opened).toBeDefined())
+    expect(document.querySelector('.browser-control-status')?.textContent).toContain('你正在控制')
+    expect(document.querySelector('.browser-error')).toBeNull()
+    expect(ipc).not.toHaveBeenCalled()
+    opened('tab-two')
+    await vi.waitFor(() => expect(document.querySelector('.browser-dialog')?.textContent).toContain('继续浏览？'))
+    expect(ipc).toHaveBeenCalledExactlyOnceWith('browser_user_dialog', { id: 'tab-two' })
+    expect(native.control).not.toHaveBeenCalled()
+  })
+
   it('仅观看时网页输入不自动接管，导航控件只有显式接管成功后才启用', async () => {
     state.expanded.value = true
     await mount()
@@ -172,6 +225,9 @@ describe('浏览器小窗原生视图生命周期', () => {
     await nextTick()
     expect(native.control).not.toHaveBeenCalled()
     const address = document.querySelector('.browser-address') as HTMLInputElement
+    expect(document.querySelector('[aria-label="浏览器工具栏"]')).toBeNull()
+    expect(getComputedStyle(document.querySelector('.browser-tabs')!).display).not.toBe('none')
+    expect(getComputedStyle(address.closest('form')!).display).not.toBe('none')
     expect(address.disabled).toBe(true)
     expect((document.querySelector('[aria-label="刷新"]') as HTMLButtonElement).disabled).toBe(true)
     expect(document.querySelector('.browser-tabs')?.getAttribute('aria-disabled')).toBe('true')

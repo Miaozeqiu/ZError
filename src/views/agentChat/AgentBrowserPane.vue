@@ -6,11 +6,12 @@
     @after-enter="finishPaneEnter"
     @enter-cancelled="finishPaneEnter"
   >
-  <aside v-show="visible" class="agent-browser-pane" :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS }" :style="browserFrameStyle" aria-label="浏览器工作区">
+  <aside v-show="visible" class="agent-browser-pane"
+    :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS, 'blur-workspace': isWindows && visible && agentBrowserExpanded }"
+    :style="browserFrameStyle" aria-label="浏览器工作区">
     <div class="browser-pane-inner">
     <header class="browser-pane-head" :data-tauri-drag-region="agentBrowserExpanded ? '' : undefined">
       <span class="browser-pane-title"><Icon icon="lucide:monitor" width="15" height="15" /><span>{{ agentBrowserExpanded ? currentAgentBrowser?.title || '浏览器' : '浏览器' }}</span></span>
-      <button v-if="agentBrowserExpanded" class="browser-icon-button browser-chrome-toggle" type="button" title="显示或隐藏浏览器工具栏" aria-label="浏览器工具栏" :aria-expanded="showBrowserChrome" @click="showBrowserChrome = !showBrowserChrome"><Icon icon="lucide:globe" width="15" height="15" /></button>
       <button v-if="agentBrowserExpanded && capabilities.audioMute" class="browser-icon-button" type="button" :title="muted ? '开启声音' : '关闭声音'" :aria-label="muted ? '开启声音' : '关闭声音'" :aria-pressed="muted" :disabled="!currentAgentBrowser || audioBusy" @click="toggleAudio"><Icon :icon="muted ? 'lucide:volume-x' : 'lucide:volume-2'" width="15" height="15" /></button>
       <button ref="toggleRef" class="browser-icon-button" type="button" :title="agentBrowserExpanded ? '收起浏览器' : '放大浏览器'" :aria-label="agentBrowserExpanded ? '收起浏览器' : '放大浏览器'" :aria-expanded="agentBrowserExpanded" aria-controls="agent-browser-screen" @click="toggleBrowser">
         <Icon :icon="agentBrowserExpanded ? 'lucide:minimize-2' : 'lucide:maximize-2'" width="15" height="15" />
@@ -35,14 +36,14 @@
     <AgentTaskHistory v-if="!agentBrowserExpanded" />
 
     <div id="agent-browser-screen" class="browser-screen" :inert="!agentBrowserExpanded">
-      <div v-show="showBrowserChrome" class="browser-tabs" role="tablist" aria-label="浏览器标签页" :inert="!canInteract" :aria-disabled="!canInteract">
+      <div class="browser-tabs" role="tablist" aria-label="浏览器标签页" :inert="!canInteract" :aria-disabled="!canInteract">
         <div v-for="tab in currentAgentBrowsers" :key="tab.id" class="browser-tab" :class="{ 'is-selected': tab.id === currentAgentBrowser?.id }">
           <button type="button" role="tab" :disabled="!canInteract" :aria-selected="tab.id === currentAgentBrowser?.id" :title="tab.title || tab.url" @click="selectTab(tab.id)">{{ tab.title || hostnameOf(tab.url) }}</button>
           <button class="browser-tab-close" type="button" :disabled="!canInteract || !!closingTabId" :aria-label="`关闭 ${tab.title || '标签页'}`" @click="closeTab(tab.id)"><Icon icon="lucide:x" width="12" height="12" /></button>
         </div>
         <button class="browser-icon-button" type="button" title="新建标签页" aria-label="新建标签页" :disabled="!canInteract || currentAgentBrowsers.length >= 16" @click="newTab()"><Icon icon="lucide:plus" width="15" height="15" /></button>
       </div>
-      <form v-show="showBrowserChrome" class="browser-toolbar" :inert="!canInteract" :aria-disabled="!canInteract" @submit.prevent="navigate">
+      <form class="browser-toolbar" :inert="!canInteract" :aria-disabled="!canInteract" @submit.prevent="navigate">
         <button class="browser-icon-button" type="button" title="后退" aria-label="后退" :disabled="!canInteract || !currentAgentBrowser || busy" @click="runNavigation('back')"><Icon icon="lucide:chevron-left" width="15" height="15" /></button>
         <button class="browser-icon-button" type="button" title="前进" aria-label="前进" :disabled="!canInteract || !currentAgentBrowser || busy" @click="runNavigation('forward')"><Icon icon="lucide:chevron-right" width="15" height="15" /></button>
         <button class="browser-icon-button" type="button" title="刷新" aria-label="刷新" :disabled="!canInteract || !currentAgentBrowser || busy" @click="runNavigation('reload')"><Icon icon="lucide:refresh-cw" width="14" height="14" /></button>
@@ -110,6 +111,7 @@ const props = withDefaults(defineProps<{
   dismissed?: boolean
 }>(), { active: true, obscured: false, dismissed: false })
 const isMacOS = /mac/i.test(navigator.platform || navigator.userAgent)
+const isWindows = /^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent)
 const browserInsets = { paddingRatio: 0.07, paddingMin: 16, paddingMax: 144, compactBreakpoint: 760, compactPadding: 12 }
 // Mirrors the collapsed pane's CSS widths and horizontal padding at each breakpoint.
 const previewInsets = { wideWidth: 252, mediumWidth: 210, compactWidth: 150, widePadding: 14, mediumPadding: 10, compactPadding: 8, mediumBreakpoint: 1150, compactBreakpoint: 760 }
@@ -129,17 +131,23 @@ const busy = ref(false)
 const capabilities = ref<BrowserCapabilities>({ secureFill: false, secureFillInFrames: false, audioMute: false, snapshotViaScript: false, pageScriptActions: false, cdpInput: false, nativeGtkInput: false, nativeAppKitHover: false })
 const audioBusy = ref(false)
 const loading = ref(false)
-const showBrowserChrome = ref(false)
 const controlBusy = ref(false)
 const closingTabId = ref('')
+const shownId = ref('')
+const visible = computed(() => props.active && !props.obscured)
 const userInControl = computed(() => userControlsBrowser(activeChatId.value || ''))
 const canInteract = computed(() => agentBrowserExpanded.value && userInControl.value && !controlBusy.value)
 type WebDialog = { id: string; origin: string; kind: string; message: string; defaultText: string }
 const dialog = ref<WebDialog | null>(null)
 const dialogText = ref('')
-watch([canInteract, () => currentAgentBrowser.value?.id], ([allowed, id], _, onCleanup) => {
+// 选中标签早于原生操作权注册。只向已显示且仍由用户控制的标签查询弹窗。
+const dialogTabId = computed(() => {
+  const id = shownId.value
+  return visible.value && canInteract.value && id === currentAgentBrowser.value?.id && id !== closingTabId.value ? id : ''
+})
+watch(dialogTabId, (id, _, onCleanup) => {
   dialog.value = null
-  if (!allowed || !id) return
+  if (!id) return
   let current = true
   onCleanup(() => { current = false })
   void invoke<{ dialog: WebDialog | null }>('browser_user_dialog', { id }).then(result => {
@@ -147,24 +155,24 @@ watch([canInteract, () => currentAgentBrowser.value?.id], ([allowed, id], _, onC
   }).catch(value => { if (current) showError(value) })
 })
 const answerDialog = async (accept: boolean) => {
-  const id = currentAgentBrowser.value?.id
+  const id = dialogTabId.value
   const active = dialog.value
-  if (!canInteract.value || !id || !active) return
+  if (!id || !active) return
+  const stillActive = () => dialogTabId.value === id && dialog.value === active
   try {
     await invoke('browser_user_dialog', { id, answer: { dialogId: active.id, accept, text: accept && active.kind === 'prompt' ? dialogText.value : '' } })
-    if (dialog.value?.id === active.id) {
-      const result = await invoke<{ dialog: WebDialog | null }>('browser_user_dialog', { id })
-      dialog.value = result.dialog
-      dialogText.value = result.dialog?.defaultText || ''
-    }
-  } catch (error) { showError(error) }
+    if (!stillActive()) return
+    const result = await invoke<{ dialog: WebDialog | null }>('browser_user_dialog', { id })
+    if (!stillActive()) return
+    dialog.value = result.dialog
+    dialogText.value = result.dialog?.defaultText || ''
+  } catch (error) { if (stillActive()) showError(error) }
 }
 // 按钮立即显示目标状态；实际操作权仍由原生切换和页面同步完成后确认。
 const controlTarget = ref<{ sessionId: string; owner: 'agent' | 'user' } | null>(null)
 const displayedUserControl = computed(() => controlTarget.value?.sessionId === activeChatId.value
   ? controlTarget.value.owner === 'user' : userInControl.value)
 const paneEntering = ref(false)
-const visible = computed(() => props.active && !props.obscured)
 const muted = computed(() => browserAudioMuted.value[currentAgentBrowser.value?.id || ''] ?? true)
 const zoomPercent = computed(() => Math.round((currentAgentBrowser.value?.zoom || 1) * 100))
 const working = computed(() => Boolean(activeChat.value?.messages.some(message => message.status === 'streaming'
@@ -176,7 +184,6 @@ let syncFlight: Promise<void> | undefined
 let syncAgain = false
 let disposed = false
 let shownKey = ''
-let shownId = ''
 let takeFlight: Promise<void> | undefined
 
 const showError = (value: unknown) => { error.value = value instanceof Error ? value.message : String(value) }
@@ -294,7 +301,7 @@ const syncView = () => {
       if (disposed) break
       if (!visible.value) {
         shownKey = ''
-        shownId = ''
+        shownId.value = ''
         await hideAllBrowserViews().catch(() => undefined)
         continue
       }
@@ -303,15 +310,15 @@ const syncView = () => {
       const expanded = agentBrowserExpanded.value
       const currentId = currentAgentBrowser.value?.id
       if (currentId && closingTabId.value === currentId) continue
-      const initializing = shownId !== currentId
+      const initializing = shownId.value !== currentId
       if (initializing) busy.value = true
       try {
-        if (shownId && shownId !== currentAgentBrowser.value?.id) {
+        if (shownId.value && shownId.value !== currentId) {
           await hideAllBrowserViews()
-          shownId = ''
+          shownId.value = ''
           shownKey = ''
         }
-        const id = currentId && shownId === currentId ? currentId : await ensureAgentBrowser(sessionId)
+        const id = currentId && shownId.value === currentId ? currentId : await ensureAgentBrowser(sessionId)
         if (initializing) await nextTick()
         if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
         if (paneEntering.value) continue
@@ -331,8 +338,8 @@ const syncView = () => {
           if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
           if (paneEntering.value) continue
           // 位置更新不能反复 show/提升原生层级，也不能重新打开标签页。
-          if (shownId !== id) await showBrowserView(id)
-          shownId = id
+          if (shownId.value !== id) await showBrowserView(id)
+          shownId.value = id
           shownKey = key
           // 用户若在等待原生调用时收起或切换了对话，马上隐藏，禁止旧任务晚到后重新显示。
           if (!visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) syncAgain = true
@@ -411,13 +418,21 @@ onUnmounted(() => {
 .browser-pane-enter-from:not(.is-expanded), .browser-pane-leave-to:not(.is-expanded) { width: 0; }
 .browser-pane-enter-from:not(.is-expanded) .browser-pane-inner, .browser-pane-leave-to:not(.is-expanded) .browser-pane-inner { opacity: 0; transform: translateX(18px); }
 .agent-browser-pane.is-expanded { position: fixed; inset: 0; z-index: 10000; width: 100vw; height: 100dvh; min-width: 0; padding: var(--browser-expanded-top) var(--browser-screen-inset) var(--browser-expanded-bottom); border: 1px solid color-mix(in srgb, var(--border-primary, #e2e8f0) 55%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--bg-secondary, #fff) 60%, transparent); -webkit-backdrop-filter: blur(24px) saturate(140%); backdrop-filter: blur(24px) saturate(140%); color: var(--text-primary, #2d3748); }
+/* WebView2 can leave the backdrop sharp. The expanded pane is teleported
+   outside #app, so filtering the workspace keeps the browser controls crisp. */
+:global(body:has(> .agent-browser-pane.blur-workspace) > #app) {
+  filter: blur(16px) saturate(140%);
+}
+.agent-browser-pane.blur-workspace {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 .browser-pane-head { min-height: 42px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
 .is-expanded .browser-pane-head { position: absolute; top: 0; left: 0; right: 0; height: 42px; padding: 0 16px; box-sizing: border-box; user-select: none; }
 .is-expanded.is-macos .browser-pane-head { padding-left: 96px; }
-.is-expanded .browser-pane-title { min-width: 0; max-width: min(65vw, 720px); color: var(--text-secondary, #718096); font-size: 12px; pointer-events: none; }
+.is-expanded .browser-pane-title { min-width: 0; max-width: min(65vw, 720px); margin-right: auto; color: var(--text-secondary, #718096); font-size: 12px; pointer-events: none; }
 .is-expanded .browser-pane-title > svg { flex-shrink: 0; }
 .is-expanded .browser-pane-title > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.browser-chrome-toggle { margin-left: auto; }
 .is-expanded .browser-pane-head .browser-icon-button { color: var(--text-secondary, #718096); }
 .is-expanded .browser-pane-head .browser-icon-button:hover:not(:disabled) { background: var(--bg-tertiary, #eef0f3); color: var(--text-primary, #2d3748); }
 .browser-pane-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; color: var(--text-secondary, #718096); }
