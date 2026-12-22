@@ -6,6 +6,15 @@ use tauri::AppHandle;
 const SCRIPT: &str = include_str!("document_script.js");
 const STALE: &str = "页面文档已更换，请重新读取后操作";
 
+// Only identity checks before dispatch can certify that the click never ran.
+// Never translate an exception or a lost reply after Runtime.evaluate.
+fn stale_before_dispatch(action: &str) -> Result<Value, String> {
+    if action == "click" {
+        return Ok(json!({"ok":false, "reason":"stale", "dispatched":false, "error":STALE}));
+    }
+    Err(STALE.into())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Document {
@@ -219,8 +228,9 @@ impl Engine {
         &self,
         document: &Document,
         expression: String,
-        user_gesture: bool,
+        action: &str,
     ) -> Result<Value, String> {
+        let user_gesture = action == "media_play";
         #[cfg(target_os = "linux")]
         {
             // WebKitGTK's isolated world does not expose a synthetic user-gesture API.
@@ -259,7 +269,7 @@ impl Engine {
                 )
                 .await?;
             if !self.documents().await?.contains(document) {
-                return Err(STALE.into());
+                return stale_before_dispatch(action);
             }
             let context = world["executionContextId"].as_i64().ok_or(STALE)?;
             let raw = self
@@ -284,7 +294,7 @@ impl Engine {
                 )
                 .await?;
             if !self.documents().await?.contains(document) {
-                return Err(STALE.into());
+                return stale_before_dispatch(action);
             }
             let context = world["executionContextId"].as_i64().ok_or(STALE)?;
             return evaluate_result(
@@ -454,13 +464,16 @@ pub(super) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
         #[cfg(windows)]
         drop(_lock);
         return if let Some(engine) = &engine {
-            engine.evaluate(doc, expression, false).await
+            engine.evaluate(doc, expression, action).await
         } else {
             fallback(app, id, Some(doc), args).await
         };
     }
     validate_action(args)?;
-    let doc = select(&rows, args, host)?.clone();
+    let doc = match select(&rows, args, host) {
+        Ok(doc) => doc.clone(),
+        Err(_) => return stale_before_dispatch(action),
+    };
     if action == "frames" {
         let Some(engine) = &engine else {
             return Ok(json!({ "ok":false,"reason":"frames_unsupported" }));
@@ -524,14 +537,12 @@ pub(super) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
     }
     let expression = format!("({SCRIPT})({}, {})", json!(doc), projected);
     let result = if let Some(engine) = &engine {
-        engine
-            .evaluate(&doc, expression, action == "media_play")
-            .await?
+        engine.evaluate(&doc, expression, action).await?
     } else {
         let fresh = fallback(app, id, None, &json!({"action":"identity"})).await?;
         let current: Document = serde_json::from_value(fresh).map_err(|_| STALE)?;
         if current != doc {
-            return Err(STALE.into());
+            return stale_before_dispatch(action);
         }
         fallback(app, id, Some(&doc), &projected).await?
     };
@@ -727,6 +738,14 @@ fn validate_action(args: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_pre_dispatch_click_rejection_allows_reselection() {
+        let reply = stale_before_dispatch("click").unwrap();
+        assert_eq!(reply["dispatched"], false);
+        assert_eq!(reply["reason"], "stale");
+        assert!(stale_before_dispatch("fill").is_err());
+        assert!(stale_before_dispatch("query").is_err());
+    }
     #[test]
     fn scope_and_document_identity_are_checked_independently() {
         assert!(allowed(

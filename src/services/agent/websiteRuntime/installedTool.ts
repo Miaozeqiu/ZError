@@ -3,18 +3,19 @@ import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
-import { onAppBrowserClosed } from '../../browser/appBrowser'
+import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
 import { browserDocuments } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
 import { executeWebsitePackage, type WebsiteHost } from './execute'
 import { waitForWebsitePage } from './pageEvents'
-import { WEBSITE_TOOL_TIMEOUT_MS } from './protocol'
+import { WEBSITE_TOOL_TIMEOUT_MS, websiteUrlInScope } from './protocol'
 import { scopedWebsiteHost } from './scopedHost'
 import { websiteCheckpoints, sameWorkflowInput, type WebsiteCheckpoint } from './checkpoints'
 import { validateWebsiteRuntime, verifyWebsiteRuntime } from './protocol'
 
 const activeInvocations = new Map<string, { background: boolean; control: AbortController; finished: Promise<void> }>()
+const restoreDelays = [200, 400, 800, 1500, 2500, 4000, 5000, 6000, 7000, 8000]
 export async function executeInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToolContext, browserId: string, options: { background?: boolean } = {}) {
   // A tab can belong to a parent chat and a subagent. They still share one document.
   const key = browserId
@@ -69,10 +70,11 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   const stopSelection = watch(() => ctx.browserId(), revoke, { flush: 'sync' })
   let remaining = WEBSITE_TOOL_TIMEOUT_MS, started = performance.now()
   let deadline: ReturnType<typeof setTimeout> | undefined
+  const timeoutError = new Error('网站工具超过单次执行时间限制')
   const resume = () => {
     if (scope.signal.aborted) return
     started = performance.now()
-    deadline = setTimeout(() => scope.abort(new Error('网站工具超过单次执行时间限制')), Math.max(0, remaining))
+    deadline = setTimeout(() => scope.abort(timeoutError), Math.max(0, remaining))
   }
   const pause = () => { clearTimeout(deadline); remaining -= performance.now() - started }
   resume()
@@ -100,8 +102,14 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
           scope.signal.throwIfAborted()
           try { state = await browserDocuments(browserId, installed.host); break }
           catch (error) {
-            if (!initialDocument || attempt >= 3 || !String(error).includes('当前页面不在网站授权范围内')) throw error
-            await waitForWebsitePage(browserId, scope.signal, 200 * (attempt + 1))
+            if (!initialDocument || !String(error).includes('当前页面不在网站授权范围内')) throw error
+            // The tab cache may still say "personal space" while the new WebView
+            // has no document. Its live URL can only veto a wait, never grant access.
+            const page = await getBrowserState(browserId).catch(() => null)
+            scope.signal.throwIfAborted()
+            if (page?.url && page.url !== 'about:blank' && !websiteUrlInScope(page.url, installed.host)) throw error
+            if (attempt >= restoreDelays.length) throw timeoutError
+            await waitForWebsitePage(browserId, scope.signal, restoreDelays[attempt]!)
           }
         }
         initialDocument = false
@@ -154,6 +162,10 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     return JSON.stringify(await redactNative({ ...result, workflow_id: checkpointId, workflow_tool: name, workflowPending }))
   } catch (error) {
     if (ctx.abort.aborted) throw error
+    if (error === timeoutError || scope.signal.reason === timeoutError) {
+      return JSON.stringify({ ok: false, reason: 'website_tool_timeout', error: timeoutError.message,
+        ...(checkpointWritten ? { workflow_id: checkpointId, workflow_tool: name, workflowPending: true } : {}) })
+    }
     return JSON.stringify(await redactNative({ ok: false, error: error instanceof Error ? error.message : String(error) }))
   } finally {
     clearTimeout(deadline)

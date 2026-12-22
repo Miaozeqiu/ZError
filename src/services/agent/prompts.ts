@@ -110,9 +110,9 @@ export const browserWorkflowForTurn = (
   tools: readonly { function: { name: string } }[],
   steps: readonly { name?: string }[] = [],
 ) => {
-  const usesBrowserPrimitives = steps.some(({ name }) => name?.startsWith('browser_')
-    && !isWebsiteRuntimeToolName(name) && !['browser_todo', 'browser_run_status', 'browser_watch', 'browser_finish'].includes(name))
-  return !usesBrowserPrimitives && tools.some(tool => isWebsiteRuntimeToolName(tool.function.name))
+  const lastBrowserTool = [...steps].reverse().find(({ name }) => name?.startsWith('browser_')
+    && !['browser_todo', 'browser_run_status', 'browser_watch', 'browser_finish'].includes(name))?.name
+  return (!lastBrowserTool || isWebsiteRuntimeToolName(lastBrowserTool)) && tools.some(tool => isWebsiteRuntimeToolName(tool.function.name))
     ? siteToolWorkflowInstructions : browserWorkflowInstructions
 }
 

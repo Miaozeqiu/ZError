@@ -70,6 +70,8 @@ export interface RunTextModelOptions {
   /** 聊天步骤跨轮、跨会话独立编号，出站副本仍按服务商协议配对。 */
   independentToolStepIds?: boolean
   beforeComplete?: (remainingRounds: number, response: string) => string | undefined | Promise<string | undefined>
+  /** A host-enforced stop after all queued tool receipts have been recorded. */
+  blockedAfterTools?: () => string | undefined
   compactBrowserContext?: boolean
   timeoutMs?: number
   tools?: any[]
@@ -895,7 +897,9 @@ export async function runTextModel(
         toolImageMessages.add(imageMessage)
       }
 
-      emitTurnTranscript('')
+      const blocked = options?.blockedAfterTools?.()
+      emitTurnTranscript(blocked || '')
+      if (blocked) return blocked
       fullResponse = ''
       onDelta?.('')
       options?.onEvent?.({ type: 'text', text: '' })

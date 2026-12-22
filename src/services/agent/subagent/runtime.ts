@@ -167,6 +167,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   let consultedSitePath = ''
   let siteActionFailures = 0
   let agreementDeclined = false
+  let loadBlock: string | undefined
   let awaitingTool = false
   let spokenText = ''
   let roundBase = ''
@@ -304,6 +305,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       signal: abort.signal,
       tools: input.deferTools ? projectTools(tools) : tools,
       liveTools: currentModelTools,
+      blockedAfterTools: () => loadBlock,
       systemPrompt,
       useAgentModel: true,
       agentTask: input.taskText ?? modelPrompt,
@@ -342,6 +344,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         })
       },
       executeTool: async (call: ModelToolCall) => {
+        // Browser calls in the same model response are queued. Do not dispatch
+        // a queued click, navigation or finish once the previous load timed out.
+        if (loadBlock && call.name.startsWith('browser_')) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'page_load_timeout', error: loadBlock })
+        }
         if (agreementDeclined && call.name.startsWith('browser_') && call.name !== 'browser_finish') {
           return JSON.stringify({ ok: false, denied: true, dispatched: false, reason: 'agreement_declined', error: '用户已取消登录' })
         }
@@ -367,8 +374,19 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           try { result = await dispatch() }
           finally { runningChapterWorkflow = false; updateTimeout() }
         } else result = await dispatch()
-        if (parseToolArgs(result).reason === 'agreement_declined') agreementDeclined = true
-        const finished = call.name === 'browser_finish' ? parseToolArgs(result) : null
+        const receipt = parseToolArgs(result)
+        if (receipt.reason === 'agreement_declined') agreementDeclined = true
+        if (isWebsiteRuntimeToolName(call.name) || resumesWebsiteWorkflow) {
+          const site = toolReceipt(receipt).result
+          const timedOut = receipt.ok === false && receipt.reason === 'website_tool_timeout'
+          if (timedOut || (receipt.ok === true && site?.pageLoadTimedOut && site.noProgress && site.complete === false)) {
+            const reason = timedOut ? '网站工具执行超时' : '网页加载超时'
+            loadBlock = receipt.workflowPending === true && receipt.workflow_id
+              ? reason + '，已保留进度。请保持当前页面打开，稍后说“继续”，我会先核对原任务。'
+              : reason + '，已暂停操作。请保持当前页面打开，稍后说“继续”。'
+          }
+        }
+        const finished = call.name === 'browser_finish' ? receipt : null
         if (role === 'parent' && finished?.ok === true && finished.status === 'watching') {
           const continuation = await continueVideo()
           return JSON.stringify({ ...finished, finished: false, status: 'active',
@@ -532,14 +550,15 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       return { text: liveContent(), aborted: true }
     }
     const liveNow = liveMessage()?.content || ''
-    const assistantContent = quietLogin ? stripMarks(finalText) : visibleText(liveNow)
+    const assistantContent = loadBlock ? joinRound(loadBlock) : quietLogin ? stripMarks(finalText) : visibleText(liveNow)
       ? liveNow
       : joinRound(finalText || '')
     // 运行状态把未完成与阻塞合并，必须在终态检查点同时保存任务结果，重启后 CLI 才能区分。
-    if (completion.outcome === 'incomplete') patchMessage(sessionId, assistantId, { taskOutcome: completion.outcome })
-    await run.finish(completion.outcome === 'blocked' || completion.outcome === 'incomplete' ? 'blocked' : 'completed')
+    const outcome = loadBlock ? 'blocked' : completion.outcome
+    if (outcome === 'incomplete') patchMessage(sessionId, assistantId, { taskOutcome: outcome })
+    await run.finish(outcome === 'blocked' || outcome === 'incomplete' ? 'blocked' : 'completed')
     return { text: assistantContent,
-      aborted: false, taskOutcome: completion.outcome }
+      aborted: false, taskOutcome: outcome }
   } catch (error) {
     if (abort.signal.aborted || isModelStopped(error)) {
       return { text: liveContent(), aborted: true }

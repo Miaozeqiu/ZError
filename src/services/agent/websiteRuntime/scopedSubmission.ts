@@ -100,6 +100,9 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   const target = await inspectTarget(input)
   signal.throwIfAborted()
   wait?.signal.throwIfAborted()
+  if (!draftOnly && args.action === 'click' && !target.identity) {
+    return JSON.stringify({ ok: false, reason: 'not_found', dispatched: false, error: '点击前未确认目标控件，请重新读取当前文档' })
+  }
   const agreement = args.effect === 'accept_terms' || isAgreementControl(target)
   const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url), url)
   if (draftOnly) {

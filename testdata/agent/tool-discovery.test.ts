@@ -164,6 +164,7 @@ it('站点工具使用简短流程，回退普通浏览器操作时恢复完整�
   expect(browserWorkflowForTurn(tools, [packageCall])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_todo' }])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [packageCall, { name: 'browser_get_page' }, packageCall])).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(assembleAgentTools(''))).toBe(browserWorkflowInstructions)
 })
 

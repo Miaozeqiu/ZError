@@ -68,6 +68,13 @@ describe('隔离凭据及文档宿主', () => {
     } finally { stopNativeWatch('tab'); vi.useRealTimers() }
   })
 
+  it('宿主要求核对上次操作时保留恢复方式，不让沙箱把原因改成脚本失败', async () => {
+    const host = makeHost()
+    host.invoke.mockResolvedValueOnce({ ok: false, dispatched: false, reason: 'verification_required' })
+    await expect(host.execute('document.click', { document, selector: 'button' })).rejects.toThrow('browser_verify_operation')
+    expect(host.invoke).toHaveBeenCalledTimes(1)
+  })
+
   it('跳转期间只读查询返回文档变更回执，动作与其他错误仍然失败', async () => {
     const host = makeHost()
     host.invoke.mockImplementation(async () => { api.documents = [{ ...document, loaderId: 'two' }]; throw new Error('页面文档已更换，请重新读取后操作') })

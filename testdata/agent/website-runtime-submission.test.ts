@@ -51,6 +51,13 @@ describe('网站运行包的填写和提交', () => {
     expect(protocol.mock.calls.some(([, , args]) => args.action === 'click')).toBe(false)
   })
 
+  it('点击前页面文档已替换时只返回未派发，不点击旧控件', async () => {
+    protocol.mockRejectedValueOnce(new Error('页面文档已更换，请重新读取后操作'))
+    expect(await run({ host, document, action: 'click', selector: '.student-tab' }))
+      .toMatchObject({ ok: false, reason: 'not_found', dispatched: false })
+    expect(protocol.mock.calls.map(([, , args]) => args.action)).toEqual(['query'])
+  })
+
   it('批量填写遇到提交控件即停止，并报告已填写的数量', async () => {
     expect(await run({ host, document, action: 'edit', edits: [
       { action: 'click', selector: '.answer' },

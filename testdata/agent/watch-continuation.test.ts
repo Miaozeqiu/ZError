@@ -753,6 +753,29 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     api.pageUrl.mockReturnValue('https://academy.example/chapter')
   })
 
+  it('站点等待超时后不执行同批排队的网页操作，也不请求模型重试，下一轮可以重新观察', async () => {
+    api.execute.mockResolvedValueOnce(receipt({ pageLoadTimedOut: true, noProgress: true, complete: false }))
+    const batch = tool(study, 'chapter')
+    batch.tool_calls.push(...tool('browser_get_page', 'read').tool_calls, ...tool(study, 'again').tool_calls)
+    const first = await sendTurn('完成当前章节全部任务', [load(study), batch])
+    expect(first.status).toBe('blocked')
+    expect(first.message.content).toContain('网页加载超时')
+    expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual([study])
+    expect(api.fetch).toHaveBeenCalledTimes(2)
+    api.execute.mockResolvedValueOnce('{"ok":true,"snapshot":"当前章节"}')
+    await sendTurn('继续', [tool('browser_get_page', 'check'), { content: '正在核对。' }])
+    expect(api.execute.mock.calls[1]?.[0].name).toBe('browser_get_page')
+  })
+
+  it('网站工具用完宿主预算也只报告阻塞，不向模型请求重放', async () => {
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: false, reason: 'website_tool_timeout',
+      error: '超时', workflowPending: true, workflow_id: 'saved' }))
+    const first = await sendTurn('完成当前章节全部任务', [load(study), tool(study, 'chapter')])
+    expect(first.status).toBe('blocked')
+    expect(first.message.content).toContain('已保留进度')
+    expect(api.fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('同一份未完成的章节回执，可用于回答进度，不能用于完成整章', async () => {
     const pending = receipt({ status: 'needs_quiz', complete: false, text: '无'.repeat(17000) })
     api.execute.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending)

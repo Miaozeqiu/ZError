@@ -175,6 +175,9 @@ export function scopedWebsiteHost(input: {
         throw error
       }
       active()
+      if (receipt.dispatched === false && receipt.reason === 'verification_required') {
+        throw new Error('网页操作未执行。请在原标签核对上次操作，若有未确认的操作请用 browser_verify_operation 核实，不能据此判断列表为空。')
+      }
       if (command.startsWith('media.') && receipt.ok !== false) {
         const key = JSON.stringify([args.document, args.selector, args.nth])
         if (!mediaSamples.has(key) && mediaSamples.size >= 4) mediaSamples.delete(mediaSamples.keys().next().value!)
