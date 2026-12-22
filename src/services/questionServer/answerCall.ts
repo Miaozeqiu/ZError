@@ -228,7 +228,6 @@ export const runAnswerModels = async (
 export const callModelAPI = async (requestId: string, query: string) => {
   let finalOutput = ''
   console.log('开始调用模型API:', { requestId, query })
-  // 允许同一 requestId 在同题判断后再次发送最终答题结果
   finalModelResponseState.delete(requestId)
   void sendModelProgressToBackend(requestId, 'dispatch')
 

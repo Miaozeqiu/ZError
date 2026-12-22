@@ -97,7 +97,7 @@ pub(super) fn image_placeholder_map(original: &str, suggestion: &str) -> Option<
     let placeholders = Regex::new(r"\[图片(\d+)\]").ok()?;
     let whitespace = Regex::new(r"\s+").ok()?;
     let literal = |text: &str| whitespace.split(text).map(regex::escape).collect::<Vec<_>>().join(r"\s*");
-    let mut pattern = String::from("(?s)^");
+    let mut pattern = String::from("^");
     let mut indices = Vec::new();
     let mut offset = 0;
     for capture in placeholders.captures_iter(suggestion) {
@@ -105,7 +105,9 @@ pub(super) fn image_placeholder_map(original: &str, suggestion: &str) -> Option<
         let index = capture.get(1)?.as_str().parse::<usize>().ok()?;
         if index == 0 { return None; }
         pattern.push_str(&literal(&suggestion[offset..marker.start()]));
-        pattern.push_str("(.+?)");
+        // OCS may add padding around a marker. Keep it outside the capture
+        // so adjacent image options cannot absorb each other's URLs.
+        pattern.push_str(r"\s*(\S+?)\s*");
         indices.push(index);
         offset = marker.end();
     }
@@ -116,9 +118,8 @@ pub(super) fn image_placeholder_map(original: &str, suggestion: &str) -> Option<
     let captures = regex.captures(original)?;
     let mut mapping = HashMap::new();
     for (group, index) in indices.into_iter().enumerate() {
-        let url = captures.get(group + 1)?.as_str().trim();
-        if url.chars().any(char::is_whitespace)
-            || !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("data:image/")) {
+        let url = captures.get(group + 1)?.as_str();
+        if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("data:image/")) {
             return None;
         }
         if let Some(previous) = mapping.insert(index, url.to_string()) {
@@ -332,6 +333,7 @@ pub(super) fn set_local_match_status(
 pub(super) fn answer_for_local_match(matched: &QuestionMatch, request: &QueryRequest) -> Option<String> {
     use crate::database::query_match::{labeled_options, nonempty_option_lines, same_option_text};
 
+    if crate::model_response::is_same_question_result(&matched.answer) { return None; }
     // A stored letter refers to the stored order, even when the request shuffles the options.
     let answer = normalize_answer_against_options(&matched.answer, matched.options.as_deref());
     let current_options = request.options.as_deref().filter(|text| nonempty_option_lines(text).next().is_some());
@@ -412,6 +414,7 @@ pub(super) fn homework_bank_candidates(question: &QueryRequest, matches: Vec<Que
 pub(super) fn homework_bank_answer(matched: &QuestionMatch, question: &QueryRequest) -> Option<String> {
     use crate::database::query_match::{labeled_options, nonempty_option_lines, same_option_text};
 
+    if crate::model_response::is_same_question_result(&matched.answer) { return None; }
     let kind = question.query_type.as_deref().and_then(detect_question_kind)?;
     if kind == QuestionKind::Completion {
         return Some(matched.answer.trim().to_string());
@@ -603,13 +606,7 @@ pub(super) async fn resolve_query_with_same_question_check(
         );
         let check_prompt =
             build_same_question_check_prompt(&request.title, request.options.as_deref(), &candidates);
-        logger.send_model_call_request(request_id.to_string(), check_prompt.clone(), None);
-        emit_model_call_request(app, request_id, &check_prompt, &[]);
-
-        match logger
-            .wait_for_model_response(request_id.to_string(), 30, 45)
-            .await
-        {
+        match request_same_question_check(logger, app, request_id, check_prompt).await {
             Ok(judge_content) => {
                 println!("✅ 同题判断结果: {}", judge_content);
                 // 未选择模型等客户端错误：直接返回，避免再回落正常答题又等一轮

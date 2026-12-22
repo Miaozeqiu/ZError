@@ -86,6 +86,20 @@ pub(super) fn build_same_question_check_prompt(title: &str, options: Option<&str
     )
 }
 
+pub(super) async fn request_same_question_check(
+    logger: &crate::logger::RequestLogger,
+    app: Option<&AppHandle>,
+    request_id: &str,
+    prompt: String,
+) -> Result<String, String> {
+    // A slow comparison can finish after the answer phase has already started.
+    // Keep both the callback and its keepalives off the answer's waiting channel.
+    let check_id = format!("{request_id}#same-check");
+    logger.send_model_call_request(check_id.clone(), prompt.clone(), None);
+    emit_model_call_request(app, &check_id, &prompt, &[]);
+    logger.wait_for_model_response(check_id, 30, 45).await
+}
+
 pub(super) fn parse_same_question_result(content: &str) -> Option<i64> {
     let trimmed = content.trim();
     if trimmed.is_empty() || is_model_error(trimmed).is_some() {
@@ -156,6 +170,34 @@ pub(super) fn emit_model_call_request(
     }
 }
 
+// Validate before the save decision. Disabling automatic storage must not let
+// internal comparison replies escape through the OCS response.
+pub(super) fn prepare_model_answer(
+    model_content: &str,
+    request: &QueryRequest,
+) -> Result<String, (u16, QueryResponse)> {
+    if let Some((status, message)) = classify_model_failure(model_content) {
+        return Err((status, QueryResponse::error(message)));
+    }
+    let mut answer = extract_answer_from_json(model_content).trim().to_string();
+    if model_content.contains("题目不完整,无法确定具体问题.") {
+        answer.clear();
+    }
+    if request_has_images(request) {
+        answer = restore_image_placeholders(&answer, request);
+    }
+    if let Some((status, message)) = classify_model_failure(&answer) {
+        return Err((status, QueryResponse::error(message)));
+    }
+    let normalized = normalize_answer_against_options(&answer, request.options.as_deref());
+    if crate::model_response::is_same_question_result(model_content)
+        || crate::model_response::is_same_question_result(&normalized)
+    {
+        return Err((502, QueryResponse::error("仅收到同题判断结果，未获得正式答案".into())));
+    }
+    Ok(normalized)
+}
+
 pub(super) async fn wait_and_store_ai_answer(
     logger: &crate::logger::RequestLogger,
     app: Option<&AppHandle>,
@@ -210,39 +252,10 @@ pub(super) async fn wait_and_store_ai_answer(
     {
         Ok(model_content) => {
             println!("✅ Received model response: {}", model_content);
-            if let Some((status, err_msg)) = classify_model_failure(&model_content) {
-                return (status, QueryResponse::error(err_msg));
-            }
-
-            let mut extracted_answer = extract_answer_from_json(&model_content);
-            if model_content.contains("题目不完整,无法确定具体问题.") {
-                extracted_answer = String::new();
-                println!("⚠️ 检测到题目不完整,将答案留空");
-            }
-            extracted_answer = extracted_answer.trim().to_string();
-            // 图片题：把答案中的 [图片N] 占位符还原为原始 URL（入库与返回均使用还原后的文本）
-            if has_images {
-                let before_restore = extracted_answer.clone();
-                extracted_answer = restore_image_placeholders(&extracted_answer, request);
-                if extracted_answer != before_restore {
-                    println!("🔧 答案图片占位符已还原为 URL");
-                }
-            }
-            if let Some((status, message)) = classify_model_failure(&extracted_answer) {
-                return (status, QueryResponse::error(message));
-            }
-            // 去掉 A./B. 前缀，纯字母映射为选项正文，避免返回/入库带序号的答案
-            let before_norm = extracted_answer.clone();
-            extracted_answer = normalize_answer_against_options(
-                &extracted_answer,
-                request.options.as_deref(),
-            );
-            if extracted_answer != before_norm {
-                println!(
-                    "🔧 答案已规范化: [{}] → [{}]",
-                    before_norm, extracted_answer
-                );
-            }
+            let extracted_answer = match prepare_model_answer(&model_content, request) {
+                Ok(answer) => answer,
+                Err(failure) => return failure,
+            };
 
             let (inserted_id, not_saved_reason) = if extracted_answer.is_empty() {
                 println!("⚠️ AI最终处理结果答案为空,跳过保存题目");

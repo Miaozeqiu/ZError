@@ -132,6 +132,68 @@ mod same_question_tests {
     use crate::{database::QuestionMatch, types::QueryRequest};
 
     #[test]
+    fn issue_70_ignores_stored_verdicts_in_both_lookup_paths() {
+        let request: QueryRequest = serde_json::from_value(serde_json::json!({
+            "title": "连续性随机变量的分布函数一定连续。", "options": "对\n错", "type": "judgement"
+        })).unwrap();
+        let mut row = QuestionMatch {
+            id: 1139, question: request.title.clone(), options: request.options.clone(),
+            answer: String::new(), question_type: request.query_type.clone(), is_ai: true,
+            is_pending_correction: false, score: 1.0, title_similarity: 1.0,
+        };
+        for verdict in [r#"{"same":false}"#, r#"{"same":true,"matched_id":42}"#] {
+            row.answer = verdict.into();
+            assert_eq!(answer_for_local_match(&row, &request), None);
+            assert_eq!(super::homework_bank_answer(&row, &request), None);
+        }
+        for answer in ["对", "错"] {
+            row.answer = answer.into();
+            assert_eq!(answer_for_local_match(&row, &request).as_deref(), Some(answer));
+            assert_eq!(super::homework_bank_answer(&row, &request).as_deref(), Some(answer));
+        }
+    }
+
+    #[test]
+    fn issue_70_verdict_is_neither_a_true_nor_a_false_answer() {
+        let request: QueryRequest = serde_json::from_value(serde_json::json!({
+            "title": "连续性随机变量的分布函数一定连续。", "options": "对\n错", "type": "judgement"
+        })).unwrap();
+        for verdict in [r#"{"same":false}"#, r#"{"same":true,"matched_id":42}"#, r#"{"answer":"{\"same\":false}"}"#] {
+            let (status, response) = super::prepare_model_answer(verdict, &request).unwrap_err();
+            assert_eq!(status, 502);
+            assert_ne!(response.code, 1);
+            assert!(response.data.is_none());
+        }
+        for answer in ["对", "错", "正确", "错误", "true", "false"] {
+            let response = serde_json::json!({"answer":answer}).to_string();
+            assert_eq!(super::prepare_model_answer(&response, &request).unwrap(), answer);
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_70_late_comparison_cannot_complete_the_answer_waiter() {
+        use crate::logger::{RequestLogger, SSEEvent};
+        let logger = RequestLogger::new(4);
+        let mut events = logger.subscribe();
+        let verdict = r#"{"same":false}"#;
+        let answer = r#"{"answer":"对"}"#;
+        let callbacks = async {
+            let SSEEvent::ModelCallRequest(check) = events.recv().await.unwrap() else { panic!() };
+            assert_ne!(check.request_id, "1139");
+            logger.send_model_call_response(check.request_id, verdict.into(), None, true);
+            logger.send_model_call_response("1139".into(), answer.into(), None, true);
+        };
+        // Poll both waiters before delivering the late comparison, then the real answer.
+        let (check, result, ()) = tokio::join!(biased;
+            super::request_same_question_check(&logger, None, "1139", "compare".into()),
+            logger.wait_for_model_response("1139".into(), 5, 5),
+            callbacks,
+        );
+        assert_eq!(check.unwrap(), verdict);
+        assert_eq!(result.unwrap(), answer);
+    }
+
+    #[test]
     fn homework_bank_binds_stored_labels_to_current_text_and_rejects_ambiguity() {
         let mut row = super::QuestionMatch {
             id: 1, question: "请选择".into(), options: Some("A. 甲\nB. 乙 选项".into()),
@@ -248,6 +310,50 @@ mod image_question_tests {
             suggestion_title: suggestion_title.map(str::to_string),
             suggestion_options: suggestion_options.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn issue_70_restores_observed_image_answers_before_storage() {
+        // The export contains original questions and observed answers. The OCS
+        // suggestion fields are reconstructed, and all image URLs use a test host.
+        #[derive(serde::Deserialize)]
+        struct Case {
+            source_ids: Vec<u32>,
+            image_count: usize,
+            request: QueryRequest,
+            answers: std::collections::BTreeMap<String, String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../testdata/answer/issue-70-image-questions.json"
+        )).unwrap();
+        assert_eq!(cases.len(), 7);
+        for mut case in cases {
+            case.request.images = Some(vec!["data:image/png;base64,AAA".into(); case.image_count]);
+            for (observed, expected) in case.answers {
+                let response = serde_json::json!({"answer": observed}).to_string();
+                assert_eq!(
+                    super::prepare_model_answer(&response, &case.request).unwrap(),
+                    expected,
+                    "source rows {:?}, answer {observed}", case.source_ids,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restores_only_converted_images_across_whitespace_and_preserves_conflicts() {
+        let mut request = make_request(
+            "https://a.com/failed.png https://b.com/one.png",
+            Some(" https://b.com/one.png\r\nhttps://c.com/two.png "),
+            Some(vec!["data:image/png;base64,AAA", "data:image/png;base64,BBB"]),
+            Some("https://a.com/failed.png [图片1]"),
+            Some("[图片1]\n[图片2]"),
+        );
+        let answer = "[图片2]###[图片1]";
+        assert_eq!(restore_image_placeholders(answer, &request),
+            "https://c.com/two.png###https://b.com/one.png");
+        request.suggestion_title = Some("https://a.com/failed.png [图片2]".into());
+        assert_eq!(restore_image_placeholders(answer, &request), answer);
     }
 
     #[test]
