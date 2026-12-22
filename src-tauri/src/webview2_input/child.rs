@@ -388,28 +388,28 @@ mod tests {
     #[test]
     fn allows_an_actual_https_site_not_an_opaque_origin_or_suffix_lookalike() {
         let root = site(
-            "https://mooc1.chaoxing.com/ananas2/index",
-            "https://mooc1.chaoxing.com",
+            "https://courses.example.com/course/index",
+            "https://courses.example.com",
         )
         .unwrap();
         assert_eq!(
             site(
-                "https://mooc2-ans.chaoxing.com/mooc2-ans/chapter/test/home",
-                "https://mooc2-ans.chaoxing.com"
+                "https://course-quiz.example.com/chapter/test/home",
+                "https://course-quiz.example.com"
             ),
             Some(root.clone())
         );
         for (url, origin) in [
-            ("https://mooc1.chaoxing.com/", "null"),
-            ("https://mooc1.chaoxing.com/", "https://mooc2.chaoxing.com"),
-            ("http://mooc1.chaoxing.com/", "http://mooc1.chaoxing.com"),
+            ("https://courses.example.com/", "null"),
+            ("https://courses.example.com/", "https://quiz.example.com"),
+            ("http://courses.example.com/", "http://courses.example.com"),
             (
-                "https://mooc1.chaoxing.com:8443/",
-                "https://mooc1.chaoxing.com:8443",
+                "https://courses.example.com:8443/",
+                "https://courses.example.com:8443",
             ),
             (
-                "https://name@mooc1.chaoxing.com/",
-                "https://mooc1.chaoxing.com",
+                "https://name@courses.example.com/",
+                "https://courses.example.com",
             ),
             ("https://127.0.0.1/", "https://127.0.0.1"),
         ] {
@@ -417,8 +417,8 @@ mod tests {
         }
         assert_ne!(
             site(
-                "https://chaoxing.com.other.org/",
-                "https://chaoxing.com.other.org"
+                "https://example.com.other.org/",
+                "https://example.com.other.org"
             ),
             Some(root)
         );

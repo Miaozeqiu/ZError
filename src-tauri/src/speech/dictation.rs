@@ -200,19 +200,19 @@ mod tests {
             rate: 16000,
             ..Default::default()
         };
-        let mut words = ["帮我", "帮我打开学习通", "查看作业"].into_iter();
+        let mut words = ["帮我", "帮我打开课程表", "查看作业"].into_iter();
         let mut decode = |_: i32, _: &[f32]| words.next().unwrap().to_owned();
         session.samples.extend(vec![0.08; 16000]);
         assert_eq!(session.update(&mut decode, true).as_deref(), Some("帮我"));
         session.samples.extend(vec![0.; 16000]);
         assert_eq!(
             session.update(&mut decode, true).as_deref(),
-            Some("帮我打开学习通")
+            Some("帮我打开课程表")
         );
         session.samples.extend(vec![0.09; 16000]);
         assert_eq!(
             session.finish(&mut decode).unwrap(),
-            "帮我打开学习通，查看作业"
+            "帮我打开课程表，查看作业"
         );
         assert!(words.next().is_none());
     }
