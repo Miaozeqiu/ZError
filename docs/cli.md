@@ -184,6 +184,20 @@ node scripts/test-cli-skills.mjs /绝对路径/zerror-cli
 
 构建时 Tauri 自动编译并打包额外的 `zerror-cli` Cargo binary。它独立于 GUI 主库，不加载 CEF。macOS、Windows 和 Linux 使用相同协议，仍需各平台安装包与桌面环境来运行对应浏览器功能。
 
+### Windows 多账号联调
+
+Windows 调试版支持用 `ZERROR_DEV_PROFILE` 同时运行多个独立实例。先启动一次 `npm run tauri:dev` 提供前端，再在各自的 PowerShell 窗口中指定不同名称，启动同一次构建生成的桌面端和 CLI。
+
+```powershell
+$env:ZERROR_DEV_PROFILE = 'teacher-1'
+$bin = Resolve-Path .\src-tauri\target\debug
+Start-Process -FilePath "$bin\zerror.exe" -WindowStyle Hidden
+& "$bin\zerror-cli.exe" --no-start status
+& "$bin\zerror-cli.exe" --no-start accounts list
+```
+
+名称只允许 1 至 40 个小写英文字母、数字或连字符。主界面、网页、凭据库、题库和 CLI 连接文件按名称分别保存在 `%LOCALAPPDATA%\ZError\dev-profiles\profile-名称`。同名实例重启后仍可使用原数据。各实例单独配置模型和网站账号，使用同一配置的调试版 CLI 和 `--no-start`，可避免误操作普通实例。正式版不读取这个变量。调试用的共享网页命令队列在独立实例中停用。
+
 ## 代码边界
 
 `src/services/cli/contracts.ts` 定义 schema 并推导参数类型，`commands.ts` 只负责完整的处理函数注册、请求验证与调度，领域实现位于 `handlers/`。配置写入由原有设置、模型和账号管理器持有，统一经过 `security/documentPersistence.ts`；CLI 不再另行读写这些文档。模型回合和 CLI 直接调用工具共用 `agent/chatToolContextFactory.ts`。

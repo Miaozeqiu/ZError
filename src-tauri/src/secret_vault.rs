@@ -88,6 +88,10 @@ fn root() -> PathBuf {
 
 #[cfg(not(test))]
 fn root() -> PathBuf {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(path) = crate::dev_profile::root() {
+        return path;
+    }
     #[cfg(windows)]
     let home = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

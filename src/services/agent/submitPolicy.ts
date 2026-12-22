@@ -1,5 +1,6 @@
 import { requestAgentApproval } from './agentApproval'
 import { getAgentPolicy } from './agentPolicy'
+import { submissionTitle } from './submissionTitle'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
 import { browserDocuments, type BrowserDocument } from '../browser/documents'
 import { callProtocol } from '../browser/protocol'
@@ -165,7 +166,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   } else {
     if (check || (policy.submit === 'allow' && policy.permissionMode !== 'strict')) return
     if (!submission) return
-    if (policy.permissionMode === 'strict') return refused('严格模式禁止直接提交作业')
+    if (policy.permissionMode === 'strict') return refused('严格模式禁止本次提交操作')
   }
   if (!signal || !sessionId) return refused('此操作需要在对话中确认')
   const before = await scopeIdentity(input)
@@ -182,7 +183,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
       sessionId,
       kind: agreement ? 'agreement' : 'submit',
       signal: abort.signal,
-      title: agreement ? '同意勾选登录协议？' : '确认提交作业？',
+      title: agreement ? '同意勾选登录协议？' : submissionTitle(target.label),
       detail: agreement ? [websitePrimaryHost(url), target.label.replace(/\s+/g, ' ').slice(0, 180)].join(' · ') : [
         websitePrimaryHost(url),
         target.label.slice(0, 80) || '未能判明的按钮',

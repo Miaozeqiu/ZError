@@ -354,6 +354,13 @@ function __zeScanFrame(win, path){
   __zeAssignNth(refs);
   return refs;
 }
+// Rich-text editors put their entire bootstrap script in iframe.src. Keep
+// the frame's identity, but never put inline payloads in a page observation.
+function __zeFrameSrc(value){
+  var src = String(value || '').trim();
+  var scheme = /^(javascript|data):/i.exec(src);
+  return scheme ? scheme[1].toLowerCase() + ':' : src;
+}
 function __zeWalkFrames(win, path, depth, buckets, frames){
   if (depth > 4 || frames.length >= 40) return;
   if (!__zeFrameShown(win)) return;
@@ -372,7 +379,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
     try { id = fe.id || ''; } catch (eId) {}
     try { name = fe.name || ''; } catch (eName) {}
     try { mid = fe.getAttribute('mid') || fe.getAttribute('data-mid') || ''; } catch (eMid) {}
-    try { srcAttr = fe.getAttribute('src') || ''; } catch (eSrc) {}
+    try { srcAttr = __zeFrameSrc(fe.getAttribute('src')); } catch (eSrc) {}
     var label = mid || id || name || '';
     var shown = false;
     try { shown = __zePainted(fe); } catch (ePaint) {}
@@ -385,7 +392,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
       child = fe.contentWindow;
       href = String((child && child.location && child.location.href) || '');
     } catch (eCross) { cross = true; }
-    var src = href || srcAttr;
+    var src = __zeFrameSrc(href || srcAttr);
     if (!child || cross) {
       frames.push({ path: childPath, id: id, mid: mid, name: name, src: src || srcAttr, cross: true, hidden: false });
       continue;
@@ -524,13 +531,17 @@ async function readProtectedSnapshot(browserId: string, control?: { expectedEpoc
     }
     if (result.truncated !== true) break
   }
-  return { url: document.url, title: '', captcha, iframes: [], refs, snapshot: formatAriaSnapshot(refs), protectedSnapshot: true }
+  return { url: document.url, title: '', captcha, iframes: [], frames: [], framesCapped: false, refs, snapshot: formatAriaSnapshot(refs), protectedSnapshot: true }
 }
 
 const isProtectedDocumentError = (error: unknown) =>
   String(error instanceof Error ? error.message : error).includes('当前登录文档已填写敏感凭据')
 
-export const readPageSnapshot = async (browserId: string, options: { gen?: number; controlEpoch?: number } = {}) => {
+export const readPageSnapshot = async (browserId: string, options: {
+  gen?: number
+  controlEpoch?: number
+  frameQuery?: { frame?: string; maxFrames: number }
+} = {}) => {
   const generation = options.gen ?? beginPageSnap(browserId)
   const control = options.controlEpoch == null ? undefined : { expectedEpoch: options.controlEpoch }
   let raw: Record<string, unknown>
@@ -579,16 +590,27 @@ export const readPageSnapshot = async (browserId: string, options: { gen?: numbe
       hidden: Boolean(row.hidden),
     }
   }).filter((item) => item.src || item.path)
+  // DOM paths and HTML ids are hints only. Ask the host for actual CDP document
+  // identities before publishing this snapshot or updating its reference cache.
+  const identities = options.frameQuery && options.frameQuery.maxFrames > 0 && iframes.length
+    ? await callProtocol(browserId, 'frame_identities', { ...options.frameQuery, url: String(raw.url || '') }, control)
+    : null
+  const frames = (Array.isArray(identities?.frames) ? identities.frames : []).map(item => {
+    const row = asObject(item)
+    return { ...documentRecord(row), framePath: String(row.framePath || ''), name: String(row.name || '') }
+  })
   const page = {
     url: String(raw.url || ''),
     title: String(raw.title || ''),
     captcha: Boolean(raw.captcha),
     iframes,
+    frames,
+    framesCapped: identities?.framesCapped === true,
     refs,
     snapshot: formatAriaSnapshot(refs, iframes),
   }
   if (!rememberPageSnap(browserId, page, generation)) {
-    return { ...page, refs: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
+    return { ...page, refs: [], frames: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
   }
   rememberPageRefs(browserId, refs)
   return page

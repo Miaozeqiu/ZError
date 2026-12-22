@@ -143,6 +143,8 @@ const isTauriHost = () => Boolean(
 )
 
 export const startCursorBridge = () => {
+  // The legacy development inbox is shared. Isolated instances use their own authenticated CLI only.
+  if ('__ZERROR_DEV_PROFILE__' in window) return
   if (pollTimer) return
   if (!isTauriHost()) {
     postDebugFile('bridge-boot', 'txt', `skip-non-tauri ${new Date().toISOString()} ${window.location.href}\n`)

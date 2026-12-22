@@ -19,6 +19,10 @@ pub struct Endpoint {
 }
 
 pub fn directory() -> Result<PathBuf, String> {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(path) = crate::dev_profile::root() {
+        return Ok(path.join("cli"));
+    }
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)

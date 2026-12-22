@@ -26,6 +26,8 @@ mod macos_wheel;
 pub mod commands;
 pub mod cli;
 pub mod database;
+#[cfg(all(windows, debug_assertions))]
+mod dev_profile;
 pub mod logger;
 #[cfg(target_os = "linux")]
 mod linux_elevation;
@@ -377,8 +379,19 @@ pub fn run() {
                     use windows::Win32::UI::WindowsAndMessaging::{
                         FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
                     };
-                    let _mutex = CreateMutexW(None, false, w!("Global\\ZError_SingleInstance"));
+                    #[cfg(debug_assertions)]
+                    let profile_mutex = crate::dev_profile::root().map(|root| {
+                        windows::core::HSTRING::from(format!("Local\\ZError_{}", root.file_name().unwrap().to_string_lossy()))
+                    });
+                    let name = w!("Global\\ZError_SingleInstance");
+                    #[cfg(debug_assertions)]
+                    let name = profile_mutex.as_ref().map_or(name, |v| windows::core::PCWSTR(v.as_ptr()));
+                    let _mutex = CreateMutexW(None, false, name);
                     let err = GetLastError();
+                    #[cfg(debug_assertions)]
+                    if profile_mutex.is_some() && (_mutex.is_err() || err.0 == ERROR_ALREADY_EXISTS.0) {
+                        return Err("调试配置已打开或无法锁定".into());
+                    }
                     if err.0 == ERROR_ALREADY_EXISTS.0 && !elevated_arg {
                         let hwnd = FindWindowW(None, w!("ZError"));
                         if hwnd.0 != 0 {
@@ -388,10 +401,8 @@ pub fn run() {
                         std::process::exit(0);
                     }
                 }
-                let username =
-                    crate::database::get_username().unwrap_or_else(|_| "Administrator".to_string());
-                let base_dir = format!("C:\\Users\\{}\\AppData\\Local\\ZError", username);
-                let db_path = format!("{}\\airesponses.db", base_dir);
+                let db_path = crate::database::conn::get_db_path();
+                let base_dir = std::path::Path::new(&db_path).parent().ok_or("数据库路径无效")?;
 
                 let mut need_elevation = false;
                 if let Err(e) = std::fs::create_dir_all(&base_dir) {
@@ -408,6 +419,10 @@ pub fn run() {
                 }
 
                 if need_elevation && !elevated_arg {
+                    #[cfg(debug_assertions)]
+                    if crate::dev_profile::root().is_some() {
+                        return Err("调试配置数据库初始化失败".into());
+                    }
                     match crate::commands::spawn_elevated_self() {
                         Ok(_) => {
                             std::process::exit(0);
@@ -499,6 +514,14 @@ pub fn run() {
                             windows_backdrop::apply(&window);
                         }
                     });
+                #[cfg(all(windows, debug_assertions))]
+                let builder = if let Some(profile) = crate::dev_profile::root() {
+                    builder.data_directory(profile.join("shell"))
+                        .title(format!("ZError ({})", profile.file_name().unwrap().to_string_lossy()))
+                        .initialization_script("window.__ZERROR_DEV_PROFILE__ = true")
+                } else {
+                    builder
+                };
                 let built = builder.build();
                 #[cfg(windows)]
                 if let Ok(ref window) = built {

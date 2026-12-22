@@ -428,9 +428,15 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
   // 普通读取也参与版本控制：后台读取晚于用户接管或新快照返回时，不能恢复旧引用。
   const gen = opts.gen ?? beginPageSnap(id)
   try {
-    if ((await browserCapabilities()).snapshotViaScript) {
-      const page = await readPageSnapshot(id, { gen, controlEpoch: opts.controlEpoch })
-      return { ...page, refs: publicRefs(page.refs), frames: [], preferredFrame: null, framesCapped: false }
+    const capabilities = await browserCapabilities()
+    if (capabilities.snapshotViaScript) {
+      const page = await readPageSnapshot(id, {
+        gen, controlEpoch: opts.controlEpoch,
+        frameQuery: capabilities.scriptFrameIdentities
+          ? { frame: opts.frame, maxFrames: opts.acted ? 2 : (opts.maxFrames ?? 8) }
+          : undefined,
+      })
+      return { ...page, refs: publicRefs(page.refs), preferredFrame: null }
     }
     const { callProtocol } = await import('./protocol')
     const cdp = asObject(await callProtocol(id, 'snapshot', {

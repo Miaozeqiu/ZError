@@ -135,7 +135,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const css = cssSelectorFromArgs(ref, selector)
     const nth = Number(args.nth) > 0 ? Number(args.nth) : undefined
     const frame = String(args.frame || '').trim() || undefined
-    const missHint = () => formatMissRefsHint(browserId, 'click')
+    const missHint = () => frame ? '请重新核对目标子框与其中的控件，不要改点顶层同名控件。' : formatMissRefsHint(browserId, 'click')
     const runClick = async (locator: BrowserLocator) => {
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
       const acted = args.button === 'right' || args.click_count === 2
@@ -228,7 +228,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const css = cssSelectorFromArgs(ref, selector)
     const nth = Number(args.nth) > 0 ? Number(args.nth) : undefined
     const frame = String(args.frame || '').trim() || undefined
-    const missHint = () => formatMissRefsHint(browserId, 'fill')
+    const missHint = () => frame ? '请重新核对目标子框与其中的输入框，不要改填顶层同名输入框。' : formatMissRefsHint(browserId, 'fill')
     const runFill = async (locator: BrowserLocator) => {
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
       if (secret) return JSON.stringify(await callProtocol(browserId, 'fill_secret', { locator: target, secret_ref: secret }))

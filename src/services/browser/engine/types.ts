@@ -73,6 +73,8 @@ export type ActCandidate = {
 
 export type ActResult = {
   ok: boolean
+  /** True once a native action may have changed the page, even when verification fails. */
+  dispatched?: boolean
   error?: string
   reason?: ActReason
   text?: string

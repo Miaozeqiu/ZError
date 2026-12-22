@@ -4,6 +4,8 @@ mod evaluation_linux;
 pub use evaluation::*;
 mod protocol;
 mod documents;
+#[cfg(any(windows, test))]
+pub(crate) mod windows_frames;
 #[cfg(target_os = "macos")]
 pub(crate) use documents::cdp_frame_url;
 mod pointer;
@@ -141,6 +143,12 @@ pub(crate) fn find_browser(app: &AppHandle, id: &str) -> Result<tauri::Webview, 
 }
 
 fn shared_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+  #[cfg(all(windows, debug_assertions))]
+  if let Some(profile) = crate::dev_profile::root() {
+    let dir = profile.join("browser");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("创建浏览器数据目录失败: {err}"))?;
+    return Ok(dir);
+  }
   let dir = app
     .path()
     .app_data_dir()
@@ -908,6 +916,7 @@ pub fn browser_capabilities() -> serde_json::Value {
     "nativeGtkInput": cfg!(target_os = "linux"),
     "nativeAppKitHover": cfg!(target_os = "macos") && !cef,
     "snapshotViaScript": !cef,
+    "scriptFrameIdentities": cfg!(windows),
     "pageScriptActions": !cef,
     "cdpInput": cfg!(windows),
   })
@@ -1406,6 +1415,18 @@ async fn dispatch_browser_protocol(
       }
       Err("当前浏览器引擎不支持安全凭据填写".into())
     }
+    #[cfg(windows)]
+    "frame_identities" | "frame_eval" => {
+      let _operation = crate::webview2_secrets::lock(&id).await;
+      crate::secret_browser::guard(&app, &id).await?;
+      let view = find_browser(&app, &id)?;
+      if op == "frame_identities" {
+        windows_frames::identities(&view, &args).await
+      } else {
+        windows_frames::evaluate(&view, &args).await
+      }
+    }
+    #[cfg(not(windows))]
     "frame_eval" => {
       crate::secret_browser::guard(&app, &id).await?;
       #[cfg(target_os = "macos")]

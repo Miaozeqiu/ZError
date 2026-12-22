@@ -39,6 +39,52 @@ it('系统 WebView 的页面快照包含控件和可用引用，沿用调用者�
   expect(invoke.mock.calls.some(([name]) => name === 'browser_protocol')).toBe(false)
 })
 
+it('WebView2 保留脚本快照，并从宿主取得可用于跨域子框读取的真实文档身份', async () => {
+  const frame = { frameId: 'cdp-id', loaderId: 'cdp-loader', name: 'frame_content', framePath: '0', url: 'https://child.example/course' }
+  const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+  dom.window.document.body.insertAdjacentHTML('beforeend', '<iframe id="frame_content" src="https://child.example/course"></iframe>')
+  // jsdom exposes unloaded cross-origin documents. Model the browser's access check.
+  const iframe = dom.window.document.querySelector('iframe')!
+  const frameWindow = iframe.contentWindow!
+  Object.defineProperty(iframe, 'contentWindow', {
+    value: { get location() { throw new dom.window.DOMException('Blocked cross-origin access', 'SecurityError') },
+      close: () => frameWindow.close() },
+  })
+  invoke.mockImplementation(async (command, args) => {
+    if (command === 'browser_capabilities') return { snapshotViaScript: true, scriptFrameIdentities: true }
+    if (command === 'browser_eval') return JSON.stringify(dom.window.eval(args.script))
+    if (command === 'browser_protocol' && args.op === 'frame_identities') return { frames: [frame], framesCapped: true }
+    throw new Error(command)
+  })
+  const page = await readBrowserPage('windows', { controlEpoch: 7, maxFrames: 1 })
+  expect(page.snapshot).toContain('测试按钮')
+  expect(page.iframes).toMatchObject([{ id: 'frame_content' }])
+  expect(page.frames).toEqual([frame])
+  expect(page.framesCapped).toBe(true)
+  expect(invoke).toHaveBeenCalledWith('browser_protocol', expect.objectContaining({
+    id: 'windows', op: 'frame_identities', expectedEpoch: 7,
+    args: expect.objectContaining({ url: 'https://fixture.example/', maxFrames: 1 }),
+  }))
+  expect((await readBrowserPage('windows', { maxFrames: 0 })).frames).toEqual([])
+  expect(invoke.mock.calls.filter(([name]) => name === 'browser_protocol')).toHaveLength(1)
+})
+
+it('子框身份返回前已发生页面切换时，旧快照与身份都不再可用', async () => {
+  const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+  const { invalidatePageSnap, cachedPageSnap } = await import('../../src/services/browser/engine/pageSnap')
+  invoke.mockImplementation(async command => {
+    if (command === 'browser_capabilities') return { snapshotViaScript: true, scriptFrameIdentities: true }
+    if (command === 'browser_eval') return JSON.stringify({ url: 'https://fixture.example/', iframes: [{ path: '0', id: 'frame_content' }] })
+    if (command === 'browser_protocol') {
+      invalidatePageSnap('changed')
+      return { frames: [{ frameId: 'old', loaderId: 'gone', url: 'https://child.example/' }] }
+    }
+    throw new Error(command)
+  })
+  expect(await readBrowserPage('changed')).toMatchObject({ frames: [], refs: [], error: expect.stringContaining('过期') })
+  expect(cachedPageSnap('changed')).toBeNull()
+})
+
 it('点击只派发一次，填写保留中文和引号并触发页面事件', async () => {
   const { clickByLocator, fillByLocator } = await import('../../src/services/browser/engine/act')
   let clicks = 0, changes = 0

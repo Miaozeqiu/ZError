@@ -6,7 +6,7 @@ vi.mock('../../src/services/browser/eval', async importOriginal => ({
 }))
 vi.mock('../../src/services/browser/protocol', () => ({ callProtocol }))
 vi.mock('../../src/services/browser/capabilities', () => ({
-  browserCapabilities: async () => ({ snapshotViaScript: true }),
+  browserCapabilities: async () => ({ snapshotViaScript: true, scriptFrameIdentities: true }),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue(null) }))
 

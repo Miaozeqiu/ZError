@@ -24,6 +24,16 @@ it('routes Windows clicks and typing through native input even when script snaps
   expect(invoke.mock.calls.filter(([command]) => command === 'browser_protocol').map(([,args]) => args.args.op)).toEqual(['click', 'fill'])
 })
 
+it('keeps dispatched native input uncertain if navigation interrupted verification', async () => {
+  invoke.mockImplementation(async command => command === 'browser_capabilities' ? { cdpInput: true }
+    : { ok: false, dispatched: true, reason: 'invalid', error: '页面文档已变化，请重新读取后操作' })
+  const { fillByLocator } = await import('../../src/services/browser/engine/act')
+  const result = await fillByLocator('win', { by: 'css', value: '#title', frame: 'editor' }, '测试标题')
+  expect(result).toMatchObject({ ok: false, dispatched: true, reason: 'unstable', retry: false })
+  expect(result.requiresRefresh).not.toBe(true)
+  expect(invoke.mock.calls.filter(([command]) => command === 'browser_protocol')).toHaveLength(1)
+})
+
 it('does not retry or execute a page script after an uncertain native write', async () => {
   invoke.mockImplementation(async command => {
     if (command === 'browser_capabilities') return { cdpInput: true, pageScriptActions: true }

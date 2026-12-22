@@ -76,6 +76,19 @@ it('普通导航、输入、选择选项和只读脚本不打扰用户', async (
   expect(io.dispatch).toHaveBeenCalledTimes(3)
   expect(io.approve).not.toHaveBeenCalled()
 })
+it.each([
+  ['创建课程', '确认创建课程？'],
+  ['加入课程', '确认加入课程？'],
+  ['提交作业', '确认提交作业？'],
+  ['确定', '确认本次网页操作？'],
+])('通用点击确认卡使用实际操作「%s」，拒绝后不派发', async (text, title) => {
+  io.document.url = 'https://academy.example/lessons'
+  const result = await checkSubmission(input('browser_click_text', { text, effect: 'submit' }))
+  expect(io.approve).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'submit', title, detail: expect.stringContaining(text),
+  }))
+  expect(JSON.parse(result!)).toMatchObject({ denied: true, dispatched: false })
+})
 it('作业列表只放行普通导航，作答页、提交提示和显式提交仍须确认', async () => {
   io.label = '去作业'
   io.document.url = 'https://academy.example/homework'

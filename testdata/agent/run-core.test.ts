@@ -241,6 +241,16 @@ describe('durable task lifecycle', () => {
     expect(snapshot.operations[0]).toMatchObject({ browserId: 'target', state: 'not_completed' })
     expect(act).not.toHaveBeenCalled()
   })
+  it('prefers the dispatch receipt over a later stale or missing-element error', async () => {
+    const test = setup()
+    await test.controller.execute(call('hidden', 'browser_click'), async () => '{"ok":false,"reason":"hidden","dispatched":false}')
+    expect(test.read().operations.at(-1)?.state).toBe('not_completed')
+    await test.controller.execute(call('sent', 'browser_type'), async () => '{"ok":false,"reason":"invalid","requiresRefresh":true,"dispatched":true}')
+    expect(test.read().operations.at(-1)?.state).toBe('uncertain')
+    const replay = vi.fn()
+    expect(JSON.parse(await test.controller.execute(call('retry', 'browser_type'), replay)).reason).toBe('verification_required')
+    expect(replay).not.toHaveBeenCalled()
+  })
   it('failed read-only eval does not fence subsequent actions, but unknown scripts still do', async () => {
     const test = setup()
     await expect(test.controller.execute(call('read', 'browser_eval', { script: 'document.title' }), async () => { throw new Error('timeout') })).rejects.toThrow('timeout')

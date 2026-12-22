@@ -37,6 +37,20 @@ describe('网站运行包的填写和提交', () => {
     })
   })
 
+  it.each([
+    ['建课', '确认建课？'],
+    ['加入 课程', '确认加入课程？'],
+    ['提交', '确认本次网页操作？'],
+  ])('网站提交确认卡依据页面控件「%s」显示操作，拒绝后不点击', async (text, title) => {
+    protocol.mockResolvedValueOnce({ ok: true, nodes: [{ text, tag: 'button', selector: '.submit', index: 1, visible: true }] })
+    approval.mockResolvedValueOnce(false)
+    expect(await run(submit)).toMatchObject({ denied: true, dispatched: false })
+    expect(approval).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'submit', websiteSubmission: true, title, detail: expect.stringContaining(text),
+    }))
+    expect(protocol.mock.calls.some(([, , args]) => args.action === 'click')).toBe(false)
+  })
+
   it('批量填写遇到提交控件即停止，并报告已填写的数量', async () => {
     expect(await run({ host, document, action: 'edit', edits: [
       { action: 'click', selector: '.answer' },

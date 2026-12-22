@@ -1,4 +1,4 @@
-(function (loc) {
+(function (loc, documentOnly = false) {
   const fail = reason => ({ reason });
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
   const label = el => compact(el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id=>el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim() || el.labels?.[0]?.textContent || el.getAttribute('placeholder') || el.textContent);
@@ -13,7 +13,8 @@
       for (let i=0;i<win.frames.length;i++) walk(win.frames[i], path ? path+'/'+i : String(i), depth+1);
     } catch {}
   }
-  walk(window, '', 0);
+  if (documentOnly) docs.push(documentOnly === true ? document : documentOnly);
+  else walk(window, '', 0);
   let pool = [];
   for (const doc of docs) {
     let nodes;

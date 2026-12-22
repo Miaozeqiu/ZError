@@ -183,7 +183,9 @@ export const createRunController = (input: {
       const current = run.operations.find(item => item.id === operationId)
       if (current) {
         // Only explicit non-dispatch receipts are safe; all ambiguous failures must be observed.
-        const rejected = !result.clickDispatched && (result.denied === true || result.requiresRefresh === true || result.userTakeover === true || /^(not_found|ambiguous|disabled|covered|invalid|stale|verification_required)$/.test(result.reason || ''))
+        const rejected = !result.clickDispatched && result.dispatched !== true &&
+          (result.dispatched === false || result.denied === true || result.requiresRefresh === true || result.userTakeover === true ||
+            /^(not_found|ambiguous|disabled|covered|invalid|stale|verification_required)$/.test(result.reason || ''))
         // 模型请求仍需权限和持久化检查点。收到生成结果后，网页上没有需要另行核对的操作。
         if (generatesText) current.state = failed ? 'not_completed' : 'verified'
         else current.state = failed ? (rejected ? 'not_completed' : 'uncertain') : 'dispatched'

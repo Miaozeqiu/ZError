@@ -5,6 +5,7 @@ export type BrowserCapabilities = {
   secureFillInFrames: boolean
   audioMute: boolean
   snapshotViaScript: boolean
+  scriptFrameIdentities?: boolean
   pageScriptActions: boolean
   cdpInput: boolean
   nativeGtkInput: boolean
@@ -22,6 +23,7 @@ export const browserCapabilities = async (): Promise<BrowserCapabilities> => {
     secureFillInFrames: raw?.secureFillInFrames === true,
     audioMute: raw?.audioMute === true,
     snapshotViaScript: raw?.snapshotViaScript === true,
+    scriptFrameIdentities: raw?.scriptFrameIdentities === true,
     pageScriptActions: raw?.pageScriptActions === true,
     cdpInput: raw?.cdpInput === true,
     nativeGtkInput: raw?.nativeGtkInput === true,

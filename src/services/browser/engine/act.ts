@@ -30,6 +30,10 @@ const REASON_TEXT: Record<ActReason, string> = {
 const asResult = (raw: unknown): ActResult => {
   const row = asObject(raw)
   const stale = /Node with given id does not belong to the document|No node with given id|Could not find node with given|Cannot find context with specified id|目标 frame .*已(更换|移除)|快照节点已移除|页面文档已变化/i.test(String(row.error || ''))
+  if (!row.ok && row.dispatched === true) return {
+    ok: false, dispatched: true, retry: false, reason: 'unstable',
+    error: String(row.error || '操作已发出，尚未核实网页结果。请先读取原页面，不要重复操作。'),
+  }
   if (!row.ok && stale) return {
     ok: false, reason: 'invalid', retry: false, requiresRefresh: true,
     error: '快照节点与当前文档不匹配（文档已更换或节点已失效），旧 ref 不再可用。请根据新快照重新定位后继续。',
@@ -44,6 +48,7 @@ const asResult = (raw: unknown): ActResult => {
   const retry = row.retry == null ? isRetryableReason(reason || 'not_found') : row.retry !== false
   return {
     ok: Boolean(row.ok),
+    ...(typeof row.dispatched === 'boolean' ? { dispatched: row.dispatched } : {}),
     error: row.error ? String(row.error) : undefined,
     reason: reason || undefined,
     text: row.text ? String(row.text) : undefined,
@@ -67,6 +72,7 @@ const finish = (result: ActResult, locator: BrowserLocator): ActResult => {
     return {
       ok: true,
       text: result.text,
+      ...(result.dispatched != null ? { dispatched: result.dispatched } : {}),
       frameId: result.frameId,
       loaderId: result.loaderId,
       password: result.password,
@@ -91,6 +97,7 @@ const finish = (result: ActResult, locator: BrowserLocator): ActResult => {
   return {
     ok: false,
     reason,
+    ...(result.dispatched != null ? { dispatched: result.dispatched } : {}),
     error: `${result.error || REASON_TEXT[reason] || '操作失败'}：${where}${hint}${also}`,
     cover: result.cover,
     candidates: result.candidates,
@@ -261,7 +268,7 @@ export const actOnBrowser = async (
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? ACT_TIMEOUT_MS))
   const caps = await browserCapabilities()
   if (caps.cdpInput) {
-    return finish(asResult(await callProtocol(id, 'native_input', { op: input.op, locators: tried, text: input.text, timeout }).catch(error => ({ ok: false, retry: false, error: String(error) }))), locator)
+    return finish(asResult(await callProtocol(id, 'native_input', { op: input.op, locators: tried, text: input.text, timeout }).catch(error => ({ ok: false, reason: 'unstable', retry: false, error: String(error) }))), locator)
   }
   try {
     if (caps.nativeAppKitHover && input.op === 'hover') {

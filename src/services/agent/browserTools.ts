@@ -87,12 +87,12 @@ const typedResult = (
   missHint = '',
 ) => {
   const body = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
-  if (raw == null) return JSON.stringify({ ok: false, error: '填写没有回执，再填一次', filled: false })
+  if (raw == null) return JSON.stringify({ ok: false, reason: 'unstable', error: '未收到填写回执，请先核对原输入框。', filled: false })
   if (body.ok === false) {
     return JSON.stringify({
       ...body,
       filled: false,
-      hint: missHint || (body.hint ? String(body.hint) : undefined),
+      hint: body.dispatched === true ? '请在原页面核实填写结果，不要重复填写。' : missHint || (body.hint ? String(body.hint) : undefined),
     })
   }
   const password = Boolean(check?.password || body.password)

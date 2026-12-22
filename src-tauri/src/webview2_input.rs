@@ -5,6 +5,7 @@ use zeroize::Zeroizing;
 
 const LOCATE: &str = include_str!("webview2_input.js");
 const STALE: &str = "页面文档已变化，请重新读取后操作";
+mod child;
 
 async fn cdp(view: &Webview, method: &'static str, args: Value) -> Result<Value, String> {
     crate::webview2::call(
@@ -201,6 +202,7 @@ pub(crate) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
         let result = dispatch_once(app, id, args).await?;
         if result["ok"] == true
             || result["dispatched"] == true
+            || result["retry"] == false
             || !matches!(
                 result["reason"].as_str(),
                 Some("not_found" | "hidden" | "covered" | "unstable")
@@ -241,6 +243,15 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         crate::secret_browser::guard(app, id).await?;
     }
     let doc = frame(&view).await?;
+    // Explicit child inputs bind one document once. Never poll a hint across a
+    // navigation, retry a dispatched write, or fall back to an unrelated locator.
+    if matches!(op, "click" | "fill") && locators.iter().any(|loc| child::requested(loc, &doc)) {
+        if locators.len() != 1 {
+            return Err("子框输入需要唯一定位条件".into());
+        }
+        crate::secret_browser::guard(app, id).await?;
+        return child::dispatch(&view, &doc, &locators[0], op, args).await;
+    }
     let world = cdp(
         &view,
         "Page.createIsolatedWorld",
@@ -252,6 +263,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
     for loc in locators {
         // Native backend identities belong to a different snapshot path. Never reinterpret them as text.
         if loc.get("backend").is_some_and(|v| !v.is_null())
+            || loc.get("frameId").is_some() != loc.get("loaderId").is_some()
             || loc.get("frameId").is_some_and(|v| v != &doc["id"])
             || loc.get("loaderId").is_some_and(|v| v != &doc["loaderId"])
         {
@@ -266,7 +278,8 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         }
         let mut locator = loc.clone();
         if matches!(args["action"].as_str(), Some("file_probe" | "file_upload")) { locator["fileInput"] = json!(true); }
-        let raw = cdp(&view,"Runtime.evaluate",json!({"contextId":context,"expression":format!("({LOCATE})({locator})"),"returnByValue":false})).await?;
+        let only_root = loc.get("frameId").is_some();
+        let raw = cdp(&view,"Runtime.evaluate",json!({"contextId":context,"expression":format!("({LOCATE})({locator},{only_root})"),"returnByValue":false})).await?;
         let Some(object) = raw["result"]["objectId"].as_str() else {
             return Err("无法定位当前元素".into());
         };
@@ -366,16 +379,18 @@ async fn act(
         if let Some(id) = other { let _ = cdp(view, "Runtime.releaseObject", json!({"objectId":id})).await; }
         return result?.pointer("/result/value").cloned().ok_or_else(|| "页面未返回元素操作回执".into());
     }
-    let first = probe(view, object).await?;
+    let mut first = probe(view, object).await?;
     if first["ok"] != true {
+        first["dispatched"] = json!(false);
         return Ok(first);
     }
     if op == "ready" {
         return Ok(first);
     }
     tokio::time::sleep(std::time::Duration::from_millis(32)).await;
-    let fresh = probe(view, object).await?;
+    let mut fresh = probe(view, object).await?;
     if fresh["ok"] != true {
+        fresh["dispatched"] = json!(false);
         return Ok(fresh);
     }
     if first["x"] != fresh["x"] || first["y"] != fresh["y"] {
@@ -418,11 +433,15 @@ async fn act(
             return Err("输入焦点已变化，请重新读取页面".into());
         }
         cdp(view, "Input.insertText", json!({"text":text})).await?;
-        let receipt = cdp(view,"Runtime.callFunctionOn",json!({"objectId":object,"functionDeclaration":"function(text){return this.isConnected && (this.isContentEditable ? this.textContent : this.value)===text;}","arguments":[{"value":text}],"returnByValue":true})).await?;
-        let filled = receipt["result"]["value"] == true;
-        return Ok(
-            json!({"ok":filled,"filled":filled,"password":fresh["password"],"length":text.encode_utf16().count(),"dispatched":true}),
-        );
+        let receipt = cdp(view,"Runtime.callFunctionOn",json!({
+            "objectId":object,"functionDeclaration":include_str!("webview2_input/verify_fill.js"),
+            "arguments":[{"value":text}],"returnByValue":true
+        })).await;
+        if !receipt.is_ok_and(|r| r["result"]["value"] == true) {
+            return Ok(json!({"ok":false,"filled":false,"dispatched":true,"retry":false,"reason":"unstable",
+                "error":"已发送填写操作，原输入框内容未能回读一致。请先核对页面。"}));
+        }
+        return Ok(json!({"ok":true,"filled":true,"password":fresh["password"],"length":text.encode_utf16().count(),"dispatched":true}));
     }
     if op == "hover" {
         move_mouse(view, x, y).await?;

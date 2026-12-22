@@ -1,5 +1,6 @@
 import { requestAgentApproval } from '../agentApproval'
 import { getAgentPolicy } from '../agentPolicy'
+import { submissionTitle } from '../submissionTitle'
 import { websitePrimaryHost } from '../websiteIdentity'
 import { isHomeworkDoUrl } from '../../browser/abstractions'
 import { browserDocuments, type BrowserDocument } from '../../browser/documents'
@@ -146,7 +147,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
       kind: agreement ? 'agreement' : 'submit',
       websiteSubmission: submission && !agreement,
       signal: abort.signal,
-      title: agreement ? '同意勾选登录协议？' : '确认提交作业？',
+      title: agreement ? '同意勾选登录协议？' : submissionTitle(target.label),
       detail: [websitePrimaryHost(url), target.label.slice(0, 100)].filter(Boolean).join(' · '),
     })
     if (!approved) return agreement

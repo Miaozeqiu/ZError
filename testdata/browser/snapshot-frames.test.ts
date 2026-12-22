@@ -30,6 +30,21 @@ const fill = (iframe: HTMLIFrameElement, html: string) => {
 }
 
 describe('多层 iframe 快照', () => {
+  it('保留隐藏编辑器标识，不把内嵌脚本和数据挤进快照', () => {
+    const dom = new JSDOM('<iframe hidden style="display:none" id="editor"></iframe><iframe hidden style="display:none" id="asset"></iframe>', {
+      url: 'https://fixture.example/course', runScripts: 'outside-only',
+    })
+    install(dom.window)
+    try {
+      const content = 'editor-bootstrap'.repeat(650)
+      dom.window.document.getElementById('editor')!.setAttribute('src', 'JavaScript:void("' + content + '")')
+      dom.window.document.getElementById('asset')!.setAttribute('src', 'data:text/plain,' + content)
+      const snapshot = dom.window.eval(SNAPSHOT_SCRIPT)
+      expect(snapshot.iframes).toMatchObject([{ id: 'editor', src: 'javascript:' }, { id: 'asset', src: 'data:' }])
+      expect(JSON.stringify(snapshot)).not.toContain('editor-bootstrap')
+    } finally { dom.window.close() }
+  })
+
   it('用实际选择器定位从 title 推断为按钮的课时页签', () => {
     const dom = new JSDOM('<div class="pc-task" title="Listening skills">Listening skills</div>', {
       url: 'https://fixture.example/lesson', runScripts: 'outside-only',
