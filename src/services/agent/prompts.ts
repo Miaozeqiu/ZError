@@ -4,7 +4,7 @@ import { campusPermissionPrompt } from './campusPolicy'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { plainWebPage, type BrowserPageGoal } from './plainWebPage'
 
-const HOME_NAVIGATION_INSTRUCTIONS = '已知网址直接调用 browser_navigate。无网址先用 browser_home_shortcuts(action=list)，包含文件夹内的网站。同名先辨认，本地和网站经验都没有可用地址时再 web_search。仅按要求改入口。'
+const HOME_NAVIGATION_INSTRUCTIONS = '需要访问其他网站时，已知网址直接调用 browser_navigate。无网址先用 browser_home_shortcuts(action=list)，包含文件夹内的网站。同名先辨认，本地和网站经验都没有可用地址时再 web_search。仅按要求改入口。'
 
 const CREDENTIAL_INSTRUCTIONS = [
   '真实凭据先 protect_credentials 加密，不复述、索要或从历史恢复明文。不凭旧引用或同值猜归属，网站不明先临时登记并请用户关联。API Key 仅供对应服务，禁止填网页。',

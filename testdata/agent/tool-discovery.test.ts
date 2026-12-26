@@ -95,6 +95,27 @@ it('凭据、待核验操作和视频监控按进度提供后续工具，移除�
   expect(names(catalog.filter(tool => tool.function.name !== 'browser_watch'))).not.toContain('browser_watch')
 })
 
+it('已读普通页面后收起导航入口，明确请求或显式加载仍能使用', () => {
+  const home = 'browser_home_shortcuts'
+  const url = 'https://timetable.example/info'
+  const catalog = assembleAgentTools('')
+  const active = { role: 'assistant', status: 'streaming', steps: [] as any[] }
+  const user = { role: 'user', content: '周末几点开船？' }
+  const session = { browserId: 'port', messages: [user, active] } as any
+  const names = () => modelAgentTools(catalog, session, undefined, undefined, url).map(tool => tool.function.name)
+  expect(names()).toContain(home)
+  active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ ok: true, url, snapshot: '发船时间' }) })
+  expect(names()).not.toContain(home)
+  active.steps.push({ kind: 'tool', name: 'browser_select_tab', status: 'done', result: '{"ok":true}' })
+  expect(names()).toContain(home)
+  active.steps.pop()
+  user.content = '从导航快捷入口里找下一个站点'
+  expect(names()).toContain(home)
+  user.content = '周末几点开船？'
+  active.steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: loadAgentTools(catalog, [home]) })
+  expect(names()).toContain(home)
+})
+
 it('新对话未打开网页也能直接查询首页入口，不必先加载工具或搜索网址', () => {
   const tools = modelAgentTools(assembleAgentTools(''))
   expect(validateToolCall(tools, { name: 'browser_home_shortcuts', arguments: '{"action":"list"}' })).toBeUndefined()

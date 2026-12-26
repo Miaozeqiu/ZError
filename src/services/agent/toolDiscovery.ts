@@ -79,12 +79,21 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   // Navigation already resolves matching repositories. Do not suggest a speculative
   // install on a generic page. Explicit requests, failed installs and tools loaded
   // by the model still have their normal schemas and registry checks.
+  let readingPage = false
   if (session?.browserId && !siteTools.length && plainWebPage({
     url: pageUrl, text: user?.content || '', hasAttachments: Boolean(user?.attachments?.length),
   }, active?.steps)) {
     selected.delete('install_website_repository')
     selected.delete('read_agent_skill')
     selected.delete('read_agent_skill_file')
+    if (!/导航|快捷|书签|入口|首页|站点|官网|打开|访问|前往|https?:|bookmark|shortcut|home\s?page|\bopen\b/i.test(user?.content || '')) {
+      const lastRead = [...(active?.steps || [])].reverse().find(step => /^browser_(get_page|click|find|screenshot|select_tab|navigate|open_tab)$/.test(step.name))
+      if (lastRead?.status === 'done' && /^browser_(get_page|click|find|screenshot)$/.test(lastRead.name)) {
+        const result = parseToolArgs(lastRead.result || '')
+        readingPage = result.ok === true && result.url === pageUrl && !result.snapshotStale && !result.error
+          && (!result.observed_browser_id || result.observed_browser_id === session.browserId)
+      }
+    }
   }
   const initial = session?.browserId && !user?.attachments?.length
     ? initialWebsiteTools(siteTools, user?.content || '', active, resolve) : siteTools
@@ -116,6 +125,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     const resumed = active?.run?.recoveredFrom && active.run.recoveredFrom === previous.run?.id
     for (const name of resumed ? names : names.slice(-4)) selected.add(name)
   }
+  if (readingPage) selected.delete('browser_home_shortcuts')
   if (active) for (const name of collect(active.steps || [])) selected.add(name)
   // 继续当前流程所需的下一步随回执提供，避免为确认、监控收尾再跑一轮发现。
   if (session?.browserId) {

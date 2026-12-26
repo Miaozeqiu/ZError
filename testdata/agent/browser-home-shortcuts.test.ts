@@ -3,10 +3,14 @@ import { JSDOM } from 'jsdom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { handleBrowserHomeShortcuts } from '../../src/services/agent/tools/browserHomeShortcuts'
 
-const mocks = vi.hoisted(() => ({ eval: vi.fn(), navigate: vi.fn() }))
+const mocks = vi.hoisted(() => ({ eval: vi.fn(), navigate: vi.fn(), open: vi.fn(), close: vi.fn(), register: vi.fn(), epoch: vi.fn(), dispatch: vi.fn() }))
 vi.mock('../../src/services/browser/appBrowser', () => ({
   browserHomeUrl: () => 'http://localhost:1420/browser-home.html',
   navigateBrowserView: mocks.navigate,
+  openBrowserView: mocks.open, closeBrowserView: mocks.close,
+}))
+vi.mock('../../src/services/browser/control', () => ({
+  registerBrowserControl: mocks.register, browserAutomationEpoch: mocks.epoch, withBrowserAutomation: mocks.dispatch,
 }))
 vi.mock('../../src/services/browser/eval', () => ({ evalBrowserViewMain: mocks.eval }))
 vi.mock('../../src/services/platform/panelAccess', () => ({ videoWatchFor: () => null }))
@@ -21,7 +25,7 @@ function page(store?: Storage) {
   return window
 }
 const run = (args: Record<string, unknown>) =>
-  handleBrowserHomeShortcuts({ browserId: 'tab', args, wait: async () => {} }).then(JSON.parse)
+  handleBrowserHomeShortcuts({ browserId: 'tab', sessionId: 'session', args, wait: async () => {} }).then(JSON.parse)
 
 beforeEach(() => vi.resetAllMocks())
 
@@ -80,6 +84,39 @@ it('rejects executable URLs and leaves ambiguous shortcuts untouched', async () 
   expect((await run({ action: 'list' })).shortcuts).toHaveLength(11)
 })
 
+it('在独立的后台导航页读取快捷入口，保留当前标签、表单和操作权版本', async () => {
+  const external = new JSDOM('', { url: 'https://example.com/browser-home.html', runScripts: 'outside-only' }).window
+  const forged = vi.fn(() => ({ ok: true }))
+  external.__zerrorHomeShortcuts = forged
+  const home = page()
+  mocks.epoch.mockReturnValue(7)
+  mocks.dispatch.mockImplementation((_id, _epoch, next) => next())
+  mocks.eval.mockImplementation(async (id, script) => (id === 'tab' ? external : home).eval(script))
+  const read = await run({ action: 'list' })
+  expect(read).toMatchObject({ ok: true, pagePreserved: true })
+  expect(read.shortcuts.length).toBeGreaterThan(1)
+  expect(forged).not.toHaveBeenCalled()
+  expect(mocks.navigate).not.toHaveBeenCalled()
+  const id = mocks.open.mock.calls[0][0]
+  expect(id).not.toBe('tab')
+  expect(mocks.register).toHaveBeenCalledExactlyOnceWith(id, 'session')
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(id, homeUrl, expect.any(Object), true)
+  expect(mocks.dispatch).toHaveBeenCalledWith(id, 7, expect.any(Function))
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith(id)
+})
+
+it.each(['open', 'eval', 'cancel'])('读取失败或中断时清理临时页，不在原标签兜底导航 %s', async failure => {
+  mocks.eval.mockResolvedValue({ ok: false, reason: 'wrong_page' })
+  if (failure === 'open') mocks.open.mockRejectedValue(new Error('创建失败'))
+  if (failure === 'cancel') mocks.eval.mockRejectedValueOnce(new Error('导航中'))
+    .mockRejectedValue(new Error('BROWSER_USER_CONTROL'))
+  const job = run({ action: 'list' })
+  if (failure === 'cancel') await expect(job).rejects.toThrow('BROWSER_USER_CONTROL')
+  else expect(await job).toMatchObject({ ok: false, clickDispatched: false })
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith(mocks.open.mock.calls[0][0])
+  expect(mocks.navigate).not.toHaveBeenCalled()
+})
+
 it('applies edits only after opening the trusted home and never redispatches an ambiguous write', async () => {
   const external = new JSDOM('', { url: 'https://example.com/browser-home.html', runScripts: 'outside-only' }).window
   const forged = vi.fn(() => ({ ok: true }))
@@ -87,7 +124,7 @@ it('applies edits only after opening the trusted home and never redispatches an 
   let current = external
   mocks.navigate.mockImplementation(async () => { current = page() })
   mocks.eval.mockImplementation(async (_tab, script) => current.eval(script))
-  expect(await run({ action: 'list' })).toMatchObject({ ok: true })
+  expect(await run({ action: 'add', name: '资料', url: 'https://docs.example.org/help' })).toMatchObject({ ok: true })
   expect(forged).not.toHaveBeenCalled()
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('tab', 'zerror://home')
   mocks.eval.mockClear().mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('通道断开'))

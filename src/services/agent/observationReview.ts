@@ -86,6 +86,9 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
       }
       if (name === 'browser_site_graph' && ['get', 'list'].includes(JSON.parse(step.arguments || '{}').action)) continue
       if (name === 'browser_todo' && result.ok === true) continue
+      // Older clients navigated the current tab for list as well.
+      if (name === 'browser_home_shortcuts' && JSON.parse(step.arguments || '{}').action === 'list'
+        && result.ok === true && result.pagePreserved === true) continue
       // Navigating does not prove the goal. Only a later observation of the
       // selected tab can do so. Never reuse a previous tab's proof.
       if (/^browser_(navigate|open_tab|select_tab)$/.test(name)

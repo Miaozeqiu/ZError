@@ -154,6 +154,10 @@ describe('read-only review completion', () => {
     expect(verify([home, nav, ...info, select, wait, answers])).toBe('answers')
     expect(verify([read(), ...info, wait])).toBeUndefined()
     expect(verify([read(), home])).toBeUndefined()
+    const inBackground = { ...home, result: '{"ok":true,"pagePreserved":true}' }
+    expect(verify([inBackground])).toBeUndefined()
+    expect(verify([answers, inBackground])).toBe('answers')
+    expect(verify([answers, { ...inBackground, arguments: '{"action":"remove"}' }])).toBeUndefined()
     expect(verify([home, answers], goal)).toBeUndefined()
     expect(verify([call('browser_wait', { fn:'document.body.click()' }), answers])).toBeUndefined()
     expect(verify([call('browser_site_graph', { action:'upsert_site' }), answers])).toBeUndefined()
