@@ -169,7 +169,23 @@ function __zeLocator(el, role, name){
   if (name) return { by: 'text', value: name, exact: true };
   return { by: 'css', value: __zePath(el) };
 }
-function __zeAssignNth(list){
+function __zeAssignNth(list, controls){
+  // Ordinals count full labels in this frame. A same-named sibling with
+  // its own locator (e.g. #featured) participates in role searches but has
+  // a separate ordinal group. Pin the remaining nodes by path in that case.
+  for (const [el, ref] of controls) {
+    const loc = ref.locator;
+    if (loc.by !== 'role' || !loc.name) continue;
+    for (const peer of list) {
+      if (peer === ref || peer.role !== ref.role || !peer.name.includes(loc.name)) continue;
+      if (peer.name === loc.name && peer.locator.by !== 'role') {
+        loc.by = 'css';
+        loc.value = __zePath(el, Infinity);
+        break;
+      }
+      loc.exact = true;
+    }
+  }
   var groups = {};
   for (var i = 0; i < list.length; i++) {
     var loc = list[i].locator || {};
@@ -216,11 +232,13 @@ function __zeScanFrame(win, path, controls){
   if (!doc) return [];
   var frameHint = '';
   try { frameHint = __zeFrameHint(win); } catch (eFrameHint) {}
-  var seen = {};
+  // Different cards may share the same last five levels of a DOM path.
+  var seen = new WeakSet();
+  var extraNames = new Set();
   var refs = [];
   for (const trigger of __zeMenuTriggers(doc, el => {
     if (!__zeExposed(el)) return null;
-    seen[__zePath(el)] = 1;
+    seen.add(el);
     return { by: 'css', value: __zePath(el, Infinity) };
   })) {
     const { locator, name, role } = trigger;
@@ -248,7 +266,7 @@ function __zeScanFrame(win, path, controls){
       var ctrl = forId ? doc.getElementById(forId) : el.querySelector('input[type="checkbox"], input[type="radio"]');
       var ctype = ctrl ? String(ctrl.type || '').toLowerCase() : '';
       if (!ctrl || !__zeExposed(ctrl) || (ctype !== 'checkbox' && ctype !== 'radio')) continue;
-      if (seen[__zePath(ctrl)]) continue;
+      if (seen.has(ctrl)) continue;
       if (!__zePainted(el) && !__zeVisible(ctrl)) continue;
       role = ctype;
       name = __zeLabel(el) || __zeLabel(ctrl);
@@ -267,11 +285,10 @@ function __zeScanFrame(win, path, controls){
       }
     }
     if (!name && role !== 'textbox') continue;
-    var cssPath = __zePath(el, __zeDisclosure(el) || tag === 'select' ? Infinity : 5);
-    if (seen[cssPath]) continue;
-    seen[cssPath] = 1;
+    if (seen.has(el)) continue;
+    seen.add(el);
     var id = 'e' + (refs.length + 1);
-    var locator = inferredRole ? { by: 'css', value: cssPath } : __zeLocator(el, role, name);
+    var locator = inferredRole ? { by: 'css', value: __zePath(el, Infinity) } : __zeLocator(el, role, name);
     if (inferredRole) {
       var labelAttr = el.getAttribute('aria-label') ? 'aria-label' : 'title';
       var attrLabel = el.getAttribute(labelAttr);
@@ -333,15 +350,15 @@ function __zeScanFrame(win, path, controls){
       var extraName = chromeName || String(node.getAttribute('aria-label') || node.getAttribute('title') || (node.shadowRoot ? '' : node.innerText || node.textContent || '')).replace(/\\s+/g, ' ').trim();
       extraName = __zeChromeWord(extraName) || extraName;
       if (!extraName || extraName.length < 2 || extraName.length > 24) continue;
-      if (seen[__zePath(node)] || seen['name:' + extraName]) continue;
+      if (seen.has(node) || extraNames.has(extraName)) continue;
       var st = '';
       try { st = String((node.ownerDocument.defaultView || window).getComputedStyle(node).cursor || ''); } catch (e4) {}
       var cls = String(node.className || '');
       var looksCheck = extraName === '下次自动登录' || extraName === '记住密码' || extraName === '自动登录' || /check|autoLogin|remember/i.test(cls);
       var looksBtn = !!chromeName || /^(登录|注册|提交|确定|下一步)$/.test(extraName);
       if (!looksCheck && !looksBtn && st !== 'pointer' && String(node.tagName || '') !== 'LABEL') continue;
-      seen[__zePath(node)] = 1;
-      seen['name:' + extraName] = 1;
+      seen.add(node);
+      extraNames.add(extraName);
       var extraChecked = false;
       if (looksCheck) {
         var near = node.querySelector ? node.querySelector('input[type="checkbox"]') : null;
@@ -367,7 +384,7 @@ function __zeScanFrame(win, path, controls){
       controls.set(node, refs[refs.length - 1]);
     }
   } catch (e5) {}
-  __zeAssignNth(refs);
+  __zeAssignNth(refs, controls);
   return refs;
 }
 // Rich-text editors put their entire bootstrap script in iframe.src. Keep

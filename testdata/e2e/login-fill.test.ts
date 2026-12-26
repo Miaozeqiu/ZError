@@ -39,7 +39,7 @@ function expectTarget(ref: PageRef) {
   expect(dom.window.eval(buildLocateBoxScript(cached))).toMatchObject({ ok: true, x: 110, y: 45 })
 }
 
-describe('登录页快照定位', () => {
+describe('从网页快照到操作目标', () => {
   it.each(['hidden', 'aria-hidden="true"', 'inert', 'style="opacity:0"', 'data-zero'])(
     '同名输入框的父级带有 %s 时，快照和两种执行路径都命中可见用户名框',
     (attr) => {
@@ -68,6 +68,39 @@ describe('登录页快照定位', () => {
     expect(links).toHaveLength(2)
     expect(links[1].locator).toMatchObject({ by: 'role', nth: 2 })
     expectTarget(links[1])
+  })
+
+  it.each([
+    ['相似名称排在前面', '<a href="/trap">详情介绍</a>', 2],
+    ['相同后缀排在前面', '<a href="/trap">报名详情</a>', 2],
+    ['同名且已有独立 ID', '<a href="/trap" id="featured">详情</a>', 3],
+  ] as const)('序号与实际链接一致，%s', (_label, prefix, count) => {
+    const result = snapshot(`${prefix}<a href="/first">详情</a><a href="/second" data-target>详情</a>`)
+    const links = result.refs.filter(item => item.role === 'link' && item.name === '详情')
+    expect(links).toHaveLength(count)
+    expectTarget(links[count - 1])
+  })
+
+  it('只有一个完整匹配时，也不能误用相似的链接', () => {
+    const result = snapshot('<a href="/trap">报名详情</a><a href="/correct" data-target>详情</a>')
+    expectTarget(result.refs.find(item => item.name === '详情')!)
+  })
+
+  it('不同卡片里结构相同的深层链接都有独立编号', () => {
+    const card = (link: string) => `<article>${'<div>'.repeat(6)}${link}${'</div>'.repeat(6)}</article>`
+    const result = snapshot(card('<a href="/first">详情</a>') + card('<a href="/second" data-target>详情</a>'))
+    const links = result.refs.filter(item => item.role === 'link' && item.name === '详情')
+    expect(links).toHaveLength(2)
+    expectTarget(links[1])
+  })
+
+  it('长列表的第 34 项保留序号，前面的隐藏副本不耗尽候选', () => {
+    const result = snapshot(`<div hidden>${'<button>查看</button>'.repeat(10)}</div>
+      ${'<button>查看</button>'.repeat(33)}<button data-target>查看</button>`)
+    const buttons = result.refs.filter(item => item.name === '查看')
+    expect(buttons).toHaveLength(34)
+    expect(buttons[33].locator).toMatchObject({ by: 'role', name: '查看', exact: true, nth: 34 })
+    expectTarget(buttons[33])
   })
 
   it('不把折叠区域、未分配插槽和隐藏框架中的同名按钮算作可见候选', () => {
