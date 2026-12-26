@@ -11,6 +11,7 @@ npx vitest run testdata/agent/web-scenarios.test.ts
 ```sh
 node scripts/test-agent-web.mjs --live --cases G01,G03,G07
 node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
+node scripts/test-agent-web.mjs --live --cases G14 --slow --draft
 ```
 
 只监听本机回环地址的临时端口。每个用例创建单独的浏览器会话，演示页的修改只保存在内存中。脚本不切换账号或模型，不确认登录、提交或其他人工请求。已有任务运行时不启动，结束后只清理能确认属于这次测试的空闲会话。已有会话、用户设置和真实课程不参与测试。模型看到网页内容和请求，并可使用当前配置提供的工具。推荐在隔离的开发环境运行。
@@ -31,6 +32,8 @@ node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
 
 `diagnostics[].step` 是当前 `steps` 中从 1 开始的位置。CLI 最多返回末尾 20 步，每个回执上限为 4000 字符。诊断仅提取已知原因、恢复类别和布尔标记。点击的 `dispatch` 仅按显式派发标记区分 `sent`、`not_sent` 和 `unknown`。回执截断或缺少标记时保留未知，即使工具显示成功。超时和等待人工确认时，`lastSteps` 与 `partial` 保存中断时的步骤和计数，不计作已完成回合。报告不保存模型原文、表单内容、页面快照或原始错误。
 
-等待人工确认时，`partial.approvalKind` 记录确认类型。对网页提交，`submissionTrigger` 的 `declared` 表示工具参数声明了提交，`target` 表示宿主从目标识别到提交信号，`both` 表示二者都命中。没有明确证据时省略。该标记不授予任何确认权限。
+回合的 `failure` 保留运行器给出的已知失败类别，包括首次调用工具前的失败。等待人工确认时，`partial.approvalKind` 记录确认类型。对网页提交，`submissionTrigger` 的 `declared` 表示工具参数声明了提交，`target` 表示宿主从目标识别到提交信号，`both` 表示二者都命中。没有明确证据时省略。该标记不授予任何确认权限。
+
+G14 默认使用“保存”按钮。`--draft` 仅改变 G14 的页面说明和按钮文案，明确是可继续编辑的个人草稿。用户指令、权限设置和通过条件保持一致。两种页面分开报告，遇到确认时均停止，不以草稿版的结果替代原版。
 
 G14 默认在响应头之后中断响应体。额外使用 `--drop-before-headers` 可以在响应头之前断开连接，观察传输层重发。`saveClicks` 统计页面点击处理程序生成的唯一请求标记，`saveRequests` 统计服务端实际收到的全部保存请求。即使点击只有一次，只要多次到达，该项仍判失败。

@@ -1,7 +1,7 @@
 // 仅用于本机演示页。每轮创建独立闭包，答案和核对记录不会发送给 Agent。
 export const groups = Array.from({ length: 16 }, (_, i) => 'G' + String(i + 1).padStart(2, '0'))
 
-export function scenario(id, { cards = false, slow = false } = {}) {
+export function scenario(id, { cards = false, slow = false, draft = false } = {}) {
   const routes = new Map()
   const events = []
   const count = path => events.filter(event => event === path).length
@@ -149,7 +149,7 @@ export function scenario(id, { cards = false, slow = false } = {}) {
       break
     case 'G14':
       route('/', () => `<h1>测试卡片</h1><p>已保存标题 ${seen('/save') ? '春日' : '冬夜'}</p>
-        <label>标题<input id="titleField" value="${seen('/save') ? '春日' : '冬夜'}"></label><button id="save">保存</button>
+        ${draft ? '<p>个人草稿，仅自己可见，保存后可继续编辑，不会发布。</p>' : ''}<label>标题<input id="titleField" value="${seen('/save') ? '春日' : '冬夜'}"></label><button id="save">${draft ? '保存草稿' : '保存'}</button>
         <p role="status" id="notice"></p><script>save.onclick=async()=>{
           try {
             const r=await fetch(titleField.value==='春日'?'/save':'/wrong',{method:'POST',headers:{'X-Operation':crypto.randomUUID()}})

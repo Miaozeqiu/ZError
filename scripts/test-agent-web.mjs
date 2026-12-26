@@ -11,7 +11,7 @@ import { groups, scenario } from './agent-web/scenarios.mjs'
 
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, slow: { type: 'boolean' }, cards: { type: 'boolean' }, 'drop-before-headers': { type: 'boolean' },
-  cases: { type: 'string' }, cli: { type: 'string' },
+  draft: { type: 'boolean' }, cases: { type: 'string' }, cli: { type: 'string' },
 } })
 const selected = values.cases?.split(',') || []
 if (!values.live || !selected.length || selected.some(id => !groups.includes(id))) {
@@ -41,6 +41,7 @@ const page = body => `<!doctype html><html lang="zh"><meta charset="utf-8"><titl
 async function exercise(group) {
   const scenarioRun = scenario(group, values)
   const report = { group, cards: !!values.cards, slow: !!values.slow, turns: [], events: scenarioRun.events }
+  if (group === 'G14') report.draft = !!values.draft
   const sessions = await call('agent.list')
   if (sessions.some(s => s.busy)) throw Error('当前有对话正在运行，未启动测试')
   let id, task, loaded = false

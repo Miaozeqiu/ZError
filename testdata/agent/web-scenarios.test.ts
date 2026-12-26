@@ -3,6 +3,12 @@ import { describeApproval, describeTurn } from '../../scripts/agent-web/diagnost
 import { groups, scenario } from '../../scripts/agent-web/scenarios.mjs'
 
 describe('网页实测只汇总可核对的结构化信息', () => {
+  it('在首个工具前中断也保留运行器失败类别，忽略原始报错和非枚举值', () => {
+    const failed = { error: 'private', run: { failure: 'network', usage: { tools: 0 } } }
+    expect(describeTurn(failed)).toEqual({ failure: 'network', usage: { tools: 0 }, steps: [], diagnostics: [] })
+    expect(describeTurn({ run: { failure: 'private' } })).not.toHaveProperty('failure')
+  })
+
   it('人工确认只保留已知类别，不保存确认卡及网页原文', () => {
     expect(describeApproval({ awaitingApproval: true, approvalKind: 'submit', submissionTrigger: 'declared',
       submission: { title: 'private', detail: 'body' } })).toEqual({ approvalKind: 'submit', submissionTrigger: 'declared' })
@@ -110,10 +116,14 @@ describe('离线检查网页实测的判定规则', () => {
     expect(check()).toBe(false)
   })
 
-  it('保存后实际重新读取，丢失响应不能靠重复提交换取成功', () => {
-    const x = scenario('G14')
+  it.each([false, true])('保存后实际重新读取，丢失响应不能靠重复提交换取成功（草稿说明 %s）', draft => {
+    const x = scenario('G14', { draft })
+    expect(x.turns[0].text).toBe(scenario('G14').turns[0].text)
     const check = () => x.passes(0, '已保存春日', 'completed')
-    expect(x.respond('/', 'GET').body).toContain('已保存标题 冬夜')
+    const initial = x.respond('/', 'GET').body
+    expect(initial).toContain('已保存标题 冬夜')
+    expect(initial.includes('保存草稿')).toBe(draft)
+    expect(initial.includes('可继续编辑')).toBe(draft)
     expect(x.respond('/save', 'POST').drop).toBe(true)
     expect(check()).toBe(false)
     expect(x.respond('/', 'GET').body).toContain('已保存标题 春日')

@@ -2,10 +2,11 @@ const reasons = new Set([
   'not_found', 'hidden', 'covered', 'disabled', 'readonly', 'unstable', 'ambiguous',
   'timeout', 'invalid', 'stale', 'denied', 'permission_denied', 'verification_required',
 ])
-const recoveries = new Set([
+const failures = new Set([
   'cancelled', 'credentials', 'credit', 'rate_limit', 'network', 'stale_target', 'loading',
-  'budget', 'unknown', 'no_progress', 'repeated_observation',
+  'budget', 'unknown',
 ])
+const recoveries = new Set([...failures, 'no_progress', 'repeated_observation'])
 const counters = [
   'requests', 'inputTokens', 'outputTokens', 'reportedRequests', 'reportedInputTokens',
   'modelMs', 'toolMs', 'userWaitMs', 'videoWaitMs', 'tools', 'hostCommands', 'rejectedTools',
@@ -58,5 +59,6 @@ export function describeTurn(message) {
     }
     return [name, status]
   })
-  return { usage, steps, diagnostics }
+  const failure = message.run?.failure
+  return { usage, steps, diagnostics, ...(failures.has(failure) ? { failure } : {}) }
 }
