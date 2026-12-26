@@ -178,6 +178,58 @@ describe('durable task lifecycle', () => {
       controller.dispose()
     })
 
+  it('点击加载后重新读到相同条目时标明内容已复核，查找和滚动没有带来新内容时提示收敛', async () => {
+    const { controller, read } = setup()
+    const page = (id: string, name: string, fields = {}) => controller.execute(call(id, name), async () =>
+      JSON.stringify({ ok: true, url: 'https://example.com', snapshot: '- heading "两条" [ref=e1]\n- item "甲"\n- item "乙"', ...fields }))
+    await page('load', 'browser_click', { domChanged: true, busyCleared: true })
+    const checked = JSON.parse(await page('observe', 'browser_get_page'))
+    expect(checked.hint).toContain('与操作后相同')
+    expect(checked.hint).toContain('2 条')
+    expect(checked.recovery).toBeUndefined()
+    await controller.execute(call('find', 'browser_find'), async () => '{"ok":true,"hits":[]}')
+    const again = JSON.parse(await page('scroll', 'browser_scroll', { snapshot: '- heading "两条" [ref=e24]\n- item "甲"\n- item "乙"' }))
+    expect(again.recovery).toMatchObject({ code: 'repeated_observation', period: 1 })
+    expect(again.recovery.hint).toContain('相同')
+    expect(read().usage).toMatchObject({ failures: 0, repeatedObservations: 1, tools: 4 })
+    expect(read().observation?.id).toBe('observe')
+    expect(JSON.stringify(read())).not.toContain('两条')
+    expect(JSON.parse(await page('new', 'browser_get_page', { snapshot: '- item "丙"' })).recovery).toBeUndefined()
+    controller.dispose()
+  })
+  it('点了但内容未改变时不能当作目标已加载或写入成功', async () => {
+    const { controller } = setup()
+    const run = async (name: string) => JSON.parse(await controller.execute(call(name, name), async () =>
+      JSON.stringify({ ok: true, url: 'https://example.com', domChanged: false, snapshot: '- button "展开" [ref=e2]' })))
+    await run('browser_get_page')
+    await run('browser_click')
+    const page = await run('browser_get_page')
+    expect(page.recovery.code).toBe('repeated_observation')
+    expect(page.recovery.hint).toContain('不能据此')
+    expect(page.hint).toBeUndefined()
+    expect(page.finished).toBeUndefined()
+    controller.dispose()
+  })
+  it.each(['reload', 'busy', 'truncated', 'revision', 'loader', 'frame', 'submit', 'refresh', 'changed', 'verify'])(
+    '跨操作快照对比不跨过 %s', async mode => {
+      let revision = 1
+      const controller = createRunController({ run: newRun('compare'), changed: () => {}, checkpoint: async () => {},
+        browserId: () => 'tab', browserReadScope: () => String(revision), signal: new AbortController().signal })
+      controller.state('running')
+      const page = async (name: string, fields = {}, args = {}) => JSON.parse(await controller.execute(call(name, name, args), async () =>
+        JSON.stringify({ ok: true, url: 'https://example.com', loaderId: 'doc', snapshot: '- item "甲"', ...fields })))
+      await page('browser_get_page')
+      await page('browser_click', { domChanged: false, busy: mode === 'busy', snapshotTruncated: mode === 'truncated',
+        loaderId: mode === 'loader' ? 'other' : 'doc', frames: mode === 'frame' ? [{ loaderId: 'child2' }] : [] },
+        mode === 'submit' ? { effect: 'submit' } : {})
+      if (mode === 'revision') revision++
+      if (mode === 'reload') await page('browser_reload')
+      if (mode === 'verify') await page('browser_wait')
+      const checked = await page('browser_get_page', mode === 'changed' ? { snapshot: '- item "乙"' } : {}, { refresh: mode === 'refresh' })
+      expect(checked.recovery).toBeUndefined()
+      controller.dispose()
+    })
+
   it('同一地址重新加载、用户接管以及过期快照都要中断重复序列', async () => {
     let revision = 0
     const controller = createRunController({ run: newRun('scope'), changed: () => {}, checkpoint: async () => {},

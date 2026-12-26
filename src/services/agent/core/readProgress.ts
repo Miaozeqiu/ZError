@@ -13,6 +13,46 @@ const waiting = (row: Record<string, unknown>) => (
   || ['waiting', 'pending', 'loading', 'playing', 'watching'].includes(String(row.status))
 )
 
+// A click, a page read and a scroll may all return the same visible content.
+// This comparison never authorizes replay, verifies a write or blocks a read.
+export const createSnapshotProgress = () => {
+  let generation = 0
+  let last: { key: string; count: number; acted: boolean; cleared: boolean } | undefined
+  return (name: string) => {
+    if (!name.startsWith('browser_') || ['browser_find', 'browser_run_status', 'browser_todo'].includes(name)) return
+    const token = ++generation
+    const prior = last
+    // Starting another operation, throwing or stopping breaks the chain.
+    last = undefined
+    if (!/^browser_(get_page|click|click_text|scroll)$/.test(name)) return
+    return (args: Record<string, unknown>, page: Record<string, any>, scope: string) => {
+      const snap = page.snapshot
+      if (token !== generation || !scope || !page.url || typeof snap !== 'string' || !snap.trim()
+        || waiting(page) || args.refresh || args.force_refresh || args.wait || (args.effect && args.effect !== 'interact')
+        || page.navigated || page.tabChanged || page.empty || page.truncated || page.requiresRefresh
+        || page.snapshotError || page.snapshotStale || page.snapshotTruncated || page.framesCapped
+        || page.protectedSnapshot || page.captcha || page.denied || page.dispatched === false
+        || page.resultUncertain || page.pendingOperations?.length) return
+      const frames = Array.isArray(page.frames) ? page.frames.map(frame => [frame?.frameId, frame?.loaderId]) : []
+      const key = fingerprint(JSON.stringify([scope, page.url, page.frame, page.frameId, page.loaderId,
+        frames, page.accountPage, snap.replace(/\[ref=e\d+\]/g, '[ref]')]))
+      const same = prior?.key === key ? prior : undefined
+      const count = (same?.count || 0) + 1
+      const acted = name !== 'browser_get_page' || Boolean(same?.acted)
+      const cleared = page.busyCleared === true && page.domChanged === true
+      last = { key, count, acted, cleared }
+      if (!acted || count < 2) return
+      const items = snap.match(/^- item "/gm)?.length || 0
+      const visible = items ? '当前快照有 ' + items + ' 条可见列表项。' : ''
+      if (count >= 3) return { repeated: true, hint: '连续三份快照的文字和控件相同。' + visible
+        + '若已能回答就直接回复。若目标未出现，检查定位或加载状态，不能据此认定为空、宣告操作成功或重复提交。' }
+      if (name === 'browser_get_page' && same?.cleared && items) {
+        return { repeated: false, hint: '本次读取的内容与操作后相同。' + visible + '用户只问这些条目时直接按原文回复。' }
+      }
+    }
+  }
+}
+
 export const createReadProgress = () => {
   const recent: string[] = []
   let scope = '', repository = ''

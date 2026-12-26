@@ -1,7 +1,7 @@
 import { assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
-import { createReadProgress } from './readProgress'
+import { createReadProgress, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
@@ -24,6 +24,12 @@ export const createRunController = (input: {
   let observationScope: string | undefined
   let observationGeneration = 0
   const progress = createReadProgress()
+  const compareSnapshot = createSnapshotProgress()
+  const repeatedObservation = (tool: string, period: number, hint: string) => {
+    run.usage.repeatedObservations = (run.usage.repeatedObservations || 0) + 1
+    traceRun(run, 'observation', { tool, code: 'repeated_observation' })
+    return { code: 'repeated_observation', period, hint }
+  }
   const time = createRunTiming()
   let recoveryReminders = 0
   const publish = () => { run.browserId = input.browserId() || run.browserId; input.changed(JSON.parse(JSON.stringify(run))) }
@@ -142,6 +148,7 @@ export const createRunController = (input: {
       }
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
       const internal = isWebsiteHostCommand(call.name)
+      const compare = compareSnapshot(call.name)
       // Nested package reads and checklist edits don't change the model's observation sequence.
       const candidate = observationTool(call.name) && !internal
       if (call.name.startsWith('browser_') && !candidate && !internal
@@ -291,10 +298,8 @@ export const createRunController = (input: {
           const period = progress.observe(call.name, object(call.arguments), result,
             JSON.stringify([browserId, input.browserReadScope?.(browserId)]))
           if (period && !result.result?.noProgress && !result.recovery) {
-            run.usage.repeatedObservations = (run.usage.repeatedObservations || 0) + 1
-            traceRun(run, 'observation', { tool: call.name, code: 'repeated_observation' })
-            result.recovery = { code: 'repeated_observation', period,
-              hint: '连续三次得到相同结果。已有足够信息就直接回答，未读完则检查范围和翻页位置。仍需等待时使用页面事件，不要原样重复查询。' }
+            result.recovery = repeatedObservation(call.name, period,
+              '连续三次得到相同结果。已有足够信息就直接回答，未读完则检查范围和翻页位置。仍需等待时使用页面事件，不要原样重复查询。')
             raw = JSON.stringify(result)
           }
         }
@@ -326,6 +331,13 @@ export const createRunController = (input: {
         raw = JSON.stringify(result)
       } else if (!failed && siteTool && result.ok === true && result.observed === true) {
         run.usage.noProgress = 0
+      }
+      if (compare && !failed && !result.recovery && browserId && browserId === activeTab && !run.needsObservation
+        && !run.operations.some(op => op.state === 'pending' || op.state === 'uncertain')) {
+        const match = compare(object(call.arguments), result, JSON.stringify([browserId, input.browserReadScope?.(browserId)]))
+        if (match?.repeated) result.recovery = repeatedObservation(call.name, 1, match.hint)
+        else if (match) result.hint = [result.hint, match.hint].filter(Boolean).join(' ')
+        if (match) raw = JSON.stringify(result)
       }
       if (!failed && typeof result.snapshot === 'string' && result.snapshot.trim()) {
         const snap = result.snapshot.replace(/ref=e\d+/g, 'ref=[current]')
