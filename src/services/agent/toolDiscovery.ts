@@ -90,7 +90,9 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       const lastRead = [...(active?.steps || [])].reverse().find(step => /^browser_(get_page|click|find|screenshot|select_tab|navigate|open_tab)$/.test(step.name))
       if (lastRead?.status === 'done' && /^browser_(get_page|click|find|screenshot)$/.test(lastRead.name)) {
         const result = parseToolArgs(lastRead.result || '')
-        readingPage = result.ok === true && result.url === pageUrl && !result.snapshotStale && !result.error
+        // A successful browser_get_page can return the snapshot directly.
+        const read = lastRead.name === 'browser_get_page' && typeof result.snapshot === 'string' && Boolean(result.snapshot.trim())
+        readingPage = (read || result.ok === true) && result.ok !== false && result.url === pageUrl && !result.snapshotStale && !result.error
           && (!result.observed_browser_id || result.observed_browser_id === session.browserId)
       }
     }

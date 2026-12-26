@@ -104,8 +104,11 @@ it('已读普通页面后收起导航入口，明确请求或显式加载仍能�
   const session = { browserId: 'port', messages: [user, active] } as any
   const names = () => modelAgentTools(catalog, session, undefined, undefined, url).map(tool => tool.function.name)
   expect(names()).toContain(home)
-  active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ ok: true, url, snapshot: '发船时间' }) })
+  active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ url, snapshot: '发船时间' }) })
   expect(names()).not.toContain(home)
+  active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ ok: false, url, snapshot: '上次快照' }) })
+  expect(names()).toContain(home)
+  active.steps.pop()
   active.steps.push({ kind: 'tool', name: 'browser_select_tab', status: 'done', result: '{"ok":true}' })
   expect(names()).toContain(home)
   active.steps.pop()
