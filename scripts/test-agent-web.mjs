@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { describeTurn } from './agent-web/diagnostics.mjs'
+import { describeApproval, describeTurn } from './agent-web/diagnostics.mjs'
 import { groups, scenario } from './agent-web/scenarios.mjs'
 
 const { values } = parseArgs({ options: {
@@ -99,7 +99,7 @@ async function exercise(group) {
         if (waiting || Date.now() - started > 100_000) {
           const { steps, ...details } = describeTurn(current)
           report.lastSteps = steps
-          report.partial = { status: state.status, ...details }
+          report.partial = { status: state.status, ...describeApproval(state), ...details }
           report.waiting = waiting
           throw Error(waiting ? '测试遇到人工确认，停止' : '超过单轮时限')
         }

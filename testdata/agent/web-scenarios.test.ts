@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { describeTurn } from '../../scripts/agent-web/diagnostics.mjs'
+import { describeApproval, describeTurn } from '../../scripts/agent-web/diagnostics.mjs'
 import { groups, scenario } from '../../scripts/agent-web/scenarios.mjs'
 
 describe('网页实测只汇总可核对的结构化信息', () => {
+  it('人工确认只保留已知类别，不保存确认卡及网页原文', () => {
+    expect(describeApproval({ awaitingApproval: true, approvalKind: 'submit', submissionTrigger: 'declared',
+      submission: { title: 'private', detail: 'body' } })).toEqual({ approvalKind: 'submit', submissionTrigger: 'declared' })
+    expect(describeApproval({ awaitingApproval: true, approvalKind: 'other', submissionTrigger: 'private' })).toEqual({})
+    expect(describeApproval({ awaitingApproval: true, approvalKind: 'agreement', submissionTrigger: 'both' })).toEqual({ approvalKind: 'agreement' })
+    expect(describeApproval({ awaitingApproval: false, approvalKind: 'submit', submissionTrigger: 'both' })).toEqual({})
+  })
+
   it('区分派发、未派发和没有明确证据，保留恢复类别', () => {
     const step = (data: unknown, status = 'failed') => ({ name: 'browser_click', status, result: JSON.stringify(data) })
     const turn = describeTurn({ run: { usage: { requests: 4, tools: 5 } }, steps: [

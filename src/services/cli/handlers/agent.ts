@@ -42,6 +42,7 @@ export const agentHandlers = {
     const pending = pendingAgentApproval(session.id)
     const awaitingApproval = snapshot.busy && pending?.sessionId === session.id
     return { ...snapshot, awaitingApproval,
+      ...(awaitingApproval && pending ? { approvalKind: pending.kind, submissionTrigger: pending.submissionTrigger } : {}),
       ...(awaitingApproval && pending?.websiteSubmission && pending.kind === 'submit' ? {
         submission: { approvalId: pending.id, title: pending.title, detail: pending.detail },
       } : {}),

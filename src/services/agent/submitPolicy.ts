@@ -153,7 +153,8 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   const target = await inspectTarget(input)
   wait?.signal.throwIfAborted()
   const agreement = (click || check) && (args.effect === 'accept_terms' || isAgreementControl(target))
-  const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url), url)
+  const submissionEvidence = { declared: args.effect === 'submit', target: needsSubmissionConfirmation(target, homeworkPage(url), url) }
+  const submission = submissionEvidence.declared || submissionEvidence.target
   if (draftOnly) {
     if (!target.identity) return refused('批量填写目标已变化，请重新读取页面')
     if (agreement || submission) return refused('请单独核对并执行提交或协议确认')
@@ -182,6 +183,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     const approved = await requestAgentApproval({
       sessionId,
       kind: agreement ? 'agreement' : 'submit',
+      submissionEvidence,
       signal: abort.signal,
       title: agreement ? '同意勾选登录协议？' : submissionTitle(target.label),
       detail: agreement ? [websitePrimaryHost(url), target.label.replace(/\s+/g, ' ').slice(0, 180)].join(' · ') : [

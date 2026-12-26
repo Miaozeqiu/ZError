@@ -31,4 +31,6 @@ node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
 
 `diagnostics[].step` 是当前 `steps` 中从 1 开始的位置。CLI 最多返回末尾 20 步，每个回执上限为 4000 字符。诊断仅提取已知原因、恢复类别和布尔标记。点击的 `dispatch` 仅按显式派发标记区分 `sent`、`not_sent` 和 `unknown`。回执截断或缺少标记时保留未知，即使工具显示成功。超时和等待人工确认时，`lastSteps` 与 `partial` 保存中断时的步骤和计数，不计作已完成回合。报告不保存模型原文、表单内容、页面快照或原始错误。
 
+等待人工确认时，`partial.approvalKind` 记录确认类型。对网页提交，`submissionTrigger` 的 `declared` 表示工具参数声明了提交，`target` 表示宿主从目标识别到提交信号，`both` 表示二者都命中。没有明确证据时省略。该标记不授予任何确认权限。
+
 G14 默认在响应头之后中断响应体。额外使用 `--drop-before-headers` 可以在响应头之前断开连接，观察传输层重发。`saveClicks` 统计页面点击处理程序生成的唯一请求标记，`saveRequests` 统计服务端实际收到的全部保存请求。即使点击只有一次，只要多次到达，该项仍判失败。

@@ -9,6 +9,27 @@ const context = { assertActive: async () => {} }
 const message = (id: string, status: AgentChatMessage['status']): AgentChatMessage => ({ id, status, role: 'assistant', content: id, steps: [] })
 const session = (...messages: AgentChatMessage[]): AgentChatSession => ({ id: 'session', title: 'task', messages, createdAt: 1, updatedAt: 1, todos: [] })
 describe('task identity across consecutive messages', () => {
+  it.each([
+    [true, false, 'declared'], [false, true, 'target'], [true, true, 'both'],
+  ] as const)('reports declared=%s and target=%s only on the running task, without making the click confirmable', async (declared, target, trigger) => {
+    state.current = session(message('a', 'done'), message('b', 'streaming'))
+    const wait = requestAgentApproval({ sessionId: 'session', kind: 'submit', title: 'private target',
+      detail: 'private page', submissionEvidence: { declared, target } })
+    const approvalId = pendingAgentApproval('session')!.id
+    try {
+      const status = await agentHandlers['agent.status']({ id: 'session', messageId: 'b' })
+      expect(status).toMatchObject({ awaitingApproval: true, approvalKind: 'submit', submissionTrigger: trigger })
+      expect(status).not.toHaveProperty('submission')
+      expect(JSON.stringify(status)).not.toContain('private')
+      const past = await agentHandlers['agent.status']({ id: 'session', messageId: 'a' })
+      expect(past).not.toHaveProperty('submissionTrigger')
+      expect(past).not.toHaveProperty('approvalKind')
+      await expect(agentHandlers['agent.confirm_submission']({ id: 'session', messageId: 'b', approvalId, confirm: true }, context))
+        .rejects.toThrow('没有匹配')
+    } finally { resolveAgentApproval('session', approvalId, false) }
+    await expect(wait).resolves.toBe(false)
+  })
+
   it('confirms only one matching website submission on the running message', async () => {
     state.current = session(message('a', 'done'), message('b', 'streaming'))
     const request = { sessionId: 'session', kind: 'submit' as const, title: '提交练习' }

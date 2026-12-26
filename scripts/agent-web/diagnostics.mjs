@@ -25,6 +25,15 @@ function receipt(text) {
   return {}
 }
 
+export function describeApproval(state) {
+  if (!state.awaitingApproval || !['agreement', 'submit', 'write_skill', 'delete_folder', 'delete_subject'].includes(state.approvalKind)) return {}
+  const result = { approvalKind: state.approvalKind }
+  if (state.approvalKind === 'submit' && ['declared', 'target', 'both'].includes(state.submissionTrigger)) {
+    result.submissionTrigger = state.submissionTrigger
+  }
+  return result
+}
+
 export function describeTurn(message) {
   const counts = message.run?.usage || {}
   const usage = Object.fromEntries(counters.filter(k => Number.isFinite(counts[k])).map(k => [k, counts[k]]))

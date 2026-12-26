@@ -213,6 +213,9 @@ it.each(['browser_click', 'browser_click_text'])('%s 普通卡片保存与提交
     expect(JSON.parse((await check(label, effect, hint))!)).toMatchObject({ denied: true, dispatched: false })
   }
   expect(io.approve).toHaveBeenCalledTimes(3)
+  expect(io.approve).toHaveBeenNthCalledWith(1, expect.objectContaining({ submissionEvidence: { declared: true, target: false } }))
+  expect(io.approve).toHaveBeenNthCalledWith(2, expect.objectContaining({ submissionEvidence: { declared: false, target: true } }))
+  expect(io.approve).toHaveBeenNthCalledWith(3, expect.objectContaining({ submissionEvidence: { declared: false, target: true } }))
   io.policy.permissionMode = 'strict'
   expect(JSON.parse((await check('提交', 'draft'))!)).toMatchObject({ denied: true, dispatched: false })
   expect(io.approve).toHaveBeenCalledTimes(3)
@@ -227,6 +230,8 @@ it('作业列表只放行普通导航，作答页、提交提示和显式提交�
   expect(io.approve).not.toHaveBeenCalled()
   expect(await documentClick({ effect: 'submit' })).toMatchObject({ denied: true })
   expect(await documentClick({ selector: '#submit' })).toMatchObject({ denied: true })
+  expect(io.approve).toHaveBeenNthCalledWith(1, expect.objectContaining({ submissionEvidence: { declared: true, target: false } }))
+  expect(io.approve).toHaveBeenNthCalledWith(2, expect.objectContaining({ submissionEvidence: { declared: false, target: true } }))
   io.document.url += '/do/1'
   expect(await documentClick()).toMatchObject({ denied: true })
   expect(io.dispatch).toHaveBeenCalledTimes(1)
