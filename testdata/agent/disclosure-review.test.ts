@@ -3,7 +3,7 @@ import { createRunController } from '../../src/services/agent/core/controller'
 import { newRun } from '../../src/services/agent/core/run'
 import { reviewEvidence } from '../../src/services/agent/observationReview'
 import { canReviewFinalReply } from '../../src/services/agent/taskCompletion'
-import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
+import { ACTION_SNAPSHOT_HINT, invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 import { disclosureDocuments, type PageRef } from '../../src/services/browser/engine/refs'
 import type { ImportTaskStep } from '../../src/services/app/importTasks'
 
@@ -44,10 +44,15 @@ describe('只读核对中的原生详情展开', () => {
     const first = '- button "二级菜单" [ref=e2]'
     const group = await execute({ after: { snapshot: first }, result: { snapshot: first } })
     expect(JSON.parse(group.result!).disclosure).toMatchObject({ revealed: false })
+    expect(JSON.parse(group.result!).hint).toBeUndefined()
     expect(reviewEvidence(goal, [group], id, url).reviewObservationId).toBeUndefined()
     const unrelated = await execute({ after: { body: false } })
     expect(reviewEvidence(goal, [unrelated], id, url).reviewObservationId).toBeUndefined()
-    const click = await execute({ args: { effect: 'interact' } })
+    const click = await execute({ args: { effect: 'interact' }, result: { hint: '同页内容已变化。' + ACTION_SNAPSHOT_HINT } })
+    expect(JSON.parse(click.result!).hint).toContain('同页内容已变化')
+    expect(JSON.parse(click.result!).hint).not.toContain(ACTION_SNAPSHOT_HINT)
+    expect(JSON.parse(click.result!).hint).toContain('snapshot 第 2 行')
+    expect(JSON.parse(click.result!).hint).not.toContain('10:30')
     const proof = reviewEvidence(goal, [click], id, url)
     expect(proof).toEqual({ reviewRequested: true, reviewObservationId: 'open' })
     expect(canReviewFinalReply({ ...proof, goalText: goal, steps: [click], todos: [] })).toBe(true)

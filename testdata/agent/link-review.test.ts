@@ -46,6 +46,8 @@ describe('只读任务通过同标签的普通链接进入详情', () => {
   it('只认可宿主生成的证据，不授予写入回执或改变完成其他任务的条件', async () => {
     const step = await click({ args: { effect: 'interact', button: 'left', click_count: 1 } })
     const result = JSON.parse(step.result!)
+    expect(result.hint).toContain('snapshot 第 2 行')
+    expect(result.hint).not.toContain('08:12')
     expect(result.linkNavigation).toEqual({ browserId: id, call: step.id, ref: 'e3', at: expect.any(Number), revealed: true })
     expect(result).not.toHaveProperty('observation_id')
     const evidence = reviewEvidence(goal, [step], id, to)
@@ -68,6 +70,7 @@ describe('只读任务通过同标签的普通链接进入详情', () => {
     for (const [snapshot, truncated] of [['- heading "详情"', false], ['  - text "嵌套"', false], [body, true]]) {
       const step = await click({ after: { snapshot }, result: { snapshot, snapshotTruncated: truncated } })
       expect(JSON.parse(step.result!).linkNavigation?.revealed).toBe(false)
+      expect(JSON.parse(step.result!).hint).toBeUndefined()
       expect(reviewEvidence(goal, [step], id, to).reviewObservationId).toBeUndefined()
       expect(reviewEvidence(goal, [step, read(step)], id, to).reviewObservationId).toBe('observed')
     }

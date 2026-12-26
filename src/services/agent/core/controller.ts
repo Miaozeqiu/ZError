@@ -3,7 +3,7 @@ import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
-import { captureReviewClick, type BrowserReadScope } from './clickReview'
+import { captureReviewClick, newTextHint, type BrowserReadScope } from './clickReview'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -281,7 +281,12 @@ export const createRunController = (input: {
       if (reviewClick && !failed && browserId === activeTab) {
         const proof = reviewClick(call.id, result)
         if (proof) {
-          Object.assign(result, proof)
+          const { lines, ...receipt } = proof
+          Object.assign(result, receipt)
+          if (lines.length && !run.needsObservation && !run.operations.some(item => item.id !== operationId
+            && (item.state === 'pending' || item.state === 'uncertain'))) {
+            result.hint = newTextHint(lines, result.hint)
+          }
           raw = JSON.stringify(result)
         }
       }

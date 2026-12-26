@@ -106,6 +106,8 @@ it('已读普通页面后收起导航入口，明确请求或显式加载仍能�
   expect(names()).toContain(home)
   active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ url, snapshot: '发船时间' }) })
   expect(names()).not.toContain(home)
+  const menu = modelAgentTools(catalog, session, undefined, undefined, url).find(t => t.function.name === LOAD_AGENT_TOOLS)
+  expect(menu?.function.description).not.toContain(home)
   active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ ok: false, url, snapshot: '上次快照' }) })
   expect(names()).toContain(home)
   active.steps.pop()

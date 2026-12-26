@@ -165,7 +165,12 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   includeTemplateTools(selected)
   const directory = new Set<string>()
   const registry = new Map(available.map(tool => [tool.function.name, tool]))
-  for (const name of registry.keys()) if (!selected.has(name)) directory.add(groupByName.get(name) || name)
+  for (const name of registry.keys()) {
+    // Hiding a shortcut schema should not advertise its exact name in the
+    // discovery prompt instead. An explicit load still uses the live catalog.
+    if (selected.has(name) || (readingPage && name === 'browser_home_shortcuts')) continue
+    directory.add(groupByName.get(name) || name)
+  }
   // 常用定义在前，本轮新加载的参数追加在后。
   const visible: T[] = []
   for (const name of selected) {

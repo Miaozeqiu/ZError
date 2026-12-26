@@ -1,8 +1,14 @@
-import { cachedPageSnap, clipSnapshot, type CachedPageSnap } from '../../browser/engine/pageSnap'
+import { ACTION_SNAPSHOT_HINT, cachedPageSnap, clipSnapshot, type CachedPageSnap } from '../../browser/engine/pageSnap'
 import { disclosureDocuments, linkDestinations, type PageRef } from '../../browser/engine/refs'
 
 type Fields = Record<string, unknown>
 export type BrowserReadScope = (id: string) => { url: string; revision: number }
+
+export function newTextHint(lines: number[], hint: unknown) {
+  const position = lines.slice(0, 8).join('、') + (lines.length > 8 ? ' 等' : '')
+  const original = typeof hint === 'string' ? hint.replace(ACTION_SNAPSHOT_HINT, '').trim() : ''
+  return [original, `新增正文在 snapshot 第 ${position} 行。只读查询核对指定对象和字段后，信息齐全就直接回答，无需滚动、重读或另找入口。`].filter(Boolean).join(' ')
+}
 
 export function singleClickRef(args: Fields) {
   if (Object.keys(args).every(key => key === 'ref' || (key === 'effect' && args.effect === 'interact')
@@ -54,13 +60,20 @@ export function captureReviewClick(browserId: string, args: Fields, scope?: Brow
       || result.busy || result.loading || result.empty || result.snapshotError || result.snapshotStale || result.pageLoadTimedOut
       || result.resultUncertain || result.denied || result.error || result.dispatched === false || !result.snapshot
       || result.challenge || result.loginRequired || result.httpStatus === 403 || result.snapshot !== clipSnapshot(page.snapshot).text) return
+    // Point to new text in the exact snapshot the model receives. Do not
+    // copy untrusted page text into control instructions or infer an answer.
     const previous = new Set(before.snapshot.split('\n'))
-    const revealed = !result.snapshotTruncated && String(result.snapshot).split('\n')
-      .some(line => (!destination || line.startsWith('-')) && /^\s*- (text|item|row) /.test(line) && !previous.has(line))
+    const lines: number[] = []
+    if (!result.snapshotTruncated) {
+      String(result.snapshot).split('\n').forEach((line, index) => {
+        if (destination && !line.startsWith('-')) return
+        if (/^\s*- (text|item|row) /.test(line) && !previous.has(line)) lines.push(index + 1)
+      })
+    }
     if (destination) {
       if (result.navigated !== true || page.url !== destination || current?.url !== destination
         || !page.navigationStamp || !before.navigationStamp || page.navigationStamp <= before.navigationStamp) return
-      return { linkNavigation: { call, ref, browserId, at: page.at, revealed } }
+      return { lines, linkNavigation: { call, ref, browserId, at: page.at, revealed: lines.length > 0 } }
     }
     if (result.navigated || page.url !== before.url) return
     const opened = page.refs.find(entry => native(entry, true) && entry.name === target.name
@@ -68,6 +81,7 @@ export function captureReviewClick(browserId: string, args: Fields, scope?: Brow
       && entry.locator.value === target.locator.value)
     const document = opened && disclosureDocuments.get(opened)
     if (!document || document.origin !== origin) return
-    return { disclosure: { call, ref, browserId, at: page.at, revealed: document.hasBody && revealed } }
+    if (!document.hasBody) lines.length = 0
+    return { lines, disclosure: { call, ref, browserId, at: page.at, revealed: lines.length > 0 } }
   }
 }
