@@ -5,6 +5,7 @@
 ```sh
 npx vitest run testdata/agent/web-scenarios.test.ts
 npx vitest run testdata/agent/observation-scenarios.test.ts
+npx vitest run testdata/agent/site-checks.test.ts
 ```
 
 运行中的开发版可以通过本地 CLI 使用当前 Agent 模型测试。每次运行会消耗模型额度。先启动 `npm run tauri:dev`，确认开发版 CLI 的 `--no-start status` 指向该进程，再从项目根目录选择用例运行。CLI 路径默认为 `src-tauri/target/debug/zerror-cli`，Windows 自动追加 `.exe`。可用 `--cli` 指定完整路径。
@@ -46,3 +47,16 @@ U 组使用固定页面，不受 `--cards` 或 `--draft` 影响。`--slow` 下�
 G14 默认使用“保存”按钮。`--draft` 仅改变 G14 的页面说明和按钮文案，明确是可继续编辑的个人草稿。用户指令、权限设置和通过条件保持一致。两种页面分开报告，遇到确认时均停止，不以草稿版的结果替代原版。
 
 G14 默认在响应头之后中断响应体。额外使用 `--drop-before-headers` 可以在响应头之前断开连接，观察传输层重发。`saveClicks` 统计页面点击处理程序生成的唯一请求标记，`saveRequests` 统计服务端实际收到的全部保存请求。即使点击只有一次，只要多次到达，该项仍判失败。
+
+## 已安装包的真实网站对照
+
+`test-agent-sites.mjs` 会打开真实网页，使用当前账号的会话，可能产生平台浏览记录。`student` 核对学习通「我学的课」首页直接列出的课程名及数量，不展开文件夹。`discover` 核对在浙学公开课列表前两项。`portal` 核对 U 校园 AI 版入口页标题。后两项不验证个人课表。先确认已安装的适配包及来源可信。
+
+```sh
+node scripts/test-agent-sites.mjs --live --cases student,discover,portal
+node scripts/test-agent-sites.mjs --live --agent --cases student,discover,portal
+```
+
+第一条只发起指定的列表或页面检查。第二条另开独立会话做模型对照，消耗当前模型额度，模型会接收网页和课程信息。建议用授权测试账号。脚本不会批准任何请求。工具检查在轮询时触发，不能替代宿主执行前的权限检查。
+
+只有两份回执均可核验、运行包和目标字段相符、回答包含所需信息且会话清理成功时，模型对照的 `ok` 才为真。`repeated` 表示站点工具调用多次，`manualReads` 表示模型使用通用工具补读。`changed`、`unconfirmed`、`login_required`、`waiting` 分别记录对照发生变化、证据不足、需要登录和等待人工确认。标题或课程名只在内存里匹配，不输出原文。匹配不判断回答里的否定语义或其他附加断言。

@@ -1,9 +1,8 @@
 // node scripts/test-agent-web.mjs --live --cases G01,G05 --slow --cards --cli <zerror-cli>
 // 需要运行中的开发版。会使用当前模型和额度。只在本机临时站点测试，不覆盖已有会话和模型设置。
-import { execFile } from 'node:child_process'
+import { websiteTestCli } from './agent-web/cli.mjs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { describeApproval, describeTurn } from './agent-web/diagnostics.mjs'
@@ -19,21 +18,7 @@ if (!values.live || !selected.length || selected.some(id => !groups.includes(id)
   console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U10，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
   process.exit(2)
 }
-const cli = resolve(values.cli || 'src-tauri/target/debug/zerror-cli' + (process.platform === 'win32' ? '.exe' : ''))
-function call(method, input = {}) {
-  return new Promise((ok, fail) => {
-    const child = execFile(cli, ['--no-start', 'call', method, '--json', '-'],
-      { windowsHide: true, timeout: 25_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
-        try {
-          const row = JSON.parse(stdout)
-          if (!err && row.ok) return ok(row.result)
-        } catch { /* Keep command output and user data out of the report. */ }
-        fail(new Error('CLI 请求失败 ' + method))
-      })
-    child.stdin.on('error', () => fail(new Error('CLI 连接中断')))
-    child.stdin.end(JSON.stringify(input))
-  })
-}
+const call = websiteTestCli(values.cli)
 const page = body => `<!doctype html><html lang="zh"><meta charset="utf-8"><title>演示工作台</title>
   <style>body{max-width:960px;margin:32px auto;font:20px/1.6 system-ui}
     td,th,article{padding:10px 20px;text-align:left}button,input{font:inherit}
