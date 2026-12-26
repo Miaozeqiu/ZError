@@ -10,13 +10,19 @@ const complex = /(?:然后|之后|接着|继续|顺便|再帮|并|同时|登[录
 const lookup = /(?:查[看询找]|查一?下|列出|检查|核对|复核|看看|看一?下|只读|只看|有哪些|还有哪些|还在吗|有多少|到哪|几[门条项页]|什么状态|有没有|是否|\b(?:list|inspect|show|check|read|which|what)\b)/i
 const advanced = new Set(['credentials.fill', 'credentials.request', 'document.fill', 'document.edit', 'browser.fill',
   'media.play', 'media.mute', 'model.generate', 'service.request', 'workflow.checkpoint'])
+const action = '(?:打开|进入|提交|填写|修改|保存|播放|点击|登录|登陆|删除|作答|答题|上传|下载)'
+// Only adjacent verbs share a negation. A comma or an intervening object
+// may start another instruction, so keep the full catalog when in doubt.
+const excludedActions = new RegExp('(?:不(?:要|用|得|必|能)?|无需|禁止|别|勿)(?:再|去)?' + action
+  + '(?:(?:、|或|和|以及)' + action + ')*', 'g')
+const existingStatus = /(?:已经|已|尚未|未)(?:提交|填写|保存|作答)的/g
 
 export function initialWebsiteTools(names: string[], text: string, active?: AgentChatMessage, resolve?: WebsiteToolLookup): string[] {
   const goal = text.trim()
   if (!resolve || names.length < 9 || !goal || goal.length > 96) return names
   // A boundary such as “不进入详情” does not request a second action. Only
   // use this for ranking. The prompt and all authorization checks see the original.
-  const requested = goal.replace(/(?:不(?:要|用|得|必)?|无需|禁止|别|勿)(?:再|去)?(?:打开|进入|提交|填写|修改|保存|播放|点击|登录|登陆)/g, '')
+  const requested = goal.replace(excludedActions, '').replace(existingStatus, '')
   if (recoveryMode(goal) !== 'new' || complex.test(requested) || requestsWorkflowCompletion(goal) || active?.run?.recoveredFrom || active?.awaitingVideo
     || active?.run?.usage?.rejectedTools || active?.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')) return names
   const login = requestsLogin(goal) && !lookup.test(goal) && !/[，,；;\n]/.test(goal)

@@ -49,6 +49,27 @@ it('明确登录或查列表时暂缓无关参数，所有工具仍可按名发�
   expect(visible(question, catalog.filter(t => t.function.name !== name))).not.toContain('confirm_order')
 })
 
+it('查询里的并列限制和既有状态不预加载写工具，肯定操作和混合目标保留完整定义', () => {
+  const { catalog, visible } = fixture()
+  const lookup = visible('还有哪些未交的作业？')
+  expect(lookup.length).toBeLessThan(catalog.length)
+  for (const goal of [
+    '这门课还有哪些作业没交？只查本页的作业列表，列出未交作业名称和数量，不打开或修改任何作业。如果登录失效或没有权限就告诉我，不要登录。',
+    '查看已提交的作业，只核对记录，不要填写、修改或提交。',
+    '帮我列出未提交的作业，不用打开和填写。',
+    '查询尚未保存的草稿，不要再修改或删除。',
+  ]) expect(visible(goal), goal).toEqual(lookup)
+  for (const goal of [
+    '查看作业，不打开题目，然后修改标题。',
+    '查询未提交的作业并填写，别提交。',
+    '只看未提交的，再帮我打开第二个。',
+    '查看订单，不要修改，提交就行。',
+    '查看订单，不修改而是删除。',
+    '查询已提交的作业，有退回就修改。',
+    '看看作业，不提交也要保存。',
+  ]) expect(visible(goal), goal).toHaveLength(catalog.length)
+})
+
 it('短追问、复合目标、恢复、失效、未决操作及小目录均保留完整可用定义', () => {
   const { active, visible, catalog, resolve } = fixture()
   for (const goal of ['继续', '就这个', '查询后修改订单', '登录然后打开订单', '看看并保存', 'read then submit', '点击这个', '调用 browser_site_academy__upload 查询']) {
