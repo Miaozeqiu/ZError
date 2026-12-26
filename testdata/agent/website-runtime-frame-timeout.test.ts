@@ -44,12 +44,77 @@ function setup(click = false, frames = false) {
   return { invoke, controller, run, actions: () => invoke.mock.calls.map(([, args]) => args.action) }
 }
 
+function readNine(failures: number[], mode = 'distinct') {
+  const test = setup()
+  const runtime = runtimeFixture(`var ZErrorSitePackage = { *create() {
+    const items = [];
+    for (let i = 0; i < 9; i++) {
+      const row = yield {op:'document.query',args:{document:${JSON.stringify(document)},selector:'#task'+i,limit:1}};
+      if (!row.ok) throw Error('读取未完成');
+      items.push(row.nodes[0].text);
+    }
+    return {title:items.join(',')};
+  } };`)
+  runtime.tools[0].commands = ['document.query']
+  api.binding.mockReturnValue(runtimeBinding(runtime))
+  let attempt = 0
+  test.invoke.mockImplementation(async (name, args) => {
+    expect(name).toBe('browser_package_read')
+    if (failures.includes(++attempt)) throw Error(timeout)
+    const selector = mode === 'alias' ? '#same' : args.selector
+    return { ok: true, loading: mode === 'loading', resultUncertain: mode === 'uncertain',
+      nodes: [{ visible: mode !== 'hidden', selector, text: selector }] }
+  })
+  return test
+}
+
 describe('WebView2 frame tree recovery', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     api.active.mockReturnValue(true)
     api.documents.mockResolvedValue({ documents: [document], blockedFrames: 0 })
     api.wait.mockResolvedValue({ ok: false, reason: 'timeout' })
+  })
+
+  it.each([
+    { failures: [], ok: true, attempts: 9, waits: 0 },
+    { failures: [1], ok: true, attempts: 10, waits: 1 },
+    { failures: [1, 6], ok: true, attempts: 11, waits: 2 },
+    { failures: [1, 2], ok: false, attempts: 2, waits: 1 },
+    { failures: [1, 4], ok: false, attempts: 4, waits: 1 },
+    { failures: [1, 6, 11], ok: false, attempts: 11, waits: 2 },
+  ])('长列表遇到第 $failures 次查询超时，只对确认进展后的短暂抖动多恢复一次', async ({ failures, ok, attempts, waits }) => {
+    const { run, actions } = readNine(failures)
+    const result = await run()
+    expect(result.ok).toBe(ok)
+    if (ok) expect(result.result.title).toBe(Array.from({ length: 9 }, (_, i) => '#task' + i).join(','))
+    else expect(result.reason).toBe('website_tool_timeout')
+    expect(actions()).toEqual(Array(attempts).fill('query'))
+    expect(api.wait).toHaveBeenCalledTimes(waits)
+  })
+
+  it.each(['alias', 'loading', 'hidden', 'uncertain'])('查询结果 %s 不提供新的恢复机会', async mode => {
+    const { run, actions } = readNine([1, 6], mode)
+    expect(await run()).toMatchObject({ ok: false, reason: 'website_tool_timeout' })
+    expect(actions()).toHaveLength(6)
+    expect(api.wait).toHaveBeenCalledOnce()
+  })
+
+  it.each(['document', 'left', 'revoked', 'stopped', 'scopeTimeout'])('第二次等待期间 %s 变化时不再派发旧查询', async mode => {
+    const { run, actions, controller } = readNine([1, 6])
+    api.wait.mockResolvedValueOnce({ ok: false, reason: 'timeout' }).mockImplementationOnce(async () => {
+      if (mode === 'document') api.documents.mockResolvedValue({ documents: [{ ...document, loaderId: 'new' }] })
+      if (mode === 'left') api.documents.mockResolvedValue({ documents: [{ ...document, url: 'https://other.example/' }] })
+      if (mode === 'revoked') api.active.mockReturnValue(false)
+      if (mode === 'scopeTimeout') api.documents.mockRejectedValueOnce(new Error(timeout))
+      if (mode === 'stopped') controller.abort()
+      return { ok: true, event: 'page.loaded' }
+    })
+    if (mode === 'stopped') await expect(run()).rejects.toMatchObject({ name: 'AbortError' })
+    else if (mode === 'scopeTimeout') expect(await run()).toMatchObject({ ok: false, reason: 'website_tool_timeout' })
+    else expect(await run()).toMatchObject({ ok: false })
+    expect(api.wait).toHaveBeenCalledTimes(2)
+    expect(actions()).toHaveLength(6)
   })
 
   it('导航后的权限核对超时只重读文档，加载事件丢失也能继续', async () => {

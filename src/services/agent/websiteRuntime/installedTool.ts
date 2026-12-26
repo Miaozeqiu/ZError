@@ -4,7 +4,7 @@ import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
 import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
-import { browserDocuments, type BrowserDocument } from '../../browser/documents'
+import { browserDocuments, sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
 import { executeWebsitePackage, type WebsiteHost } from './execute'
@@ -95,21 +95,38 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     let writes = 0
     let initialDocument = true
     let currentDocuments: BrowserDocument[] = []
-    // WebView2 can time out during the scope check *after* a successful navigation.
-    // Spend one retry per invocation on the failed read only, within the original deadline.
-    let retriedRead = false
-    const withDocumentRecovery = async <T>(command: WebsiteCommandName, execute: () => Promise<T>): Promise<T> => {
+    // A scope check after navigation and a package read share the first retry.
+    // Only a long query sequence with new visible rows can earn one more, on that document.
+    let retries = 0
+    let progressDocument: BrowserDocument | undefined
+    const visibleRows = new Set<string>()
+    const clearProgress = () => { visibleRows.clear(); progressDocument = undefined }
+    const inCurrentDocument = (expected: BrowserDocument) => currentDocuments.some(doc => sameBrowserDocument(doc, expected))
+    const withDocumentRecovery = async <T>(command: WebsiteCommandName, execute: () => Promise<T>, target?: BrowserDocument): Promise<T> => {
       for (;;) {
         try { return await execute() }
         catch (error) {
           scope.signal.throwIfAborted()
           if (!isDocumentTimeout(error)) throw error
           // A CDP method name alone never makes a call safe to repeat.
-          if (retriedRead || !retryableReads.has(command)) throw frameTimeout
-          retriedRead = true
+          const progressed = command === 'document.query' && target && progressDocument
+            && sameBrowserDocument(target, progressDocument) && visibleRows.size >= 3
+          if (!retryableReads.has(command) || retries >= 2 || (retries === 1 && !progressed)) throw frameTimeout
+          retries++
+          clearProgress()
           await waitForWebsitePage(browserId, scope.signal, 750)
           revoke()
           scope.signal.throwIfAborted()
+          if (target) {
+            // A load event wakes us up, but cannot prove the old target is still in scope.
+            const fresh = await browserDocuments(browserId, pinned.host).catch(error => {
+              throw isDocumentTimeout(error) ? frameTimeout : error
+            })
+            revoke()
+            scope.signal.throwIfAborted()
+            if (!websiteUrlInScope(fresh.documents[0].url, pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
+            if (!fresh.documents.some(doc => sameBrowserDocument(doc, target))) throw new Error('当前文档已更换，请重新读取')
+          }
         }
       }
     }
@@ -138,15 +155,28 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         }
         initialDocument = false
         currentDocuments = state.documents
+        if (progressDocument && !inCurrentDocument(progressDocument)) clearProgress()
         if (!allowFrames && (state.documents.length > 1 || state.blockedFrames > 0)) throw new Error('包含 iframe 的页面请使用绑定文档身份的 document 命令')
         return state.documents[0].url
       },
       scoped: async (command, input) => {
+        if (!retryableReads.has(command)) clearProgress()
+        const target = command === 'document.query' ? input.document as BrowserDocument : undefined
         const receipt = await withDocumentRecovery(command, async () => {
           const result: Record<string, unknown> = await scoped.execute(command, input)
           if (result.ok === false && isDocumentTimeout(result.error)) throw result.error
           return result
-        })
+        }, target)
+        if (retries === 1 && target && inCurrentDocument(target) && receipt.ok === true && !receipt.error && !receipt.denied
+          && !receipt.loading && !receipt.resultUncertain && Array.isArray(receipt.nodes)) {
+          const node = receipt.nodes.find(row => row?.visible === true)
+          if (node) {
+            if (progressDocument && !sameBrowserDocument(progressDocument, target)) clearProgress()
+            progressDocument = target
+            // Count one distinct match per successful read, not a wide query's entire list.
+            if (visibleRows.size < 3) visibleRows.add(node.selector || String(input.selector))
+          }
+        }
         return await redactNative(receipt)
       },
       checkpoint: async nextState => {
@@ -160,6 +190,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         return { ok: true, checkpoint_id: checkpointId }
       },
       invoke: async (tool, input) => {
+        clearProgress()
         const output = await ctx.invokeHostTool!(tool, input)
         return await redactNative(output)
       },
