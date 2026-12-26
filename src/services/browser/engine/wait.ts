@@ -81,15 +81,24 @@ const pageUrl = async (id: string) => {
   return String(state?.url || '')
 }
 
-const pageReady = async (id: string) => {
-  const raw = await evalBrowserView(id, `(function(){ return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '' }; })()`).catch(() => null)
-  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string }
+// Include this small read in the existing navigation probe. Never dispatch
+// another click, and don't wait for unrelated background network activity.
+const visibleBusy = `Array.prototype.some.call(document.querySelectorAll('[aria-busy="true"]'), function(el) {
+  if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+  var box = el.getBoundingClientRect(), style = getComputedStyle(el);
+  return box.width > 1 && box.height > 1 && style.visibility === 'visible' && Number(style.opacity) > 0 &&
+    (!el.checkVisibility || el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}));
+})`
+
+const pageReady = async (id: string, checkBusy = false) => {
+  const raw = await evalBrowserView(id, `(function(){ return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: ${checkBusy ? visibleBusy : 'false'} }; })()`).catch(() => null)
+  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string; busy?: boolean }
   return { ready: false, url: '' }
 }
 
 export const waitForNavigation = async (
   id: string,
-  input: { from?: string; expect?: string; timeout?: number; reload?: boolean },
+  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean; signal?: AbortSignal },
 ) => {
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? WAIT_TIMEOUT_MS))
   const started = Date.now()
@@ -97,10 +106,20 @@ export const waitForNavigation = async (
   const expect = String(input.expect || '').trim()
   let url = await pageUrl(id)
   let sawUnready = false
-  while (Date.now() - started < timeout) {
-    const ready = await pageReady(id)
+  let waitingForContent = false
+  const busyLimit = Math.max(timeout, 6000)
+  while (Date.now() - started < (waitingForContent ? busyLimit : timeout)) {
+    input.signal?.throwIfAborted()
+    const ready = await pageReady(id, input.settleBusy)
+    input.signal?.throwIfAborted()
     url = ready.url || await pageUrl(id)
     const bare = url.split('#')[0]
+    if (input.settleBusy && ready.busy === true && bare === from) {
+      waitingForContent = true
+      await waitMs(300)
+      continue
+    }
+    if (waitingForContent && ready.ready && ready.busy === false) return { ok: true, url }
     if (ready.ready === false) sawUnready = true
     const settled = ready.ready !== false && (sawUnready || Date.now() - started > 280)
     if (!settled) {
@@ -342,8 +361,10 @@ export const attachActionSnapshot = async <T extends ActResult>(
         hint: [result.hint, `动作后的页面读取失败：${page.error}。不能据此认定页面为空或操作已完成。`].filter(Boolean).join(' ') }
     }
     const clip = clipSnapshot(page.snapshot || '')
+    const busy = 'busy' in page && page.busy === true
     return {
       ...result,
+      ...(busy ? { busy: true } : {}),
       url: String(page.url || result.url || ''),
       ...(page.title ? { title: page.title } : {}),
       ...(clip.text ? { snapshot: clip.text } : {}),
@@ -351,7 +372,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
       hint: [
         result.hint,
         clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
-        clip.text ? '点下一动作用本次 snapshot 里的 ref。' : '',
+        busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : clip.text ? '点下一动作用本次 snapshot 里的 ref。' : '',
       ].filter(Boolean).join(' ') || result.hint,
     }
   } catch {
@@ -383,8 +404,10 @@ export const observeAfterClick = async (
   result: ActResult,
   fromUrl: string,
   frame?: string,
+  signal?: AbortSignal,
 ): Promise<ActResult> => {
-  const beforeSnap = cachedPageSnap(id)?.snapshot || ''
+  const previous = cachedPageSnap(id)
+  const beforeSnap = previous?.snapshot || ''
   let base: ActResult
   if (!result.ok) {
     base = {
@@ -397,7 +420,8 @@ export const observeAfterClick = async (
     const beforeFocus = lastFocus.get(id)
     const timeout = /passport2|\/login/i.test(from) ? 3500 : 900
     try {
-      const nav = await waitForNavigation(id, { from, timeout })
+      const nav = await waitForNavigation(id, { from, timeout, settleBusy: !previous?.busy, signal })
+      signal?.throwIfAborted()
       const url = String(nav.url || from)
       const navigated = Boolean(url && from && url.split('#')[0] !== from)
       if (navigated) noteCourseNavigation(id, from, url)
@@ -412,6 +436,7 @@ export const observeAfterClick = async (
         hint: navigated ? `已跳到 ${url}` : undefined,
       }
     } catch {
+      signal?.throwIfAborted()
       base = {
         ok: true,
         text: result.text,
@@ -420,6 +445,7 @@ export const observeAfterClick = async (
       }
     }
   }
+  signal?.throwIfAborted()
   const seen = await attachActionSnapshot(id, base, frame)
   if (result.ok) {
     const landed = String(seen.url || '').split('#')[0]

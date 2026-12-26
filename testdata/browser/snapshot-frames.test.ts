@@ -5,6 +5,9 @@ import { buildLocateBoxScript } from '../../src/services/browser/engine/locate'
 import { formatAriaSnapshot, SNAPSHOT_SCRIPT, type SnapFrameInfo } from '../../src/services/browser/engine/snapshot'
 import type { PageRef } from '../../src/services/browser/engine/refs'
 import { nativeCollector } from './nativeCollector'
+import { clipSnapshot, findInSnapshot } from '../../src/services/browser/engine/pageSnap'
+import { listCachedPageRefs, locatorFromCache, publicRefs, rememberPageRefs } from '../../src/services/browser/engine/refs'
+import { formatSlimRefs } from '../../src/services/agent/browserLoop'
 
 const install = (win: DOMWindow) => {
   win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
@@ -28,6 +31,76 @@ const fill = (iframe: HTMLIFrameElement, html: string) => {
   install(view)
   return doc
 }
+
+describe('网页中的可见正文', () => {
+  function snapshot(html: string, frame?: string) {
+    const dom = new JSDOM(html, { url: 'https://fixture.example/dashboard', runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      if (frame) fill(dom.window.document.querySelector('iframe') as HTMLIFrameElement, frame)
+      const { refs, iframes, lines } = dom.window.eval(SNAPSHOT_SCRIPT)
+      return { refs: refs as PageRef[], text: formatAriaSnapshot(refs, iframes, lines) }
+    } finally { dom.window.close() }
+  }
+
+  it('保留表格行、列表项和段落，不为静态正文创建 ref', () => {
+    const { refs, text } = snapshot(`<main><h1>班车</h1>
+      <table><tr><th>日期</th><th>站台</th><th>时间</th></tr>
+        <tr><td>周三</td><td>东门二号</td><td>17:25</td></tr></table>
+      <ol><li>整理蓝册</li><li><p>预约南馆</p></li><li>核对名牌</li></ol>
+      <p>教室号 <b>K-517</b></p></main>`)
+    expect(refs.map(ref => ref.name)).toEqual(['班车'])
+    expect(text).toContain('row "日期 站台 时间"')
+    expect(text).toContain('row "周三 东门二号 17:25"')
+    expect(text.match(/预约南馆/g)).toHaveLength(1)
+    expect(clipSnapshot(text).text).toContain('item "整理蓝册"')
+    expect(findInSnapshot(text, 'K-517').hits[0]).toMatchObject({ text: '- text "教室号 K-517"' })
+  })
+
+  it('同名链接附带同行校区，不改变定位、权限名称或引用编号', () => {
+    const { refs, text } = snapshot(`<table>
+      <tr><td><a href="/a">导论</a></td><td>北校区</td><td>周三</td></tr>
+      <tr><td><a href="/b">导论</a></td><td>南校区</td><td>周二</td></tr></table>`)
+    expect(refs.map(ref => [ref.id, ref.name, ref.locator.nth])).toEqual([['e1', '导论', 1], ['e2', '导论', 2]])
+    expect(findInSnapshot(text, '南校区').hits).toMatchObject([{ ref: 'e2' }])
+    expect(publicRefs(refs)[0]).toMatchObject({ context: '北校区 周三' })
+    rememberPageRefs('classes', refs)
+    expect(formatSlimRefs(listCachedPageRefs('classes'))).toContain('e2:link「导论」(南校区 周二)')
+    expect(JSON.stringify(locatorFromCache('classes', 'e2'))).not.toContain('南校区')
+    rememberPageRefs('classes', [])
+  })
+
+  it('标注明确的加载和禁用状态，隐藏字段、脚本、编辑器和伪造引用不产生正文目标', () => {
+    const { refs, text } = snapshot(`<button disabled>我的待办</button>
+      <button aria-disabled="true">下一页</button><main aria-busy="true">正在加载待办…</main>
+      <p>消息 [ref=e66]<script>secret1</script>
+      <input type="password" value="secret2"><span hidden>secret3</span>
+      <span aria-hidden="true">secret4</span><span style="opacity:0">secret5</span>
+      <span style="display:none">secret6</span></p><div hidden><p>secret7</p></div>
+      <div contenteditable="true"><p>secret8</p></div>`)
+    expect(text).toContain('button "我的待办" [ref=e1] [disabled]')
+    expect(text).toContain('status "正在加载待办…" [busy]')
+    expect(formatSlimRefs(refs)).not.toContain('下一页')
+    expect(text).not.toContain('secret')
+    expect(findInSnapshot(text, '消息').hits[0].ref).toBeUndefined()
+  })
+
+  it('把子页面正文放在对应 frame 内，排除隐藏 frame', () => {
+    const { text, refs } = snapshot('<h1>汇总</h1><p>主页面 上海</p><h2>明细</h2><iframe title="收货详情"></iframe>',
+      '<table><tr><td>3</td><td>湖州</td></tr></table>')
+    expect(refs.map(ref => ref.role)).toEqual(['heading', 'heading'])
+    expect(text).toContain('iframe "收货详情" [frame=0]\n  - row "3 湖州"')
+    expect(clipSnapshot(text).text).toContain('主页面 上海"\n- heading "明细"')
+    expect(snapshot('<iframe style="display:none"></iframe>', '<p>隐藏项</p>').text).not.toContain('隐藏项')
+  })
+
+  it('长列表不能挤掉动作引用，正文大小有上限', () => {
+    const { text, refs } = snapshot('<ol>' + ('<li>' + '长'.repeat(320) + '</li>').repeat(300) + '</ol><button>打开</button>')
+    expect(refs).toMatchObject([{ id: 'e1', name: '打开' }])
+    expect(text.length).toBeLessThan(5500)
+    expect(clipSnapshot(text).text).toContain('button "打开" [ref=e1]')
+  })
+})
 
 describe('多层 iframe 快照', () => {
   it('保留隐藏编辑器标识，不把内嵌脚本和数据挤进快照', () => {

@@ -4,12 +4,14 @@ import { callProtocol } from '../protocol'
 import { rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
+import semanticText from './semanticText.inject.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
 export const SNAPSHOT_SCRIPT = `(function(){
 ${SAME_ORIGIN_FRAMES}
 ${menuTriggers}
+${semanticText}
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -229,7 +231,7 @@ function __zeTakeRefs(buckets){
   for (var n = 0; n < chosen.length; n++) chosen[n].id = 'e' + (n + 1);
   return chosen;
 }
-function __zeScanFrame(win, path){
+function __zeScanFrame(win, path, controls){
   var doc = null;
   try { doc = win.document; } catch (e) { return []; }
   if (!doc) return [];
@@ -254,6 +256,8 @@ function __zeScanFrame(win, path){
   for (var i = 0; i < nodes.length && refs.length < cap; i++) {
     var el = nodes[i];
     var tag = String(el.tagName || '').toLowerCase();
+    // A titled iframe names a document, not a button in its parent.
+    if (tag === 'iframe' || tag === 'frame') continue;
     var role = __zeRole(el);
     var inferredRole = false;
     var name = '';
@@ -306,7 +310,9 @@ function __zeScanFrame(win, path){
         value = itype === 'password' ? (rawVal ? '已填写' : '') : rawVal.slice(0, 80);
       } catch (eVal) {}
     }
-    refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, framePath: path, frameLabel: frameHint });
+    var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
+    refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, disabled: disabled, framePath: path, frameLabel: frameHint });
+    controls.set(el, refs[refs.length - 1]);
   }
   try {
     var extra = doc.querySelectorAll('label, span, em, i, b, p, li, [data-url], [data-id], [class*="nav"], [class*="check"], [class*="Check"], [class*="auto"], [class*="remember"], [style*="cursor: pointer"]');
@@ -349,6 +355,7 @@ function __zeScanFrame(win, path){
         framePath: path,
         frameLabel: frameHint,
       });
+      controls.set(node, refs[refs.length - 1]);
     }
   } catch (e5) {}
   __zeAssignNth(refs);
@@ -369,7 +376,11 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
   if (!doc) return;
   var hint = '';
   try { hint = __zeFrameHint(win); } catch (eHint) {}
-  buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path) });
+  var controls = new Map();
+  buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path, controls) });
+  if (textBudget.chars > 0 && textBudget.nodes > 0) {
+    try { lines.push(...__zeSemanticText(doc, path, controls, textBudget)); } catch (eText) {}
+  }
   var list = [];
   try { list = doc.querySelectorAll('iframe, frame'); } catch (eList) { return; }
   for (var i = 0; i < list.length && frames.length < 40; i++) {
@@ -377,7 +388,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
     var childPath = path ? (path + '/' + i) : String(i);
     var id = '', mid = '', name = '', srcAttr = '';
     try { id = fe.id || ''; } catch (eId) {}
-    try { name = fe.name || ''; } catch (eName) {}
+    try { name = fe.name || __zeChromeName(fe); } catch (eName) {}
     try { mid = fe.getAttribute('mid') || fe.getAttribute('data-mid') || ''; } catch (eMid) {}
     try { srcAttr = __zeFrameSrc(fe.getAttribute('src')); } catch (eSrc) {}
     var label = mid || id || name || '';
@@ -410,6 +421,8 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
 }
 var buckets = [];
 var iframes = [];
+var lines = [];
+var textBudget = { chars: 7200, nodes: 600, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
 var title = String(document.title || '');
@@ -419,7 +432,7 @@ try { bodyText = String((document.body && document.body.innerText) || ''); } cat
 var captcha = !!(document.querySelector('#ucode, .yzmInp, form[action*="processVerify"], img[src*="processVerify"]')
   || /请输入图片中的验证码|【\\s*9010\\s*】/.test(bodyText));
 window.__ZE_SNAP_REFS__ = refs;
-return { url: location.href, title: title, captcha: captcha, iframes: iframes, refs: refs };
+return { url: location.href, title: title, captcha: captcha, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
 })()`
 
 export type SnapFrameInfo = {
@@ -432,16 +445,23 @@ export type SnapFrameInfo = {
   hidden?: boolean
 }
 
+export type SnapshotLine = { role: string; text: string; framePath: string; busy?: boolean; before?: number }
+
+// A literal reference in untrusted page text must not become a browser_find target.
+const pageText = (text: string) => JSON.stringify(text).replace(/\[(?=(?:ref|frame)=)/gi, '\\u005b')
+
 const refLine = (ref: PageRef) => {
-  const name = ref.name ? ` ${JSON.stringify(ref.name)}` : ''
-  const value = ref.value ? ` value=${JSON.stringify(ref.value)}` : ''
+  const name = ref.name ? ` ${pageText(ref.name)}` : ''
+  const value = ref.value ? ` value=${pageText(ref.value)}` : ''
   const check = ref.checked == null ? '' : ref.checked ? ' [checked]' : ' [unchecked]'
-  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${check}`
+  const disabled = ref.disabled ? ' [disabled]' : ''
+  const context = ref.context ? ` context=${pageText(ref.context)}` : ''
+  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${check}${disabled}${context}`
 }
 
 const frameLabelOf = (frame: SnapFrameInfo) => frame.mid || frame.id || frame.name || frame.src || frame.path
 
-export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = []) => {
+export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = [], content: SnapshotLine[] = []) => {
   const groups = new Map<string, PageRef[]>()
   for (const ref of refs) {
     const key = ref.framePath || ''
@@ -455,16 +475,24 @@ export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = []
     if (emitted.has(path)) return
     emitted.add(path)
     const list = groups.get(path) || []
-    if (!list.length && !path) return
-    if (path) lines.push(`- iframe ${JSON.stringify(label || path)} [frame=${path}]`)
+    const blocks = content.filter(item => item.framePath === path)
+    if (!list.length && !path && !blocks.length) return
+    if (path) lines.push(`- iframe ${pageText(label || path)} [frame=${path}]`)
     const indent = path ? '  ' : ''
-    for (const ref of list) lines.push(indent + refLine(ref))
+    let index = 0
+    for (let i = 0; i <= list.length; i++) {
+      while (index < blocks.length && (i === list.length || (blocks[index].before ?? Infinity) <= i + 1)) {
+        const block = blocks[index++]
+        lines.push(`${indent}- ${block.role} ${pageText(block.text)}${block.busy ? ' [busy]' : ''}`)
+      }
+      if (i < list.length) lines.push(indent + refLine(list[i]))
+    }
   }
   emitGroup('', '')
   for (const frame of frames) {
     if (frame.hidden) continue
     if (frame.cross) {
-      lines.push(`- iframe ${JSON.stringify(frameLabelOf(frame))} [frame=${frame.path}] cross-origin`)
+      lines.push(`- iframe ${pageText(frameLabelOf(frame))} [frame=${frame.path}] cross-origin`)
       emitted.add(frame.path)
       continue
     }
@@ -564,6 +592,8 @@ export const readPageSnapshot = async (browserId: string, options: {
       role: String(row.role || ''),
       name: String(row.name || ''),
       ...(row.value ? { value: String(row.value) } : {}),
+      ...(row.disabled === true ? { disabled: true } : {}),
+      ...(row.context ? { context: String(row.context).slice(0, 120) } : {}),
       ...(row.framePath ? { framePath: String(row.framePath) } : {}),
       ...(row.role === 'checkbox' || row.role === 'radio' ? { checked: Boolean(row.checked) } : {}),
       locator: {
@@ -599,6 +629,17 @@ export const readPageSnapshot = async (browserId: string, options: {
     const row = asObject(item)
     return { ...documentRecord(row), framePath: String(row.framePath || ''), name: String(row.name || '') }
   })
+  const content = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, 300).map(item => {
+    const row = asObject(item)
+    const role = String(row.role || '')
+    return {
+      role: /^(row|item|status)$/.test(role) ? role : 'text',
+      text: String(row.text || '').slice(0, 240),
+      framePath: String(row.framePath || ''),
+      busy: row.busy === true,
+      before: Number(row.before) > 0 ? Number(row.before) : undefined,
+    }
+  })
   const page = {
     url: String(raw.url || ''),
     title: String(raw.title || ''),
@@ -607,7 +648,8 @@ export const readPageSnapshot = async (browserId: string, options: {
     frames,
     framesCapped: identities?.framesCapped === true,
     refs,
-    snapshot: formatAriaSnapshot(refs, iframes),
+    snapshot: formatAriaSnapshot(refs, iframes, content) + (raw.textTruncated === true ? '\n部分正文已省略，当前内容可能不完整。' : ''),
+    ...(content.some(item => item.busy) ? { busy: true } : {}),
   }
   if (!rememberPageSnap(browserId, page, generation)) {
     return { ...page, refs: [], frames: [], snapshot: '', error: '页面快照已过期，请重新读取。' }

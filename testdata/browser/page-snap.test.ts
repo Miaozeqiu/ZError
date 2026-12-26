@@ -36,4 +36,13 @@ describe('page snapshot cache', () => {
     expect(found.hits[0].context).toContain('高等数学')
     expect(found.hits[0].context).toContain('下一页')
   })
+
+  it('表格较长时保留按钮，并保留行与 frame 标题的对应关系', () => {
+    const clip = clipSnapshot(['- row "主表 3 上海"', '- iframe "收货明细" [frame=0]',
+      '  - row "明细 3 湖州"', '  - button "返回" [ref=e5]', '- iframe "附录" [frame=1]',
+      '  - row "附录 3 南京"'].join('\n'), 6)
+    expect(clip.text).toContain('主表 3 上海"\n- iframe "收货明细" [frame=0]\n  - row "明细 3 湖州"')
+    expect(clip.text).toContain('button "返回" [ref=e5]\n- iframe "附录"')
+    expect(clip.text).not.toContain('treeitem')
+  })
 })

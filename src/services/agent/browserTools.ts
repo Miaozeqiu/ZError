@@ -230,9 +230,9 @@ export const executeBrowserTool = async (input: {
     browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,
     resolveRefLocator, actOnBrowser, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, asObject,
-    observeAfterClick: async (...params: Parameters<typeof observeAfterClick>) => {
+    observeAfterClick: async (id: string, result: Parameters<typeof observeAfterClick>[1], from: string, frame?: string) => {
       const dialog = await currentBrowserDialog(browserId).catch(() => null)
-      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(...params)
+      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(id, result, from, frame, input.signal)
     },
     rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,

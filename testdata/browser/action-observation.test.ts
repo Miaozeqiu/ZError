@@ -10,6 +10,7 @@ import { rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 afterEach(() => vi.restoreAllMocks())
 const prepare = () => {
+  vi.clearAllMocks()
   let now = 1000
   vi.spyOn(Date, 'now').mockImplementation(() => now += 150)
   invoke.mockResolvedValue({ url: 'https://example.com' })
@@ -18,6 +19,46 @@ const prepare = () => {
 }
 
 describe('动作回执的实际观测', () => {
+  it('同页点击后的加载状态消失后才读取一次正文，不重放点击', async () => {
+    prepare()
+    let checks = 0
+    evaluate.mockImplementation(async (_id: string, script: string) => {
+      if (script.includes('activeElement')) return ''
+      expect(script).toContain('aria-busy')
+      return { url: 'https://example.com', ready: true, busy: ++checks <= 9 }
+    })
+    read.mockImplementation(async () => ({ url: 'https://example.com', snapshot: checks > 9 ? '- item "新待办"' : '加载中' }))
+    const seen = await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(seen.snapshot).toContain('新待办')
+    expect(checks).toBe(10)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+  it('永久忙碌时给出只读提示，原来已忙的页面不重复延长等待', async () => {
+    prepare()
+    evaluate.mockResolvedValue({ url: 'https://example.com', ready: true, busy: true })
+    const page = { url: 'https://example.com', title: '', snapshot: '- status "还在加载" [busy]', busy: true, refs: [] }
+    read.mockResolvedValue(page)
+    const result = await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(result.busy).toBe(true)
+    expect(result.hint).toContain('不要重复点击')
+    expect(evaluate.mock.calls.length).toBeLessThan(44)
+    rememberPageSnap('observation', page)
+    evaluate.mockClear()
+    await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(evaluate.mock.calls.length).toBeLessThan(8)
+  })
+  it('等待时取消后不再读取或恢复引用', async () => {
+    prepare()
+    const controller = new AbortController()
+    evaluate.mockImplementation(async () => {
+      controller.abort()
+      return { ready: true, url: 'https://example.com', busy: true }
+    })
+    await expect(observeAfterClick('observation', { ok: true }, 'https://example.com', undefined, controller.signal))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    expect(evaluate).toHaveBeenCalledTimes(1)
+    expect(read).not.toHaveBeenCalled()
+  })
   it('重新编号但内容相同，不能报告 DOM 已改变', async () => {
     prepare()
     read.mockResolvedValue({ url: 'https://example.com', snapshot: '- checkbox "A" [ref=e999] [checked=false]' })

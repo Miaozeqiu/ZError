@@ -88,6 +88,7 @@ export type ActResult = {
   url?: string
   navigated?: boolean
   domChanged?: boolean
+  busy?: boolean
   focusChanged?: boolean
   hint?: string
   input?: 'native' | 'dom_events'

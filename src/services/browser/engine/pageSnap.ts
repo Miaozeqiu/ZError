@@ -10,6 +10,7 @@ export type CachedPageSnap = {
   title: string
   snapshot: string
   refs: PageRef[]
+  busy?: boolean
 }
 
 const snaps = new Map<string, CachedPageSnap>()
@@ -55,7 +56,8 @@ export const pageSnapAge = (id: string) => {
 
 const lineRank = (line: string) => {
   if (/^\s*- (video|audio) /.test(line)) return -1
-  if (/^\s*#|^\s*- iframe\b/.test(line)) return 0
+  if (/^\s*#|^\s*- (iframe|status)\b/.test(line)) return 0
+  if (/^\s*- (row|item|text)\b/.test(line) && !line.includes('[ref=')) return 6
   if (/\btreeitem\b|\blistitem\b|\boption\b|\brow\b/.test(line)) return 1
   if (/\btextbox\b|\bsearchbox\b|\bcombobox\b/.test(line)) return 2
   if (/ICP|版权|联系我们|备案/.test(line)) return 9
@@ -67,14 +69,16 @@ export const clipSnapshot = (text: string, limit = SNAP_LINE_LIMIT) => {
   const ranked = lines
     .map((line, index) => ({ line, index, rank: lineRank(line) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
-  const ordered = ranked.map((item) => item.line)
-  if (ordered.length <= limit) return { text: ordered.join('\n'), truncated: false }
-  const kept = ordered.slice(0, Math.max(1, limit - 1))
-  const omittedTree = ranked.filter((item) => item.rank === 1).length
-    - kept.filter((line) => lineRank(line) === 1).length
+  const truncated = ranked.length > limit
+  const selected = ranked.slice(0, truncated ? Math.max(1, limit - 1) : ranked.length)
+  // Preserve the association between a frame heading and its own content.
+  if (lines.some(line => /^\s*(?:- (?:iframe|item|row|text)\b|# frame\b)/.test(line))) selected.sort((a, b) => a.index - b.index)
+  const kept = selected.map(item => item.line)
+  if (!truncated) return { text: kept.join('\n'), truncated: false }
+  const omittedTree = ranked.slice(kept.length).filter(item => /^\s*- treeitem\b/.test(item.line)).length
   const note = omittedTree > 0
     ? `省略了 ${omittedTree} 个 treeitem，用 browser_find 查`
-    : `省略了 ${ordered.length - kept.length} 行，用 browser_find 查`
+    : `省略了 ${ranked.length - kept.length} 行，用 browser_find 查`
   return { text: [...kept, note].join('\n'), truncated: true }
 }
 

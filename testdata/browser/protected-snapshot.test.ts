@@ -22,6 +22,20 @@ beforeEach(() => {
   callProtocol.mockReset()
 })
 
+it('keeps row labels and disabled controls in the host receipt without making static evidence clickable', async () => {
+  evalBrowserView.mockResolvedValueOnce({
+    url: 'https://example.com/list',
+    refs: [{ id: 'e1', name: '导论', role: 'link', context: '南校区 周二', disabled: true, locator: { by: 'css', value: '#course' } }],
+    lines: [{ role: 'status', text: '正在加载…', busy: true }, { role: 'row', text: '周三 东门 17:25' }],
+  })
+  const page = await readBrowserPage('classes')
+  expect(page).toMatchObject({ busy: true, refs: [{ disabled: true, context: '南校区 周二' }] })
+  expect(page.snapshot).toContain('link "导论" [ref=e1] [disabled] context="南校区 周二"')
+  expect(page.snapshot).toContain('row "周三 东门 17:25"')
+  expect(cachedPageSnap('classes')?.busy).toBe(true)
+  expect(locatorFromCache('classes', 'e2')).toBeNull()
+})
+
 it('reads the protected login form through the host and binds clickable refs to that document', async () => {
   evalBrowserView.mockRejectedValueOnce(protectedError)
   callProtocol.mockResolvedValueOnce({ frames: [{ ...document, framePath: '' }] }).mockResolvedValueOnce({
