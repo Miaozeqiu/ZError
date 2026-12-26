@@ -2,7 +2,7 @@ import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './
 import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
-import { knownWebsite } from './websiteIdentity'
+import { plainWebPage } from './plainWebPage'
 import { cachedPageSnap } from '../browser/engine/pageSnap'
 import { visualObservationHint } from './visualObservation'
 
@@ -79,16 +79,12 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   // Navigation already resolves matching repositories. Do not suggest a speculative
   // install on a generic page. Explicit requests, failed installs and tools loaded
   // by the model still have their normal schemas and registry checks.
-  if (session?.browserId && !siteTools.length && user?.content && !user.attachments?.length
-    && /^https?:\/\//i.test(pageUrl) && !knownWebsite(pageUrl)
-    && !/登录|登陆|安装|仓库|适配|经验|技能|记住|记下|记录.*(流程|步骤|入口)|skill|login|sign in|install|remember/i.test(user.content)) {
-    const navigation = [...(active?.steps || [])].reverse().find(step => step.name === 'browser_navigate' || step.name === 'browser_open_tab')
-    const experience = parseToolArgs(navigation?.result || '').website_experience
-    if (!experience || (typeof experience === 'object' && 'status' in experience && experience.status === 'unavailable')) {
-      selected.delete('install_website_repository')
-      selected.delete('read_agent_skill')
-      selected.delete('read_agent_skill_file')
-    }
+  if (session?.browserId && !siteTools.length && plainWebPage({
+    url: pageUrl, text: user?.content || '', hasAttachments: Boolean(user?.attachments?.length),
+  }, active?.steps)) {
+    selected.delete('install_website_repository')
+    selected.delete('read_agent_skill')
+    selected.delete('read_agent_skill_file')
   }
   const initial = session?.browserId && !user?.attachments?.length
     ? initialWebsiteTools(siteTools, user?.content || '', active, resolve) : siteTools

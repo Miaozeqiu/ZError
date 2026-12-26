@@ -39,7 +39,7 @@ export function visualObservationHint(browserId: string, url: string, task: stri
       snapshot = current
     }
   }
-  if (page.hasGraphics) return '当前可视区有图形。目标在图中且文字不足时，直接截图读图，不把归档文字当作图中数据。'
-  if (stalled) return '连续读取未获得新证据。已有答案就直接回复，否则先截图核对当前区域，不重复原查找，不据此重放操作。'
+  if (page.hasGraphics) return '当前可视区有图形。目标在图中且文字不足时，直接用 browser_screenshot 读图，核对图中的时间和对象。'
+  if (stalled) return '连续读取未获得新证据。已有答案就直接回复，否则下一步用 browser_screenshot 核对可视区，不再重复查找、刷新或重开页面。'
   return ''
 }

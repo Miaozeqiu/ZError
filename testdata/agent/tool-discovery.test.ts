@@ -126,6 +126,24 @@ it('offers the follow-up login tool after the host detects an image captcha', ()
   expect(names).toContain('browser_site_zjooc__login')
 })
 
+it('普通网页的现场提示聚焦当前页面的可见结果，保留写入边界和主动请求的站点指导', () => {
+  const tools = assembleAgentTools('')
+  const page = { url: 'https://fixture.example/notes', text: '查周日的安排，告诉我几点集合' }
+  const steps = [{ name: 'browser_click', status: 'done' }]
+  const plain = browserWorkflowForTurn(tools, steps, page)
+  expect(plain).toContain('展开')
+  expect(plain).toContain('直接回答')
+  expect(plain).toContain('effect="accept_terms"')
+  expect(plain).not.toMatch(/site-learn|read_agent_skill|references\/|课时|视频监控/)
+  expect(browserWorkflowForTurn(tools, [{ name: 'browser_select_option', status: 'done' }], page)).toContain('effect="draft"')
+  for (const text of ['请记录这个操作流程', '登录这个站点', '检查网站经验', '播放并监控课程视频']) {
+    expect(browserWorkflowForTurn(tools, steps, { ...page, text }), text).toBe(browserWorkflowInstructions)
+  }
+  expect(browserWorkflowForTurn(tools, [{ name: 'browser_navigate', result: '{"website_experience":{"status":"failed"}}' }], page)).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn([{ function: { name: 'browser_site_demo__read' } }], [], page)).toBe(siteToolWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [], { ...page, url: 'https://i.chaoxing.com/base' })).toBe(browserWorkflowInstructions)
+})
+
 it('普通网页的现有同名候选交给用户消歧，不把安装经验当作前置条件', () => {
   const available = assembleAgentTools('')
   const session = { browserId: 'owned-tab', messages: [

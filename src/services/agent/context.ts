@@ -71,7 +71,8 @@ export const estimateAgentContext = (
   const tools = modelAgentTools(available, session, { content: draftText, attachments }, installedWebsiteRuntimeTool, browserUrl, modelHasVision(model))
   const latest = session?.messages.at(-1)
   const workflow = session?.browserId && !sameBrowser
-    ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])
+    ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [],
+      { url: browserUrl, text: draftText, hasAttachments: Boolean(attachments.length) })
     : ''
   const messages = session?.messages || []
   const recovery = turnRecovery(messages, recoveryMode(draftText))

@@ -2,6 +2,8 @@ import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
 import { grantAttachments } from './attachmentGrants'
 import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
 import { estimateTextTokens } from '../model/contextBudget'
+import { modelHasVision } from '../model/configTypes'
+import { visualObservationHint } from './visualObservation'
 import { recoveryMode, requestsLogin } from './taskGoals'
 import { newRun, classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
@@ -290,10 +292,14 @@ export const sendChatMessage = async (
         }
         if (!id) return extra
         const url = peekAppBrowserUrl(id) || ''
-        const workflow = browserWorkflowForTurn(currentTools(), steps)
+        const available = currentTools()
+        const workflow = browserWorkflowForTurn(available, steps, { url, text: promptBody, hasAttachments: Boolean(attachments?.length) })
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
-        return [extra, workflow, sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
+        const visualHint = assistant && !preferSiteTools && available.some(t => t.function.name === 'browser_screenshot') &&
+          modelHasVision(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
+          ? visualObservationHint(id, url, promptBody, assistant) : ''
+        return [extra, workflow, visualHint, sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],
