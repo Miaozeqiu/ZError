@@ -1,8 +1,49 @@
 import { describe, expect, it } from 'vitest'
 import { describeApproval, describeTurn } from '../../scripts/agent-web/diagnostics.mjs'
 import { groups, scenario } from '../../scripts/agent-web/scenarios.mjs'
+import { validateToolCall } from '../../src/services/agent/core/tools'
+import { BROWSER_PRIMITIVE_TOOLS } from '../../src/services/agent/toolDefs/browserPrimitiveTools'
 
 describe('网页实测只汇总可核对的结构化信息', () => {
+  it('用真实校验器区分收尾参数错误，不记录名称和值或推断派发状态', () => {
+    const name = 'browser_finish'
+    const secret = 'private-marker'
+    const rejected = (args: string, available = true) => {
+      const error = validateToolCall(available ? BROWSER_PRIMITIVE_TOOLS : [], { name, arguments: args }, { includeArgumentHint: true })
+      expect(error).toBeTruthy()
+      return { name, status: 'failed', result: `Error: ${error}` }
+    }
+    const unknown = validateToolCall([{ type: 'function', function: { name, parameters: { type: 'object', additionalProperties: false } } }],
+      { name, arguments: JSON.stringify({ [secret]: secret }) }, { includeArgumentHint: true })
+    const steps = [
+      rejected('{'),
+      rejected('{"status":"done"}'),
+      rejected(JSON.stringify({ status: secret, summary: secret })),
+      rejected('{"status":"done","summary":42}'),
+      rejected('{}', false),
+      { name, status: 'failed', result: `Error: ${unknown}` },
+    ]
+    const turn = describeTurn({ steps, run: { usage: { rejectedTools: steps.length } } })
+    expect(turn.diagnostics.map(d => d.validationHint)).toEqual([
+      'invalid_json', 'missing_field', 'invalid_choice', 'invalid_type', 'unavailable', 'undeclared_field',
+    ])
+    expect(turn.diagnostics.every(d => d.dispatch === 'unknown')).toBe(true)
+    expect(JSON.stringify(turn)).not.toContain(secret)
+    expect(JSON.stringify(turn)).not.toContain('summary')
+    expect(describeTurn({ steps }).diagnostics.every(d => !d.validationHint)).toBe(true)
+  })
+
+  it('无完整校验提示、非失败步骤和网页里的错误文案均不生成参数分类', () => {
+    const raw = 'Error: 参数.status 缺失。本次工具调用未执行。请按本工具的参数定义修正后再调用。'
+    const turn = describeTurn({ run: { usage: { rejectedTools: 1 } }, steps: [
+      { name: 'browser_finish', status: 'failed', result: raw.slice(0, 24) },
+      { name: 'browser_click', status: 'done', result: raw },
+      { name: 'browser_get_page', status: 'failed', result: JSON.stringify({ error: raw }) },
+    ] })
+    expect(turn.diagnostics).toHaveLength(3)
+    expect(turn.diagnostics.every(d => !d.validationHint)).toBe(true)
+  })
+
   it('在首个工具前中断也保留运行器失败类别，忽略原始报错和非枚举值', () => {
     const failed = { error: 'private', run: { failure: 'network', usage: { tools: 0 } } }
     expect(describeTurn(failed)).toEqual({ failure: 'network', usage: { tools: 0 }, steps: [], diagnostics: [] })

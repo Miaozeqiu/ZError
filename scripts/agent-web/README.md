@@ -52,6 +52,8 @@ G14 默认在响应头之后中断响应体。额外使用 `--drop-before-header
 
 遇到 `failure=service_error` 时，服务端返回了 HTTP 5xx。结合 `usage.requests`、`usage.tools` 和实际步骤判断中断位置。若工具已执行，先核对现有结果，尤其是保存和提交操作。`network` 记录连接类错误，`rate_limit` 记录限流。
 
+回合发生调用拒绝时，失败步骤的 `validationHint` 可标出格式错误（`invalid_json`）、缺字段（`missing_field`）、字段未声明（`undeclared_field`）、枚举值错误（`invalid_choice`）、类型错误（`invalid_type`）和工具不可用（`unavailable`）。这项只匹配宿主返回的校验提示，缺少证据时省略。它不保存参数名、值或报错原文，也不改变 `dispatch` 的判定。
+
 ## 已安装包的真实网站对照
 
 `test-agent-sites.mjs` 会打开真实网页，使用当前账号的会话，可能产生平台浏览记录。`student` 核对学习通「我学的课」首页直接列出的课程名及数量，不展开文件夹。`discover` 核对在浙学公开课列表前两项。`portal` 核对 U 校园 AI 版入口页标题。后两项不验证个人课表。先确认已安装的适配包及来源可信。

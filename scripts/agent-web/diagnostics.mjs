@@ -35,6 +35,22 @@ export function describeApproval(state) {
   return result
 }
 
+// The runner returns argument validation errors as text. Only recognize
+// complete host messages. Keep user values, schema keys and URLs out of logs.
+function validationHint(result) {
+  if (typeof result !== 'string' || !result.startsWith('Error: ')) return
+  if (result === 'Error: 当前页面、会话或权限下无此工具，请使用最新工具列表。') return 'unavailable'
+  const end = result.indexOf('。本次工具调用未执行。请按本工具的参数定义修正后再调用。')
+  if (end < 0) return
+  const issue = result.slice('Error: '.length, end)
+  if (issue === '工具参数不是合法 JSON') return 'invalid_json'
+  if (!/^参数[. ]/.test(issue)) return
+  if (issue.endsWith(' 缺失')) return 'missing_field'
+  if (issue.endsWith(' 不在允许值中')) return 'invalid_choice'
+  if (issue.endsWith(' 未声明')) return 'undeclared_field'
+  if (/ 必须是(?:对象|数组|字符串|布尔值|有效数字| null)$/.test(issue)) return 'invalid_type'
+}
+
 export function describeTurn(message) {
   const counts = message.run?.usage || {}
   const usage = Object.fromEntries(counters.filter(k => Number.isFinite(counts[k])).map(k => [k, counts[k]]))
@@ -45,6 +61,10 @@ export function describeTurn(message) {
     const action = name === 'browser_click' || name === 'browser_click_text'
     if (action || status === 'failed' || status === 'running' || r.resultUncertain === true || recoveries.has(recovery)) {
       const detail = { step: index + 1 }
+      if (status === 'failed' && usage.rejectedTools > 0) {
+        const hint = validationHint(result)
+        if (hint) detail.validationHint = hint
+      }
       if (reasons.has(r.reason)) detail.reason = r.reason
       else if (status === 'failed') detail.reason = 'unknown'
       if (recoveries.has(recovery)) detail.recovery = recovery
