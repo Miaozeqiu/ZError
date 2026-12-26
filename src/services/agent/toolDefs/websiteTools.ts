@@ -2,7 +2,7 @@ export const INSTALL_WEBSITE_REPOSITORY_TOOL = {
   type: 'function' as const,
   function: {
     name: 'install_website_repository',
-    description: '按域名或网址安装网站经验，默认当前站。',
+    description: '安装已知网站的经验或重试安装错误，默认当前站。普通网页无需安装，unavailable 表示未匹配。',
     parameters: { type: 'object', properties: {
       website: { type: 'string' },
     }, additionalProperties: false },

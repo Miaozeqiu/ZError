@@ -125,6 +125,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     sessions.value.find((item) => item.id === sessionId)
       ?.messages.find((message) => message.id === assistantId)
   const currentCatalog = async () => await liveTools?.() ?? tools
+  const pageUrl = () => peekAppBrowserUrl(liveSession(sessionId)?.browserId || '')
   const commandTools = hostCommandCatalog(currentCatalog)
   const run = createRunController({
     run: liveMessage()?.run || newRun(assistantId),
@@ -134,7 +135,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     popupNavigation: (opener, ref) => capturePopupNavigation(liveSession(parentSessionId || sessionId), opener, ref, peekAppBrowserUrl),
     validateTool: async call => {
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
-        ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool)
+        ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl())
         : await commandTools(call.name)
       return validateToolCall(available, call, { includeArgumentHint: true })
     },
@@ -303,7 +304,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     let startupContext = ''
 
     const projectTools = (available: unknown[]) => {
-      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool)
+      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl())
       // A unique installed entry is already in the live prompt. Defer discovery
       // on the first turn only. Keep every tool in the actual registry.
       if (!startupContext && input.hasWebsiteEntry?.() && !liveMessage()?.steps?.some(step => step.kind === 'tool')

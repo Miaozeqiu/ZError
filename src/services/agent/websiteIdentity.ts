@@ -107,6 +107,14 @@ export const websiteIdentityForHost = (input: string): WebsiteIdentity | null =>
   return { host, name: host, loginHosts: [] }
 }
 export const websitePrimaryHost = (input: string) => websiteIdentityForHost(input)?.host || ''
+/** An arbitrary URL gets a fallback identity, but that alone does not imply a site package exists. */
+export const knownWebsite = (input: string) => {
+  const host = normalizeWebsiteHost(input)
+  if (!host) return false
+  const profiles = websiteIdentityState.ready ? websiteIdentityState.profiles : [...seedProfiles(), ...websiteIdentityState.profiles]
+  return profiles.some(site => websiteDomains(site).some(domain => host === domain || host.endsWith('.' + domain))
+    && !site.excludedDomains?.some(domain => host === domain || host.endsWith('.' + domain)))
+}
 export const websiteAccountId = (input: string): string => {
   const host = websitePrimaryHost(input)
   return BUILTIN_WEBSITES.find(site => site.host === host)?.id || host || input

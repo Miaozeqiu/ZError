@@ -104,11 +104,52 @@ it('offers the follow-up login tool after the host detects an image captcha', ()
   expect(names).toContain('browser_site_zjooc__login')
 })
 
+it('普通网页的现有同名候选交给用户消歧，不把安装经验当作前置条件', () => {
+  const available = assembleAgentTools('')
+  const session = { browserId: 'owned-tab', messages: [
+    { role: 'user', content: '打开导论' },
+    { role: 'assistant', status: 'streaming', steps: [
+      { kind: 'tool', name: 'browser_get_page', status: 'done', result: '{"snapshot":"南校区 导论 北校区 导论"}' },
+    ] },
+  ] } as any
+  const page = 'https://catalog.example.org/list'
+  const names = () => modelAgentTools(available, session, undefined, undefined, page).map(t => t.function.name)
+  expect(names()).toContain('browser_click')
+  expect(names()).toContain('browser_get_page')
+  expect(names()).not.toContain('install_website_repository')
+  expect(names()).not.toContain('read_agent_skill_file')
+  expect(names()).toContain(LOAD_AGENT_TOOLS)
+  const load = loadAgentTools(available, ['网站经验', '技能'])
+  session.messages[1].steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: load })
+  expect(names()).toContain('install_website_repository')
+  expect(names()).toContain('read_agent_skill_file')
+})
+
+it('登录、明确安装、已知站点以及导航安装失败时仍可立即使用经验工具', () => {
+  const available = assembleAgentTools('')
+  const hasInstall = (text: string, url: string, status?: string) => {
+    const session = { browserId: 'tab', messages: [{ role: 'user', content: text },
+      { role: 'assistant', status: 'streaming', steps: status ? [{ kind: 'tool', name: 'browser_navigate',
+        status: 'done', result: JSON.stringify({ website_experience: { status } }) }] : [] }] }
+    return modelAgentTools(available, session as any, undefined, undefined, url).some(t => t.function.name === 'install_website_repository')
+  }
+  const page = 'https://catalog.example.org/list'
+  expect(hasInstall('请登录', page)).toBe(true)
+  expect(hasInstall('安装本站适配包', page)).toBe(true)
+  expect(hasInstall('查我的课程', 'https://i.chaoxing.com/base')).toBe(true)
+  expect(hasInstall('打开我的记录', page, 'error')).toBe(true)
+  expect(hasInstall('打开我的记录', page, 'unavailable')).toBe(false)
+  expect(hasInstall('打开我的记录', page)).toBe(false)
+})
+
 it('已在网页中的登录任务首轮即可请求安装经验，而非等待用户明确要求安装', () => {
   const tools = modelAgentTools(assembleAgentTools(''), { browserId: 'owned-tab', messages: [] } as any)
   expect(validateToolCall(tools, { name: 'install_website_repository', arguments: '{}' })).toBeUndefined()
   expect(tools.some(tool => tool.function.name === 'read_agent_skill_file')).toBe(true)
-  expect(buildAgentSystemPrompt({ topics: new Set(['navigation']) })).toContain('未安装时主动 install_website_repository')
+  const prompt = buildAgentSystemPrompt({ topics: new Set(['navigation']) })
+  expect(prompt).toContain('install_website_repository')
+  expect(prompt).toContain('普通网页')
+  expect(prompt).not.toContain('未安装时主动 install_website_repository')
 })
 
 it('本轮新建浏览器后立即提供普通输入、悬停、按键和等待，仍拒绝不存在或被移除的工具', () => {

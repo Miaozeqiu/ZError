@@ -68,7 +68,7 @@ export const estimateAgentContext = (
   const browserUrl = peekAppBrowserUrl(session?.browserId || '')
   const available = availableAgentTools(assembleAgentTools(browserUrl), useSettings().settings.search)
   const attachments = Array.isArray(pending) ? pending : []
-  const tools = modelAgentTools(available, session, { content: draftText, attachments }, installedWebsiteRuntimeTool)
+  const tools = modelAgentTools(available, session, { content: draftText, attachments }, installedWebsiteRuntimeTool, browserUrl)
   const latest = session?.messages.at(-1)
   const workflow = session?.browserId && !sameBrowser
     ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])

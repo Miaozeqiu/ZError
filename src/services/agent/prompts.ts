@@ -127,7 +127,7 @@ export const topicInstructions = (topics: ReadonlySet<PromptTopic>) => [
   topics.has('study') && '沿用指定 folder_id、subject_id 或当前科目，缺少信息先查询，不重复创建。图谱操作先核对已有节点。',
   topics.has('quiz') && '练习选择题或判断题用 present_quiz，成功后提示查看右侧练习页，无需复述选项。讲解题目直接回答。',
   topics.has('campus') && campusPermissionPrompt(),
-  topics.has('navigation') && '网页任务先核对目标网站，未安装时主动 install_website_repository。website_experience 是导航后的安装回执。需要跟踪多个独立目标时用 browser_todo，核实后勾选。单个网站流程无需拆成操作清单。',
+  topics.has('navigation') && '导航会自动匹配网站经验。普通网页直接操作。同名候选只缺区分条件时列出差异问用户。仅用户要求、已知有适配包或 website_experience 报错时才用 install_website_repository。多个独立目标用 browser_todo，单个流程无需拆清单。',
 ].filter(Boolean).join('\n')
 
 export const buildAgentSystemPrompt = (options: LearningPromptOptions & { overlay?: string; hasSummary?: boolean; topics?: ReadonlySet<PromptTopic> } = {}) => [
