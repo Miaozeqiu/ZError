@@ -789,6 +789,55 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     api.pageUrl.mockReturnValue('https://academy.example/chapter')
   })
 
+  it.each(['同批', '下一次响应'])('收尾已验收时拦截%s的旧网页操作，保留协议回执并允许新任务', async mode => {
+    const finish = tool('browser_finish', 'finish', { status: 'done', summary: '已核对当前页面。' })
+    const late = tool('browser_click', 'late', { ref: 'e2' })
+    late.tool_calls.push(...tool(study, 'site').tool_calls)
+    if (mode === '同批') finish.tool_calls.push(...late.tool_calls)
+    api.execute.mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对当前页面。"}')
+      .mockResolvedValue('{"ok":true,"snapshot":"测试页面"}')
+    const first = await sendTurn('检查测试网页', [
+      finish, ...(mode === '同批' ? [] : [late]), { content: '已核对当前页面。' },
+    ])
+    expect(api.execute.mock.calls.map(([op]) => op.name)).toEqual(['browser_finish'])
+    expect(first.message.steps.map(step => step.name)).toEqual(['browser_finish'])
+    expect(first.message).toMatchObject({ taskOutcome: 'completed', run: { usage: { tools: 1, failures: 0 } } })
+    const messages = JSON.parse(api.fetch.mock.calls.at(-1)![1].body).messages
+    for (const id of ['late', 'site']) {
+      const replies = messages.filter((row: any) => row.role === 'tool' && row.tool_call_id === id)
+      expect(replies).toHaveLength(1)
+      expect(JSON.parse(replies[0].content)).toMatchObject({ dispatched: false, reason: 'already_completed' })
+    }
+    await sendTurn('重新检查另一页', [tool('browser_get_page', 'new-read'), { content: '核对完毕。' }])
+    expect(api.execute.mock.calls[1][0].name).toBe('browser_get_page')
+  })
+
+  it('模型在验收后持续尝试操作时直接汇报已接受的回执', async () => {
+    const summary = '已核对本月的三条记录。'
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, finished: true, status: 'done', summary }))
+    const turn = await sendTurn('检查测试网页', [
+      tool('browser_finish', 'finish', { status: 'done', summary: '请求中的摘要' }),
+      tool('browser_get_page', 'again'), tool('browser_click', 'late', { ref: 'e2' }),
+    ])
+    expect(api.execute).toHaveBeenCalledOnce()
+    expect(api.fetch).toHaveBeenCalledTimes(3)
+    expect(turn.message).toMatchObject({ content: summary, taskOutcome: 'completed' })
+    expect(turn.message.transcript?.at(-1)).toMatchObject({ role: 'assistant', content: summary })
+  })
+
+  it('网页已收尾不影响同一轮内独立的本地查询', async () => {
+    api.execute.mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对页面。"}')
+      .mockResolvedValue('{"ok":true,"size":1024}')
+    const next = tool('browser_get_page', 'late')
+    next.tool_calls.push(...tool('get_file_info', 'local').tool_calls)
+    const turn = await sendTurn('检查页面后查看本地文件大小', [
+      tool('browser_finish', 'finish', { status: 'done', summary: '已核对页面。' }),
+      next, { content: '文件大小为 1024 字节。' },
+    ])
+    expect(api.execute.mock.calls.map(([op]) => op.name)).toEqual(['browser_finish', 'get_file_info'])
+    expect(turn.message.content).toContain('1024 字节')
+  })
+
   it('站点等待超时后不执行同批排队的网页操作，也不请求模型重试，下一轮可以重新观察', async () => {
     api.execute.mockResolvedValueOnce(receipt({ pageLoadTimedOut: true, noProgress: true, complete: false }))
     const batch = tool(study, 'chapter')

@@ -16,6 +16,19 @@ const makeRuntime = () => {
 }
 
 describe('网站包经过正式宿主操作路径', () => {
+  it('等待实时工具表时已收尾的操作不触发网页事件或执行器', async () => {
+    let finished = false
+    const onEvent = vi.fn(), executeTool = vi.fn()
+    const run = createHostToolRunner({
+      liveTools: async () => { finished = true; return [primitive] },
+      skipTool: () => finished ? '{"ok":false,"dispatched":false,"reason":"already_completed"}' : undefined,
+      onEvent, executeTool,
+    }, 'finished')
+    expect(await run('browser_click', { ref: 'e1' })).toMatchObject({ dispatched: false, reason: 'already_completed' })
+    expect(executeTool).not.toHaveBeenCalled()
+    expect(onEvent).not.toHaveBeenCalled()
+  })
+
   it('内部命令校验固定参数且不刷新仓库，普通工具仍逐次检查当前页面', async () => {
     const live = vi.fn().mockResolvedValueOnce([primitive]).mockResolvedValue([])
     const executeTool = vi.fn(async () => '{"ok":true}')

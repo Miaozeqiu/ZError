@@ -70,8 +70,10 @@ export interface RunTextModelOptions {
   /** 聊天步骤跨轮、跨会话独立编号，出站副本仍按服务商协议配对。 */
   independentToolStepIds?: boolean
   beforeComplete?: (remainingRounds: number, response: string) => string | undefined | Promise<string | undefined>
-  /** A host-enforced stop after all queued tool receipts have been recorded. */
-  blockedAfterTools?: () => string | undefined
+  /** Check after acquiring the batch lock. A skipped call still needs a matching provider receipt. */
+  skipTool?: (call: ModelToolCall) => string | undefined
+  /** A host-enforced reply after all queued tool receipts have been recorded. */
+  replyAfterTools?: (allSkipped: boolean) => string | undefined
   compactBrowserContext?: boolean
   timeoutMs?: number
   tools?: any[]
@@ -804,6 +806,9 @@ export async function runTextModel(
         }
         const run = async () => {
           throwIfStopped()
+          // Registering a running step first would invalidate the preceding finish receipt.
+          const skipped = options.skipTool?.(call)
+          if (skipped !== undefined) return { index, call, toolResult: skipped, toolImages: [], skipped: true }
           options.onEvent?.({
             type: 'tool_start',
             id: call.id,
@@ -817,6 +822,7 @@ export async function runTextModel(
             let invalid: string | undefined
             if (requestTools) {
               const tool = requestTools.get(call.name) ?? await options.resolveAvailableTool?.(call.name)
+              throwIfStopped()
               invalid = validateToolCall(tool ? [tool] : [], call, { includeArgumentHint: true })
             }
             if (invalid) {
@@ -851,7 +857,7 @@ export async function runTextModel(
             error: toolError,
           })
           armTimeout()
-          return { index, call, toolResult, toolImages }
+          return { index, call, toolResult, toolImages, skipped: false }
         }
         const lock = lockFor(call.name)
         if (!lock) return run()
@@ -897,9 +903,9 @@ export async function runTextModel(
         toolImageMessages.add(imageMessage)
       }
 
-      const blocked = options?.blockedAfterTools?.()
-      emitTurnTranscript(blocked || '')
-      if (blocked) return blocked
+      const reply = options?.replyAfterTools?.(finished.every(item => item.skipped))
+      emitTurnTranscript(reply || '')
+      if (reply) return reply
       fullResponse = ''
       onDelta?.('')
       options?.onEvent?.({ type: 'text', text: '' })

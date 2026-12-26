@@ -93,6 +93,20 @@ describe('模型无有效输出与拒绝', () => {
 })
 
 describe('工具调度与无进展保护', () => {
+  it('异步解析工具期间被用户停止时不再派发', async () => {
+    const abort = new AbortController()
+    const executeTool = vi.fn()
+    api.request.mockResolvedValueOnce(reply({ tool_calls: [call('browser_click', 'late', { ref: 'e2' })] }))
+    await expect(runTextModel('检查网页', undefined, {
+      signal: abort.signal, executeTool, validateTools: true,
+      resolveAvailableTool: async name => {
+        abort.abort()
+        return { type: 'function', function: { name, parameters: { type: 'object' } } }
+      },
+    })).rejects.toMatchObject({ name: 'ModelStoppedError' })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
   it.each(['list_folders', 'get_file_info'])('重复 %s 限制模型请求，提醒不累积', async name => {
     const events: ModelRunEvent[] = []
     const executeTool = vi.fn(async () => '{"ok":true}')

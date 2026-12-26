@@ -169,6 +169,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   let siteActionFailures = 0
   let agreementDeclined = false
   let browserBlock: { reason: 'page_load_timeout' | 'task_blocked'; summary: string } | undefined
+  let acceptedSummary: string | undefined
+  let skippedRounds = 0
+  let receiptReply: string | undefined
   let awaitingTool = false
   let spokenText = ''
   let roundBase = ''
@@ -315,7 +318,25 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       signal: abort.signal,
       tools: input.deferTools ? projectTools(tools) : tools,
       liveTools: currentModelTools,
-      blockedAfterTools: () => browserBlock?.summary,
+      replyAfterTools: allSkipped => {
+        if (browserBlock) return browserBlock.summary
+        // Give the model one chance to answer from the receipt. Repeated stale calls
+        // must not spend the rest of the turn on an already accepted browser goal.
+        skippedRounds = allSkipped ? skippedRounds + 1 : 0
+        if (skippedRounds >= 2 && acceptedSummary && completion.terminal() === 'done') {
+          completion.beforeComplete(0)
+          receiptReply = acceptedSummary
+          return receiptReply
+        }
+      },
+      skipTool: call => {
+        if (!call.name.startsWith('browser_')) return
+        if (browserBlock) return JSON.stringify({ ok: false, dispatched: false, reason: browserBlock.reason, error: browserBlock.summary })
+        if (acceptedSummary !== undefined) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'already_completed',
+            hint: '网页任务已验收，请根据已有回执回答，不要再操作网页。' })
+        }
+      },
       systemPrompt,
       useAgentModel: true,
       agentTask: input.taskText ?? modelPrompt,
@@ -354,10 +375,6 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         })
       },
       executeTool: async (call: ModelToolCall) => {
-        // 同批网页调用按序执行。超时或已确认受阻后，后面的调用只返回未派发回执。
-        if (browserBlock && call.name.startsWith('browser_')) {
-          return JSON.stringify({ ok: false, dispatched: false, reason: browserBlock.reason, error: browserBlock.summary })
-        }
         if (agreementDeclined && call.name.startsWith('browser_') && call.name !== 'browser_finish') {
           return JSON.stringify({ ok: false, denied: true, dispatched: false, reason: 'agreement_declined', error: '用户已取消登录' })
         }
@@ -538,9 +555,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           }
           patchStep(sessionId, assistantId, event.id, patch)
           // 以宿主验收后的回执为准。被拒绝的收尾仍须交回模型处理。
-          if (event.name === 'browser_finish' && extra?.status === 'blocked'
-            && typeof extra.summary === 'string' && extra.summary.trim() && completion.terminal() === 'blocked') {
-            browserBlock = { reason: 'task_blocked', summary: extra.summary.trim() }
+          if (event.name === 'browser_finish') {
+            const terminal = completion.terminal()
+            const summary = typeof extra?.summary === 'string' ? extra.summary.trim() : ''
+            if (terminal === 'done') acceptedSummary = summary
+            if (terminal === 'blocked' && summary) browserBlock = { reason: 'task_blocked', summary }
           }
           if (parentSessionId && parentAssistantId && parentStepId) {
             patchChildStep(parentSessionId, parentAssistantId, parentStepId, event.id, patch)
@@ -565,7 +584,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       return { text: liveContent(), aborted: true }
     }
     const liveNow = liveMessage()?.content || ''
-    const assistantContent = browserBlock ? joinRound(browserBlock.summary) : quietLogin ? stripMarks(finalText) : visibleText(liveNow)
+    const enforcedReply = browserBlock?.summary || receiptReply
+    const assistantContent = enforcedReply ? joinRound(enforcedReply) : quietLogin ? stripMarks(finalText) : visibleText(liveNow)
       ? liveNow
       : joinRound(finalText || '')
     // 运行状态把未完成与阻塞合并，必须在终态检查点同时保存任务结果，重启后 CLI 才能区分。
