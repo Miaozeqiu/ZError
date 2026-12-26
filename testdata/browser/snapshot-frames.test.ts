@@ -8,6 +8,8 @@ import { nativeCollector } from './nativeCollector'
 import { clipSnapshot, findInSnapshot } from '../../src/services/browser/engine/pageSnap'
 import { listCachedPageRefs, locatorFromCache, publicRefs, rememberPageRefs } from '../../src/services/browser/engine/refs'
 import { formatSlimRefs } from '../../src/services/agent/browserLoop'
+import { handleNavTools } from '../../src/services/agent/tools/nav'
+import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 const install = (win: DOMWindow) => {
   win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
@@ -123,6 +125,80 @@ describe('网页中的可见正文', () => {
     expect(text).toContain('iframe "收货详情" [frame=0]\n  - row "3 湖州"')
     expect(clipSnapshot(text).text).toContain('主页面 上海"\n- heading "明细"')
     expect(snapshot('<iframe style="display:none"></iframe>', '<p>隐藏项</p>').text).not.toContain('隐藏项')
+  })
+
+  it('只把原生折叠项的第一个标题当作开关，闭合时不泄漏子项，展开后按名称和值阅读', () => {
+    const html = `<details><summary>工作日</summary>上周</details>
+      <details id="day"><summary><b>周末</b></summary><summary>补充说明</summary>
+        <dl><dt>午场</dt><dd>北厅</dd><dt>晚场</dt><dd><span>南厅</span></dd></dl>
+        <button title="查看路线">地图</button>
+        <details><summary>接驳</summary><div>隐藏班车</div><input aria-label="隐藏表单"></details>
+      </details>`
+    const closed = snapshot(html)
+    expect(closed.refs.map(ref => ref.name)).toEqual(['工作日', '周末'])
+    expect(closed.text).toContain('button "周末" [ref=e2] [expanded=false]')
+    expect(closed.text).not.toMatch(/上周|午场|路线|接驳|隐藏|补充/)
+    const opened = snapshot(html.replace('id="day"', 'id="day" open'))
+    expect(opened.refs.map(ref => ref.name)).toEqual(['工作日', '周末', '查看路线', '接驳'])
+    expect(opened.text).toMatch(/周末" \[ref=e2\] \[expanded=true\][\s\S]*补充说明[\s\S]*午场[\s\S]*北厅[\s\S]*晚场[\s\S]*南厅[\s\S]*查看路线/)
+    expect(opened.text).not.toMatch(/上周|隐藏/)
+    expect(opened.text).toContain('text "午场：北厅"\n- text "晚场：南厅"')
+    expect(opened.refs[1].locator).toMatchObject({ by: 'css', value: '#day>summary:nth-of-type(1)' })
+    expect(publicRefs(opened.refs)[1]).toHaveProperty('expanded', true)
+    rememberPageRefs('fold', opened.refs)
+    expect(formatSlimRefs(listCachedPageRefs('fold'))).toContain('e2:button「周末」[已展开]')
+    expect(locatorFromCache('fold', 'e2')).not.toHaveProperty('expanded')
+    rememberPageRefs('fold', [])
+  })
+
+  it('引用、地址、预格式文本、散落文字和分段正文只读一次，保留控件两侧的顺序', () => {
+    const { text, refs } = snapshot(`<p>旧通知</p>
+      <blockquote>调整为 <strong>九点</strong><p>南厅办理</p>请准时</blockquote>
+      <div><span>入口</span><a href="/info">详见这里</a>后门</div>
+      <pre>编号 44</pre><address>松树街</address>
+      <table><caption>本周安排</caption><tr><td>暂停</td></tr></table>
+      <span>独立备注</span>完毕`)
+    expect(refs.map(ref => ref.name)).toEqual(['详见这里'])
+    const items = ['旧通知', '调整为', '九点', '南厅办理', '请准时', '入口', '详见这里', '后门', '编号 44', '松树街', '本周安排', '暂停', '独立备注', '完毕']
+    for (const item of items) expect(text.split(item), item).toHaveLength(2)
+    expect(items.map(item => text.indexOf(item))).toEqual(items.map(item => text.indexOf(item)).sort((a, b) => a - b))
+  })
+
+  it('只读取可见文字，排除折叠的列表、隐藏控件、编辑器、画布备选内容和脚本', () => {
+    const { text } = snapshot(`<ul><li>公开<details><summary>存档</summary>不公开</details></li></ul>
+      <div hidden><button title="隐私 A">隐私</button></div>
+      <div aria-hidden="true"><button aria-label="隐私 B"></button></div>
+      <details><summary>更多</summary><span title="隐私 C">隐私</span>
+        <div aria-haspopup="menu" title="隐私 D"></div></details>
+      <div role="textbox"><span>隐私 E</span></div><textarea aria-label="备注">手动填写</textarea>
+      <canvas>隐私 G</canvas><script>隐私 H</script><div style="opacity:0">隐私 I</div>
+      <div contenteditable><strong>隐私 J</strong></div>`)
+    expect(text).toContain('公开')
+    expect(text).not.toMatch(/不公开|隐私/)
+    expect(text.match(/手动填写/g)).toHaveLength(1)
+  })
+
+  it('在同源框架内保留折叠状态和可操作的真实路径', () => {
+    const { refs, text } = snapshot('<iframe title="明细"></iframe>', '<details open><summary>清单</summary><blockquote>校车</blockquote></details>')
+    expect(refs[0]).toMatchObject({ expanded: true, locator: { by: 'css', framePath: '0' } })
+    expect(text).toContain('iframe "明细" [frame=0]\n  - button "清单" [ref=e1] [expanded=true]\n  - text "校车"')
+  })
+
+  it('browser_find 的补充查找也排除未展开的同名目标与隐藏子框', async () => {
+    const dom = new JSDOM(`<details><summary>记录</summary><button aria-label="查看旧版"></button></details>
+      <button aria-label="查看新版"></button><iframe hidden></iframe>`, { runScripts: 'outside-only' })
+    install(dom.window)
+    fill(dom.window.document.querySelector('iframe')!, '<button aria-label="查看其他"></button>')
+    const browserId = 'find-visible'
+    rememberPageSnap(browserId, { url: 'https://example.test/', title: '', snapshot: '记录', refs: [] })
+    try {
+      const raw = await handleNavTools({ browserId, name: 'browser_find', args: { query: '查看' },
+        evalBrowserView: async (_id: string, code: string) => dom.window.eval(code) })
+      expect(JSON.parse(raw!).domHits.map((hit: { text: string }) => hit.text)).toEqual(['查看新版'])
+    } finally {
+      invalidatePageSnap(browserId)
+      dom.window.close()
+    }
   })
 
   it('长列表不能挤掉动作引用，正文大小有上限', () => {

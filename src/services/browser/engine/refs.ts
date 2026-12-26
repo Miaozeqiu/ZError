@@ -7,6 +7,7 @@ export type PageRef = {
   value?: string
   checked?: boolean
   disabled?: boolean
+  expanded?: boolean
   /** Visible text beside the control, excluded from the locator and approval matching. */
   context?: string
   opensTab?: boolean
@@ -18,7 +19,7 @@ export type PageRef = {
 // receipts. A destination expires with the exact snapshot that supplied it.
 export const popupDestinations = new WeakMap<PageRef, string>()
 
-type CachedLocator = BrowserLocator & { visibleName?: string; visibleContext?: string; opensTab?: boolean; checked?: boolean; disabled?: boolean }
+type CachedLocator = BrowserLocator & { visibleName?: string; visibleContext?: string; opensTab?: boolean; checked?: boolean; disabled?: boolean; expanded?: boolean }
 const cache = new Map<string, Record<string, CachedLocator>>()
 
 export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
@@ -34,6 +35,7 @@ export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
       visibleName: ref.name,
       visibleContext: ref.context,
       opensTab: ref.opensTab,
+      expanded: ref.expanded,
       exact: ref.locator.exact,
       nth: ref.locator.nth,
       frame: ref.locator.frame,
@@ -52,7 +54,7 @@ export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
 export const listCachedPageRefs = (browserId: string): PageRef[] => {
   const map = cache.get(browserId)
   if (!map) return []
-  return Object.entries(map).map(([id, { visibleName, visibleContext, opensTab, ...locator }]) => ({
+  return Object.entries(map).map(([id, { visibleName, visibleContext, opensTab, expanded, ...locator }]) => ({
     id,
     role: String(locator.role || ''),
     name: String(visibleName || locator.name || (locator.by === 'text' || locator.by === 'label' ? locator.value : '') || ''),
@@ -60,6 +62,7 @@ export const listCachedPageRefs = (browserId: string): PageRef[] => {
     disabled: locator.disabled,
     ...(visibleContext ? { context: visibleContext } : {}),
     ...(opensTab ? { opensTab: true } : {}),
+    ...(expanded != null ? { expanded } : {}),
     locator: { ...locator },
   }))
 }
@@ -68,7 +71,7 @@ export const locatorFromCache = (browserId: string, ref: string) => {
   const cached = cache.get(browserId)?.[String(ref || '').trim()]
   if (!cached) return null
   // 快照上的可见名称用于审批判断，不改变实际定位条件。
-  const { visibleName: _visibleName, visibleContext: _visibleContext, opensTab: _opensTab, ...locator } = cached
+  const { visibleName: _visibleName, visibleContext: _visibleContext, opensTab: _opensTab, expanded: _expanded, ...locator } = cached
   return locator
 }
 
@@ -101,6 +104,7 @@ export const publicRefs = (refs: PageRef[]) => refs.map((ref) => ({
   ...(ref.value ? { value: ref.value } : {}),
   ...((ref.role === 'checkbox' || ref.role === 'radio') && typeof ref.checked === 'boolean' ? { checked: ref.checked } : {}),
   ...(ref.disabled ? { disabled: true } : {}),
+  ...(ref.expanded != null ? { expanded: ref.expanded } : {}),
   ...(ref.context ? { context: ref.context } : {}),
   ...(ref.opensTab ? { opensTab: true } : {}),
 }))

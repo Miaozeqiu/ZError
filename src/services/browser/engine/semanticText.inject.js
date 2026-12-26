@@ -1,29 +1,18 @@
-// Read non-interactive evidence separately. It must never consume a ref, change
-// nth matching, or turn a piece of page text into a clickable target.
+// Static evidence never creates a ref or changes the locator or approval name.
+// Walk once in reading order. Split ordinary text at controls and block boundaries,
+// but keep table/list rows together to distinguish repeated link names.
 function __zeSemanticText(doc, path, controls, budget) {
   const rows = 'tr, [role="row"], li, [role="listitem"], article, [role="article"]';
-  // A short article can be one result card. A full article must keep its
-  // paragraphs, headings and nested lists in their own reading order.
   const cards = new WeakMap();
   function isRow(el) {
     if (!el) return false;
     if (!el.matches('article, [role="article"]')) return true;
-    if (!cards.has(el)) cards.set(el, !el.querySelector('h1,h2,h3,h4,article,section,table,ul,ol,p ~ p,[role="article"],[role="list"]'));
+    if (!cards.has(el)) cards.set(el, !el.querySelector('h1,h2,h3,h4,article,section,table,ul,ol,p ~ p,details,dl,[role="article"],[role="list"]'));
     return cards.get(el);
   }
   const status = '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"]), [aria-busy="true"]';
-  const blocks = rows + ', ' + status + ', p, dt, dd, figcaption, output, main, section, [role="main"], [role="region"]';
-  const skip = 'script, style, template, noscript, input, select, option, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [hidden], [inert], [aria-hidden="true"]';
-  const visible = new WeakMap();
-  function shown(el) {
-    if (!el) return true;
-    if (visible.has(el)) return visible.get(el);
-    const style = doc.defaultView.getComputedStyle(el);
-    const ok = !el.matches(skip) && style.display !== 'none' && style.visibility !== 'hidden' &&
-      style.visibility !== 'collapse' && Number(style.opacity || 1) !== 0 && shown(el.parentElement);
-    visible.set(el, ok);
-    return ok;
-  }
+  const blocks = 'address, article, aside, blockquote, br, caption, dd, details, div, dl, dt, fieldset, figcaption, figure, footer, header, main, nav, output, p, pre, section, summary, table, [role="main"], [role="region"]';
+  const skip = 'script, style, template, noscript, canvas, svg, audio, video, iframe, object, input, select, option, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
   const targets = new Map();
   for (const [el, ref] of controls) {
     const row = el.closest(rows);
@@ -31,60 +20,105 @@ function __zeSemanticText(doc, path, controls, budget) {
     if (!targets.has(row)) targets.set(row, []);
     targets.get(row).push(ref);
   }
-  let visits = 0;
-  function read(root, row) {
-    const pieces = [];
-    let length = 0;
-    function walk(el, depth) {
-      if (depth > 16) return;
-      for (let n = el.firstChild; n && length < 240 && visits < 5000; n = n.nextSibling) {
-        visits++;
-        if (n.nodeType === 3) {
-          const text = n.data.slice(0, 512).replace(/\s+/g, ' ').trim();
-          if (text) { pieces.push(text); length += text.length; }
-        } else if (n.nodeType === 1 && !controls.has(n) && !n.matches(row ? rows : blocks) && shown(n)) {
-          walk(n, depth + 1);
-        }
-      }
-    }
-    walk(root, 0);
-    const text = pieces.join(' ');
-    return text.length > 240 ? text.slice(0, 239) + '…' : text;
-  }
+
   const lines = [];
   const anchors = Array.from(controls);
   let cursor = 0;
   let remaining = Math.min(4800, budget.chars);
-  for (const el of doc.querySelectorAll(blocks)) {
-    if (remaining < 1 || lines.length >= 100 || visits >= 5000 || --budget.nodes < 0) {
-      budget.truncated = true;
-      break;
-    }
-    const row = el.matches(rows) && isRow(el);
-    const busy = el.getAttribute('aria-busy') === 'true';
-    if (!busy && (controls.has(el) || (!row && isRow(el.closest(rows))))) continue;
-    if (!__zePainted(el) || !shown(el)) continue;
-    const text = read(el, row);
-    if (!text && !busy) continue;
+  let visits = 0;
+  function full() {
+    return remaining < 1 || lines.length >= 100 || visits >= 5000 || budget.nodes <= 0;
+  }
+  function charge(n) {
+    remaining -= n;
+    budget.chars -= n;
+  }
+  let term;
+  function emit(el, role, text, busy, root) {
+    if (!text && !busy) return;
+    if (full()) { budget.truncated = true; return; }
     const linked = targets.get(el);
     if (linked && !busy && text.length <= 120) {
       for (const ref of linked) {
-        if (remaining <= 0) break;
         if (text === ref.name) continue;
-        ref.context = text.slice(0, 120);
-        remaining -= ref.context.length;
-        budget.chars -= ref.context.length;
+        if (remaining < text.length) { budget.truncated = true; break; }
+        ref.context = text;
+        charge(text.length);
       }
-      continue;
+      return;
     }
-    const role = el.matches(status) ? 'status' : row ? (el.matches('tr, [role="row"]') ? 'row' : 'item') : 'text';
-    // Keep headings and data in reading order. Capture the frame-local
-    // position before the host renumbers refs across frames.
+    // Capture the frame-local position before the host renumbers refs.
     while (cursor < anchors.length && !(el.compareDocumentPosition(anchors[cursor][0]) & 4)) cursor++;
     const before = cursor < anchors.length ? Number(anchors[cursor][1].id.slice(1)) : undefined;
+    // Keep a short, adjacent dt/dd pair together even when the model sees
+    // only a clipped snapshot. Never join across an action or a different list.
+    const last = lines[lines.length - 1];
+    if (term && root.localName === 'dd' && root.previousElementSibling === term &&
+        last.before === before && !busy && role === 'text' && last.text.length + text.length < 240) {
+      last.text += '：' + text;
+      charge(text.length + 1);
+      term = undefined;
+      return;
+    }
+    term = root.localName === 'dt' && !busy && role === 'text' ? root : undefined;
     lines.push({ role, text, framePath: path, busy, before });
-    remaining -= text.length + 16;
-    budget.chars -= text.length + 16;
+    charge(text.length + 16);
+  }
+
+  function group(root, row, state, level) {
+    let text = '';
+    let anchor;
+    let busy = root.getAttribute('aria-busy') === 'true';
+    const role = state ? 'status' : row ? (root.matches('tr, [role="row"]') ? 'row' : 'item') : 'text';
+    function flush() {
+      emit(row ? root : anchor || root, role, text, busy, root);
+      text = '';
+      anchor = undefined;
+      busy = false;
+    }
+    function walk(el, depth) {
+      if (depth > 60) { budget.truncated = true; return; }
+      for (let n = el.firstChild; n; n = n.nextSibling) {
+        if (full()) { budget.truncated = true; return; }
+        visits++;
+        if (n.nodeType === 3) {
+          if (el.localName === 'details' && !el.open) continue;
+          const part = n.data.slice(0, 4800).replace(/\s+/g, ' ').trim();
+          if (!part || !__zePainted(el)) continue;
+          if (n.data.length > 4800) budget.truncated = true;
+          if (!anchor) anchor = n;
+          text += (text ? ' ' : '') + part;
+          while (text.length > 240) {
+            if (row) { text = text.slice(0, 239) + '…'; budget.truncated = true; break; }
+            const rest = text.slice(240);
+            text = text.slice(0, 240);
+            flush();
+            anchor = n;
+            text = rest;
+          }
+        } else if (n.nodeType === 1) {
+          if (controls.has(n)) {
+            if (!row) flush();
+            continue;
+          }
+          if (n.matches(skip) || !__zeExposed(n) || !__zeStyled(n)) continue;
+          const nestedRow = n.matches(rows) && isRow(n);
+          const live = n.matches(status);
+          if (nestedRow || (!row && (live || n.matches(blocks)))) {
+            if (!row) flush();
+            group(n, nestedRow, live || state, depth + 1);
+          } else {
+            walk(n, depth + 1);
+          }
+        }
+      }
+    }
+    walk(root, level);
+    flush();
+    budget.nodes--;
+  }
+  if (doc.body && !doc.body.matches(skip) && __zeExposed(doc.body) && __zeStyled(doc.body)) {
+    group(doc.body, false, doc.body.matches(status), 0);
   }
   return lines;
 }

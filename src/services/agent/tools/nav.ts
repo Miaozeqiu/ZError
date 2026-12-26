@@ -1,5 +1,6 @@
 import { coursePlanFor, coursePlanSummary } from '../../browser/coursePlan'
 import { experienceHostForPage } from '../websiteRepository'
+import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
 
 import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS } from '../../browser/engine'
 
@@ -274,14 +275,16 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     let domHits: Array<{ text: string; role: string; frame: string }> = []
     if (!found.hits.length) {
       const script = `(function(){
+        ${visibleDom}
         var q = ${JSON.stringify(query.toLowerCase())};
         var hits = [];
         function walk(doc, frame){
           if (!doc || hits.length >= 12) return;
           var nodes = [];
-          try { nodes = doc.querySelectorAll('[role="treeitem"],[role="listitem"],[role="option"],a,button,[role="button"],[role="tab"],[role="menuitem"]'); } catch (e) { nodes = []; }
+          try { nodes = doc.querySelectorAll('[role="treeitem"],[role="listitem"],[role="option"],a,button,details > summary,[role="button"],[role="tab"],[role="menuitem"]'); } catch (e) { nodes = []; }
           for (var i = 0; i < nodes.length && hits.length < 12; i++) {
             var el = nodes[i];
+            if (!__zePainted(el) || (el.localName === 'summary' && !__zeDisclosure(el))) continue;
             var name = '';
             try { name = String(el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(); } catch (e2) { name = ''; }
             if (!name || name.toLowerCase().indexOf(q) < 0) continue;
@@ -292,7 +295,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
           var frames = [];
           try { frames = doc.querySelectorAll('iframe,frame'); } catch (e4) { frames = []; }
           for (var f = 0; f < frames.length && f < 8; f++) {
-            try { walk(frames[f].contentDocument, frame ? frame + '/' + f : String(f)); } catch (e5) {}
+            try { if (__zePainted(frames[f])) walk(frames[f].contentDocument, frame ? frame + '/' + f : String(f)); } catch (e5) {}
           }
         }
         walk(document, '');

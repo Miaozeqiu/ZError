@@ -1,0 +1,37 @@
+// Only the first direct summary toggles a native disclosure, even if the
+// details element contains other summaries or nested disclosures.
+function __zeDisclosure(el) {
+  return el.localName === 'summary' && el.parentElement?.localName === 'details' &&
+    el.parentElement.querySelector(':scope > summary') === el;
+}
+
+const __zeExposure = new WeakMap();
+function __zeExposed(el, depth = 0) {
+  if (!el) return true;
+  if (__zeExposure.has(el)) return __zeExposure.get(el);
+  if (depth > 160) return false;
+  const parent = el.parentElement;
+  const visible = !el.matches('[hidden], [inert], [aria-hidden="true"]') &&
+    (!parent || parent.localName !== 'details' || parent.open || __zeDisclosure(el)) &&
+    __zeExposed(parent, depth + 1) && (!parent || __zeStyled(parent));
+  __zeExposure.set(el, visible);
+  return visible;
+}
+const __zeStyleCache = new WeakMap();
+function __zeStyled(el) {
+  if (!__zeStyleCache.has(el)) {
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    __zeStyleCache.set(el, style.display !== 'none' && style.visibility !== 'hidden' &&
+      style.visibility !== 'collapse' && Number(style.opacity || 1) !== 0);
+  }
+  return __zeStyleCache.get(el);
+}
+
+function __zePainted(el) {
+  if (!el || !el.ownerDocument) return false;
+  try {
+    if (!__zeExposed(el) || !__zeStyled(el)) return false;
+    const box = el.getBoundingClientRect();
+    return box.width >= 2 && box.height >= 2;
+  } catch { return false; }
+}
