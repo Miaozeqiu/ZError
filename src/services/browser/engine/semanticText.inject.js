@@ -89,8 +89,13 @@ function __zeSemanticText(doc, path, controls, budget) {
       }
       return;
     }
-    // Capture the frame-local position before the host renumbers refs.
-    while (cursor < anchors.length && !(el.compareDocumentPosition(anchors[cursor][0]) & 4)) cursor++;
+    // Only light DOM nodes have locators. Anchor shadow text to its outer
+    // host, since compareDocumentPosition across roots is arbitrary.
+    let position = el;
+    for (let tree = position.getRootNode(); tree.nodeType === 11 && tree.host; tree = position.getRootNode()) {
+      position = tree.host;
+    }
+    while (cursor < anchors.length && !(position.compareDocumentPosition(anchors[cursor][0]) & 4)) cursor++;
     const before = cursor < anchors.length ? Number(anchors[cursor][1].id.slice(1)) : undefined;
     // Content elsewhere on a live page cannot attest to this expansion.
     if (text && !busy && role !== 'status') {
@@ -145,13 +150,24 @@ function __zeSemanticText(doc, path, controls, budget) {
         budget.generated--;
         append(__zeGeneratedLabel(el, '::before'), el);
       }
-      for (let n = el.firstChild; n; n = n.nextSibling) {
+      // Follow the rendered tree exactly once, including slot fallbacks.
+      // Never invent a selector for controls inside a shadow root.
+      const assigned = el.localName === 'slot' && el.assignedNodes?.();
+      const children = assigned?.length ? assigned : (el.shadowRoot?.nodeType === 11 ? el.shadowRoot : el).childNodes;
+      for (const n of children) {
         if (full()) { budget.truncated = true; return; }
         visits++;
         if (n.nodeType === 3) {
           if (el.localName === 'details' && !el.open) continue;
           const part = n.data.slice(0, 4800).replace(/\s+/g, ' ').trim();
-          if (!part || !__zePainted(el)) continue;
+          if (!part) continue;
+          if (!__zePainted(el)) {
+            // Slots normally have display:contents and no box of their own.
+            if (el.localName !== 'slot') continue;
+            const range = doc.createRange();
+            range.selectNodeContents(n);
+            if (!range.getClientRects?.().length) continue;
+          }
           if (n.data.length > 4800) budget.truncated = true;
           append(part, n);
         } else if (n.nodeType === 1) {
@@ -165,7 +181,11 @@ function __zeSemanticText(doc, path, controls, budget) {
           }
           if (controls.has(n)) {
             if (!row) flush();
-            continue;
+            if (n.assignedSlot) {
+              const index = anchors.findIndex(([node]) => node === n);
+              cursor = Math.max(cursor, index + 1);
+            }
+            if (n.shadowRoot?.nodeType !== 11) continue;
           }
           if (n.matches(skip) || !__zeExposed(n) || !__zeStyled(n)) continue;
           const nestedRow = n.matches(rows) && isRow(n);

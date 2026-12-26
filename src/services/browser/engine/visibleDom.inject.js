@@ -10,8 +10,11 @@ function __zeExposed(el, depth = 0) {
   if (!el) return true;
   if (__zeExposure.has(el)) return __zeExposure.get(el);
   if (depth > 160) return false;
-  const parent = el.parentElement;
-  const visible = !el.matches('[hidden], [inert], [aria-hidden="true"]') &&
+  // The rendered parent of slotted content is the slot. Unassigned light
+  // children of an open shadow host do not participate in the visible tree.
+  const parent = el.assignedSlot || el.parentElement || el.parentNode?.host;
+  const visible = !(el.parentElement?.shadowRoot?.nodeType === 11 && !el.assignedSlot) &&
+    !el.matches('[hidden], [inert], [aria-hidden="true"]') &&
     (!parent || parent.localName !== 'details' || parent.open || __zeDisclosure(el)) &&
     __zeExposed(parent, depth + 1) && (!parent || __zeStyled(parent));
   __zeExposure.set(el, visible);

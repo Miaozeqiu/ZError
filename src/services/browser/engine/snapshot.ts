@@ -59,7 +59,7 @@ function __zeLabel(el){
   if (ph && titled && ph !== titled && (tag === 'input' || tag === 'textarea')) t = ph;
   else t = titled;
   if (!t && !skipValue) {
-    try { t = ph || el.innerText || el.textContent || el.value || ''; } catch (e2) {}
+    try { t = ph || (el.shadowRoot ? '' : el.innerText || el.textContent || el.value || ''); } catch (e2) {}
   }
   t = String(t || '').replace(/\\s+/g, ' ').trim();
   if (t && t !== 'on' && t === ph) return t.slice(0, 80);
@@ -339,7 +339,7 @@ function __zeScanFrame(win, path, controls){
       var hook = String(node.getAttribute('data-url') || node.getAttribute('onclick') || node.getAttribute('href') || '');
       var chromeName = __zeChromeName(node);
       if (!__zePainted(node)) continue;
-      var extraName = chromeName || String(node.getAttribute('aria-label') || node.getAttribute('title') || node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+      var extraName = chromeName || String(node.getAttribute('aria-label') || node.getAttribute('title') || (node.shadowRoot ? '' : node.innerText || node.textContent || '')).replace(/\\s+/g, ' ').trim();
       extraName = __zeChromeWord(extraName) || extraName;
       if (!extraName || extraName.length < 2 || extraName.length > 24) continue;
       if (seen[__zePath(node)] || seen['name:' + extraName]) continue;
@@ -386,6 +386,19 @@ function __zeFrameSrc(value){
   var scheme = /^(javascript|data):/i.exec(src);
   return scheme ? scheme[1].toLowerCase() + ':' : src;
 }
+// The text walk stops at controls and can exhaust its budget before reaching
+// a sign-in widget. Check open component trees separately before suggesting
+// screenshots. If the bounded scan is incomplete, withhold the suggestion.
+function __zeSensitive(root, depth = 0) {
+  if (depth > 60) return true;
+  if (root.querySelector('input[type="password"], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]')) return true;
+  const walker = (root.ownerDocument || root).createTreeWalker(root, 1);
+  for (let el; (el = walker.nextNode());) {
+    if (--sensitiveBudget < 0) return true;
+    if (el.shadowRoot?.nodeType === 11 && __zeSensitive(el.shadowRoot, depth + 1)) return true;
+  }
+  return false;
+}
 function __zeWalkFrames(win, path, depth, buckets, frames){
   if (depth > 4 || frames.length >= 40) return;
   if (!__zeFrameShown(win)) return;
@@ -395,7 +408,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
   var hint = '';
   try { hint = __zeFrameHint(win); } catch (eHint) {}
   var controls = new Map();
-  sensitive ||= !!doc.querySelector('input[type="password"], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]');
+  sensitive ||= __zeSensitive(doc);
   buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path, controls) });
   if (textBudget.chars > 0 && textBudget.nodes > 0) {
     try { lines.push(...__zeSemanticText(doc, path, controls, textBudget)); } catch (eText) {}
@@ -442,6 +455,7 @@ var buckets = [];
 var iframes = [];
 var lines = [];
 var sensitive = false;
+var sensitiveBudget = 12000;
 var optionBudget = { chars: 2400 };
 var textBudget = { chars: 7200, nodes: 600, graphics: 8, generated: 120, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);

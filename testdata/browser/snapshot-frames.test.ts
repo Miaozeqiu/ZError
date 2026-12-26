@@ -296,6 +296,45 @@ describe('网页中的可见正文', () => {
     expect(snapshot('<input autocomplete="cc-number">').sensitive).toBe(true)
     expect(snapshot('<input type="text">').sensitive).toBe(false)
   })
+  it('按渲染顺序读开放组件和插槽，略过未分配、隐藏及备用内容，不伪造组件内部控件', () => {
+    const dom = new JSDOM(`<h1>服务</h1><help-card>
+      旧号码<button>过期</button><strong slot="hours">22 点</strong>
+      <button slot="hide">不可按</button><button slot="more">更多</button>
+      </help-card><button>返回</button>`, { runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      const root = dom.window.document.querySelector('help-card')!.attachShadow({ mode: 'open' })
+      root.innerHTML = `<h2>夜间</h2><dl><dt>分机</dt><dd>8123</dd></dl>
+        <p>开始 <slot name="hours">未指定</slot></p><slot name="extra">全天值守</slot>
+        <slot name="hide" hidden></slot><slot name="more"></slot><help-extra></help-extra>`
+      root.querySelector('help-extra')!.attachShadow({ mode: 'open' }).innerHTML =
+        '<p>仅限工作日</p><button>查看地图</button><div aria-hidden="true">秘密</div>'
+      const { refs, iframes, lines, sensitive } = dom.window.eval(SNAPSHOT_SCRIPT)
+      expect(sensitive).toBe(false)
+      expect(refs.map((r: PageRef) => r.name)).toEqual(['服务', '更多', '返回'])
+      const text = formatAriaSnapshot(refs, iframes, lines)
+      expect(text).toMatch(/服务.*夜间.*分机：8123.*开始 22 点.*全天值守.*更多.*仅限工作日.*查看地图.*返回/s)
+      expect(text.match(/22 点/g)).toHaveLength(1)
+      expect(text).not.toMatch(/旧号码|过期|未指定|不可按|秘密/)
+    } finally { dom.window.close() }
+  })
+  it('组件内的敏感输入阻止截图建议，隐藏宿主和编辑器不提供正文', () => {
+    const dom = new JSDOM('<card-a hidden></card-a><card-b></card-b><p>公开内容</p>', { runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      const doc = dom.window.document
+      doc.querySelector('card-a')!.attachShadow({ mode: 'open' }).innerHTML = '<p>秘密一</p>'
+      const root = doc.querySelector('card-b')!.attachShadow({ mode: 'open' })
+      root.innerHTML = `<input type="password" value="秘密二"><textarea>秘密三</textarea>
+        <div contenteditable>秘密四</div><details>秘密五</details>`
+      const raw = dom.window.eval(SNAPSHOT_SCRIPT)
+      expect(raw.sensitive).toBe(true)
+      expect(JSON.stringify(raw)).not.toContain('秘密')
+      root.innerHTML = '<p>长段文字</p>'.repeat(200) + '<otp-field></otp-field>'
+      root.querySelector('otp-field')!.attachShadow({ mode: 'open' }).innerHTML = '<input autocomplete="one-time-code">'
+      expect(dom.window.eval(SNAPSHOT_SCRIPT).sensitive).toBe(true)
+    } finally { dom.window.close() }
+  })
   it('按顺序读出可见的 CSS 文本，跳过隐藏、图标、URL 和生成的伪控件', () => {
     const dom = new JSDOM(`<div class="card"></div><p class="post">名称</p><span class="icon"></span>
       <div class="asset"></div><div class="invisible"></div>
