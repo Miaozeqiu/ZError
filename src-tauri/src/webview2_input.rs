@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 const LOCATE: &str = include_str!("webview2_input.js");
 const STALE: &str = "页面文档已变化，请重新读取后操作";
 mod child;
+mod navigation;
 
 async fn cdp(view: &Webview, method: &'static str, args: Value) -> Result<Value, String> {
     crate::webview2::call(
@@ -37,29 +38,7 @@ async fn verify(view: &Webview, expected: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const PROBE: &str = r#"function(){
-  if (this.nodeType!==1) return {ok:false,reason:this.reason||'invalid'};
-  if (!this.isConnected) return {ok:false,reason:'not_found'};
-  if (this.matches(':disabled,[aria-disabled="true"]')) return {ok:false,reason:'disabled'};
-  this.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-  const r=this.getBoundingClientRect();
-  let x=r.left+r.width/2,y=r.top+r.height/2,win=this.ownerDocument.defaultView;
-  if(r.width<1||r.height<1||this.ownerDocument.defaultView.getComputedStyle(this).visibility==='hidden') return {ok:false,reason:'hidden'};
-  const hit=win.document.elementFromPoint(x,y);
-  if(!hit || !(hit===this || this.contains(hit))) return {ok:false,reason:'covered'};
-  try {
-    while(win!==top){
-      const f=win.frameElement,b=f.getBoundingClientRect();
-      x=b.left+(x+f.clientLeft)*b.width/(f.offsetWidth||b.width);
-      y=b.top+(y+f.clientTop)*b.height/(f.offsetHeight||b.height);
-      win=f.ownerDocument.defaultView;
-      if(win.document.elementFromPoint(x,y)!==f) return {ok:false,reason:'covered'};
-    }
-  }catch { return {ok:false,reason:'invalid'}; }
-  return {ok:true,x,y,editable:this.isContentEditable||this.tagName==='TEXTAREA'||this.tagName==='INPUT',
-    password:this.type==='password',readonly:!!this.readOnly,checked:!!this.checked,
-    checkable:this.matches('input[type=checkbox],input[type=radio]')};
-}"#;
+const PROBE: &str = include_str!("webview2_input/probe.js");
 
 // 仅重试设置焦点模拟和对同一 DOM 对象的落点检查。不得重放输入、填写或提交。
 async fn preflight<F, Fut>(mut inspect: F) -> Result<Value, String>
@@ -80,10 +59,14 @@ async fn enable_focus(view: &Webview) -> Result<(), String> {
 }
 
 async fn probe(view: &Webview, object: &str) -> Result<Value, String> {
+    inspect(view, object, false).await
+}
+
+async fn inspect(view: &Webview, object: &str, check_link: bool) -> Result<Value, String> {
     let raw = preflight(|| cdp(
         view,
         "Runtime.callFunctionOn",
-        json!({"objectId":object,"functionDeclaration":PROBE,"returnByValue":true}),
+        json!({"objectId":object,"functionDeclaration":PROBE,"arguments":[{"value":check_link}],"returnByValue":true}),
     )).await?;
     Ok(raw["result"]["value"].clone())
 }
@@ -91,6 +74,14 @@ async fn probe(view: &Webview, object: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn a_moved_target_can_only_certify_the_absence_of_a_first_press() {
+        let refused = changed_click_target(1).unwrap();
+        assert_eq!(refused["dispatched"], false);
+        assert_eq!(refused["retry"], false);
+        assert!(changed_click_target(2).is_err());
+    }
 
     #[tokio::test]
     async fn retries_only_one_timed_out_preflight_check() {
@@ -165,6 +156,34 @@ async fn move_mouse(view: &Webview, x: f64, y: f64) -> Result<(), String> {
     Ok(())
 }
 
+async fn press_and_release(
+    view: &Webview, x: f64, y: f64, button: &str, buttons: u8, count: u8,
+) -> Result<(), String> {
+    if count == 1 {
+        crate::browser_cursor::show_webview_cursor(view, "click", x, y);
+    }
+    let pressed = cdp(view, "Input.dispatchMouseEvent", json!({
+        "type":"mousePressed","x":x,"y":y,"button":button,"buttons":buttons,"clickCount":count
+    })).await;
+    let released = cdp(view, "Input.dispatchMouseEvent", json!({
+        "type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":count
+    })).await;
+    pressed?;
+    released?;
+    Ok(())
+}
+
+// Only the preflight before the first press can prove non-dispatch.
+// A second lost target in a double-click must remain uncertain.
+fn changed_click_target(count: u8) -> Result<Value, String> {
+    if count == 1 {
+        Ok(json!({"ok":false, "reason":"unstable", "dispatched":false, "retry":false,
+            "error":"点击落点已变化，未点击，请重新核对页面"}))
+    } else {
+        Err("双击的第一击已发出，落点已变化，请先核对页面".into())
+    }
+}
+
 async fn click(
     view: &Webview,
     doc: &Value,
@@ -172,7 +191,7 @@ async fn click(
     x: f64,
     y: f64,
     op: &str,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let button = if op == "rightclick" { "right" } else { "left" };
     let buttons = if op == "rightclick" { 2 } else { 1 };
     // 按下、释放已携带落点。隐藏的 WebView2 不绘制移动帧，预先等待
@@ -184,15 +203,11 @@ async fn click(
             || current["x"].as_f64() != Some(x)
             || current["y"].as_f64() != Some(y)
         {
-            return Err("点击落点已变化，请重新读取页面".into());
+            return changed_click_target(count);
         }
-        if count == 1 { crate::browser_cursor::show_webview_cursor(view, "click", x, y); }
-        let pressed=cdp(view,"Input.dispatchMouseEvent",json!({"type":"mousePressed","x":x,"y":y,"button":button,"buttons":buttons,"clickCount":count})).await;
-        let released=cdp(view,"Input.dispatchMouseEvent",json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":count})).await;
-        pressed?;
-        released?;
+        press_and_release(view, x, y, button, buttons, count).await?;
     }
-    Ok(())
+    Ok(json!({"ok":true,"dispatched":true}))
 }
 
 pub(crate) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<Value, String> {
@@ -379,13 +394,16 @@ async fn act(
         if let Some(id) = other { let _ = cdp(view, "Runtime.releaseObject", json!({"objectId":id})).await; }
         return result?.pointer("/result/value").cloned().ok_or_else(|| "页面未返回元素操作回执".into());
     }
-    let mut first = probe(view, object).await?;
+    let mut first = inspect(view, object, op == "click").await?;
     if first["ok"] != true {
         first["dispatched"] = json!(false);
         return Ok(first);
     }
     if op == "ready" {
         return Ok(first);
+    }
+    if op == "click" && first["navigation"]["focusedFrame"] == true {
+        return navigation::click(view, doc, object, &first["navigation"]["binding"]).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(32)).await;
     let mut fresh = probe(view, object).await?;
@@ -407,7 +425,10 @@ async fn act(
         if fresh["checked"] == checked {
             return Ok(json!({"ok":true,"checked":checked,"dispatched":false}));
         }
-        click(view, doc, object, x, y, "click").await?;
+        let clicked = click(view, doc, object, x, y, "click").await?;
+        if clicked["ok"] != true {
+            return Ok(clicked);
+        }
         let actual = probe(view, object).await?;
         return Ok(
             json!({"ok":actual["checked"]==checked,"checked":actual["checked"],"dispatched":true}),
@@ -446,8 +467,6 @@ async fn act(
     if op == "hover" {
         move_mouse(view, x, y).await?;
         return Ok(json!({"ok":true,"dispatched":true,"input":"native"}));
-    } else {
-        click(view, doc, object, x, y, op).await?;
     }
-    Ok(json!({"ok":true,"dispatched":true}))
+    click(view, doc, object, x, y, op).await
 }

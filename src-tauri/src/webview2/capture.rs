@@ -26,11 +26,11 @@ fn hidden_child(host: HWND) -> bool {
     style & (WS_CHILD.0 | WS_VISIBLE.0) == WS_CHILD.0
 }
 
-struct RestoreHidden(Webview, isize);
+pub(crate) struct RestoreHidden(Webview, isize);
 
 impl Drop for RestoreHidden {
     fn drop(&mut self) {
-        // 即使截图取消或超时也要恢复；用户已显示的标签不再隐藏。
+        // 即使操作取消或超时也要恢复；用户已显示的标签不再隐藏。
         let handle = self.1;
         let _ = self.0.with_webview(move |platform| {
             if super::browser_host(&platform)
@@ -42,7 +42,7 @@ impl Drop for RestoreHidden {
     }
 }
 
-async fn enable_render(view: &Webview) -> Result<Option<RestoreHidden>, String> {
+pub(crate) async fn enable_render(view: &Webview) -> Result<Option<RestoreHidden>, String> {
     let (send, receive) = oneshot::channel();
     let permit = browser_control::current_permit();
     let restore = view.clone();
@@ -72,8 +72,8 @@ async fn enable_render(view: &Webview) -> Result<Option<RestoreHidden>, String> 
     .map_err(|e| e.to_string())?;
     tokio::time::timeout(Duration::from_secs(2), receive)
         .await
-        .map_err(|_| "Windows 浏览器截图失败 [IsVisible: timeout]")?
-        .map_err(|_| "Windows 浏览器截图失败 [IsVisible: response_closed]")?
+        .map_err(|_| "Windows 浏览器渲染失败 [IsVisible: timeout]")?
+        .map_err(|_| "Windows 浏览器渲染失败 [IsVisible: response_closed]")?
 }
 
 // 模型图像附件上限是 2,500,000 个字符。过大的原生 JPEG 回退到可调质量的 CDP。

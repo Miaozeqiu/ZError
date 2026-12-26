@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::browser_geometry::{PAGE_H, PAGE_W};
 
 mod capture;
-pub(crate) use capture::screenshot;
+pub(crate) use capture::{enable_render, screenshot};
 pub(crate) mod popup;
 
 pub(crate) async fn install_handlers(view: &Webview, id: String) -> Result<(), String> {
