@@ -2,6 +2,7 @@ import type { PageRef } from './refs'
 
 export const PAGE_SNAP_FRESH_MS = 4000
 export const SNAP_LINE_LIMIT = 80
+export const ACCESS_DENIED_HINT = '当前页面返回 HTTP 403，访问被拒绝。若用户要查看受限内容，说明缺少的权限和下一步，使用 browser_finish(status=blocked)，不要重试或声称已取得内容。'
 const ACTION_SNAP_MS = 1500
 
 export type CachedPageSnap = {
@@ -15,6 +16,7 @@ export type CachedPageSnap = {
   captcha?: boolean
   protectedSnapshot?: boolean
   hasGraphics?: boolean
+  httpStatus?: 403
 }
 
 const snaps = new Map<string, CachedPageSnap>()

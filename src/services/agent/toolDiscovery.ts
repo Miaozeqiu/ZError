@@ -56,6 +56,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
     const snap = cachedPageSnap(session.browserId)
+    if (pageUrl && snap?.url === pageUrl && snap.httpStatus === 403) selected.add('browser_finish')
     if (pageUrl && snap?.url === pageUrl && snap.refs.some(ref => ref.nativeSelect && !ref.disabled)) {
       selected.add('browser_select_option')
     }

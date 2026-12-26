@@ -453,7 +453,13 @@ try { bodyText = String((document.body && document.body.innerText) || ''); } cat
 var captcha = !!(document.querySelector('#ucode, .yzmInp, form[action*="processVerify"], img[src*="processVerify"]')
   || /请输入图片中的验证码|【\\s*9010\\s*】/.test(bodyText));
 window.__ZE_SNAP_REFS__ = refs;
-return { url: location.href, title: title, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
+var httpStatus;
+try {
+  var navigation = window.performance.getEntriesByType('navigation')[0];
+  // A resource or a previous route in a single-page app is not this document.
+  if (navigation?.responseStatus === 403 && navigation.name.split('#')[0] === location.href.split('#')[0]) httpStatus = 403;
+} catch (ePerformance) {}
+return { url: location.href, title: title, httpStatus: httpStatus, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
 })()`
 
 export type SnapFrameInfo = {
@@ -683,6 +689,7 @@ export const readPageSnapshot = async (browserId: string, options: {
   const page = {
     url: String(raw.url || ''),
     title: String(raw.title || ''),
+    ...(raw.httpStatus === 403 ? { httpStatus: 403 as const } : {}),
     captcha: Boolean(raw.captcha),
     iframes,
     frames,

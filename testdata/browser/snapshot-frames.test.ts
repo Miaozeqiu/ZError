@@ -37,6 +37,22 @@ const fill = (iframe: HTMLIFrameElement, html: string) => {
 }
 
 describe('网页中的可见正文', () => {
+  it('只关联当前顶层文档的 HTTP 拒绝状态，不采用旧路由、资源请求或网页文案', () => {
+    const url = 'https://fixture.example/files'
+    const dom = new JSDOM('<main>403 拒绝访问</main>', { url, runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      const capture = (name: string, responseStatus: number) => {
+        dom.window.performance.getEntriesByType = (kind: string) => kind === 'navigation'
+          ? [{ name, responseStatus }] as any : [{ name: url, responseStatus: 403 }] as any
+        return dom.window.eval(SNAPSHOT_SCRIPT).httpStatus
+      }
+      expect(capture(url, 403)).toBe(403)
+      expect(capture(url + '?old', 403)).toBeUndefined()
+      expect(capture(url, 200)).toBeUndefined()
+      expect(capture(url, 0)).toBeUndefined()
+    } finally { dom.window.close() }
+  })
   function snapshot(html: string, frame?: string) {
     const dom = new JSDOM(html, { url: 'https://fixture.example/dashboard', runScripts: 'outside-only' })
     install(dom.window)

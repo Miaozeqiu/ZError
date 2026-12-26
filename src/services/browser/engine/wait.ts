@@ -5,6 +5,7 @@ import { callProtocol } from '../protocol'
 import { probeOnBrowser } from './act'
 import {
   abandonPageSnap,
+  ACCESS_DENIED_HINT,
   actionSnapBudgetMs,
   beginPageSnap,
   cachedPageSnap,
@@ -364,8 +365,10 @@ export const attachActionSnapshot = async <T extends ActResult>(
     }
     const clip = clipSnapshot(page.snapshot || '')
     const busy = 'busy' in page && page.busy === true
+    const denied = 'httpStatus' in page && page.httpStatus === 403
     return {
       ...result,
+      ...(denied ? { httpStatus: 403 } : {}),
       ...(busy ? { busy: true } : {}),
       url: String(page.url || result.url || ''),
       ...(page.title ? { title: page.title } : {}),
@@ -373,6 +376,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
       ...(clip.truncated ? { snapshotTruncated: true } : {}),
       hint: [
         result.hint,
+        denied ? ACCESS_DENIED_HINT : '',
         clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
         busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : '',
       ].filter(Boolean).join(' ') || result.hint,
@@ -498,7 +502,7 @@ export const observeAfterClick = async (
       if (busyCleared && !seen.navigated && landed && landed === from) seen.busyCleared = true
       const state = transition(seen) ? '仅观察到按钮禁用，结果尚未确认。等待后只读核对，不要重复点击。'
         : seen.busyCleared ? '同页加载标记已消失。' : seen.domChanged && !seen.navigated ? '同页内容已变化。' : ''
-      const use = seen.snapshotTruncated ? '' : '先看点击后的 snapshot。只读目标已有答案就回复，仍需操作用最新 ref。'
+      const use = seen.snapshotTruncated || seen.httpStatus === 403 ? '' : '先看点击后的 snapshot。只读目标已有答案就回复，仍需操作用最新 ref。'
       seen.hint = [seen.hint, state, use].filter(Boolean).join(' ') || undefined
     }
   }

@@ -11,6 +11,7 @@ export type CompletionStep = { id: string; name: string; status: string; result?
 type TaskSnapshot = {
   prior?: CompletionStep[]; goalText?: string; todos: AgentTodoItem[]; steps: CompletionStep[]
   browserId?: string; url?: string; reviewRequested?: boolean; reviewObservationId?: string
+  accessDenied?: boolean
 }
 
 const object = (raw?: string): Record<string, unknown> => {
@@ -223,6 +224,7 @@ function unmetGoal(state: TaskSnapshot) {
   if (logoutEvidence(state.goalText, state.steps, state.browserId, state.url)) return 'incomplete'
   const { unresolved, packagePending } = completionRequirements(state)
   if (unresolved) return unresolved
+  if (state.accessDenied) return 'blocked'
   if ((state.reviewRequested || packagePending) && !state.reviewObservationId) return 'incomplete'
 }
 

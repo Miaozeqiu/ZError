@@ -1,6 +1,7 @@
 import { coursePlanFor, coursePlanSummary } from '../../browser/coursePlan'
 import { experienceHostForPage } from '../websiteRepository'
 import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
+import { ACCESS_DENIED_HINT } from '../../browser/engine/pageSnap'
 
 import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS } from '../../browser/engine'
 
@@ -125,6 +126,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         page: siteGraphNodeForUrl(graphUrl)?.title || '',
         frame: graphUrl !== url ? graphUrl : preferred?.url || undefined,
         hint: [
+          page.httpStatus === 403 ? ACCESS_DENIED_HINT : undefined,
           navigation.isShell(nodeId, graphUrl) ? navigation.shellHint : undefined,
           wantHw ? navigation.homeworkHint : undefined,
           frameHint,

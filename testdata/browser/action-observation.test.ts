@@ -22,6 +22,14 @@ describe('动作回执的实际观测', () => {
   const url = 'https://example.com'
   const original = '- item "旧记录"\n- button "更多" [ref=e8]'
   const disabled = original + ' [disabled]'
+  it('点击已派发和目标页面拒绝访问是两种事实', async () => {
+    prepare()
+    read.mockResolvedValueOnce({ url, snapshot: '- text "仅管理员开放"', httpStatus: 403 })
+    const result = await observeAfterClick('observation', { ok: true }, url)
+    expect(result).toMatchObject({ ok: true, httpStatus: 403 })
+    expect(result.hint).toContain('blocked')
+    expect(read).toHaveBeenCalledTimes(1)
+  })
   const prepareMore = () => {
     prepare()
     rememberPageSnap('observation', { url, title: '', snapshot: original, refs: [] })

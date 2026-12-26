@@ -19,6 +19,7 @@ export type FinishEvidence = {
   pageSummary?: boolean; planDone?: number; planTotal?: number; planComplete?: boolean
   unresolved?: 'incomplete' | 'blocked'; packagePending?: boolean; reviewObservationId?: string; reviewRequested?: boolean
   logoutError?: string
+  accessDenied?: boolean
 }
 export const collectFinishEvidence = async (browserId: string, sessionId: string,
   extras?: { todos?: AgentTodoItem[]; role?: FinishRole; steps?: ImportTaskStep[]; prior?: CompletionStep[]; completion?: ScopedCompletionProof; goalText?: string },
@@ -44,6 +45,7 @@ export const judgeFinish = (status: string, summary: string, evidence: FinishEvi
   if (want === 'watching') return evidence.watching || evidence.watchStatus === 'watching'
     ? { ok:true,status:want,summary:text } : { ok:false,error:'当前没有活动的视频监控，请先核对网页状态，再用 browser_watch 绑定目标媒体。' }
   if (evidence.logoutError) return { ok: false, error: evidence.logoutError }
+  if (evidence.accessDenied) return { ok: false, error: '目标页返回 HTTP 403，未取得受限内容。请说明需要的权限，用 browser_finish(status=blocked) 报告阻塞。' }
   if (evidence.unresolved) return { ok: false, error: evidence.unresolved === 'incomplete'
     ? '题目尚未全部保存。先核对解析和保存回执，只处理未入库的题目。'
     : '登录尚未确认。pending 时用 browser_get_page 核对当前标签，不重复提交。明确拒绝或验证要求按网站提示处理。' }

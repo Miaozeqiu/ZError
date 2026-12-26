@@ -2,6 +2,7 @@ import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { PASSIVE_WEBSITE_COMMANDS } from './websiteRuntime/protocol'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
 import { disclosureRef } from './core/disclosure'
+import { cachedPageSnap, clipSnapshot } from '../browser/engine/pageSnap'
 import type { ImportTaskStep } from '../app/importTasks'
 
 /** 只识别用户当前明确提出的只读复核要求，不根据助手总结推断。 */
@@ -18,6 +19,25 @@ export const isReadOnlyReviewGoal = (goal: string): boolean => {
     && !(quiz && /(?:^|[^未不])(?:完成|做|参加)(?:一下|下)?[^，。！？；]{0,14}(?:测验|测试)/.test(active))
 }
 
+// A rejected top-level document can answer a permission check, but it
+// cannot prove the caller has obtained the requested restricted content.
+function deniedDocument(goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string) {
+  const page = cachedPageSnap(browserId)
+  const checkingAccess = /(?:是否|有无|有没有|需要什么|需要哪些|检查|核对|确认).{0,6}权限|权限(?:够吗|问题|状态|要求|如何申请)|(?:能不能|能否|是否(?:能|可以))访问|(?:报错|错误|拒绝访问|HTTP\s*403).{0,6}(?:原因|怎么|为何)|(?:为什么|为何).{0,8}(?:访问|打不开|403)|状态码|have (?:access|permission)|can I access|why .{0,16}(?:denied|403)|status code/i
+  if (!goal || !browserId || !url || page?.url !== url || page.httpStatus !== 403 || page.busy || page.protectedSnapshot
+    || Date.now() - page.at > 120_000 || checkingAccess.test(goal)) return false
+  const step = [...steps].reverse().find(s => s.kind === 'tool' && s.name.startsWith('browser_')
+    && !/^browser_(finish|todo|run_status|get_state|find|screenshot)$/.test(s.name))
+  if (!step || step.status !== 'done' || !/^browser_(click|click_text|get_page|navigate|reload|go_back|go_forward|scroll)$/.test(step.name)) return false
+  try {
+    const result = JSON.parse(step.result || '{}')
+    return result.httpStatus === 403 && result.url === url && !result.busy && !result.error && !result.snapshotStale
+      && !result.snapshotError && !result.requiresRefresh && !result.tabChanged && !result.resultUncertain
+      && (!result.observed_browser_id || result.observed_browser_id === browserId)
+      && !!result.snapshot && (result.snapshot === page.snapshot || result.snapshot === clipSnapshot(page.snapshot).text)
+  } catch { return false }
+}
+
 /** 仅在网页复核时强制要求当前标签的证据。打开的空闲浏览器不能影响本地文件分析。 */
 export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string) {
   const requested = Boolean(goal && isReadOnlyReviewGoal(goal)
@@ -25,6 +45,7 @@ export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[]
       || (browserId && !/(?:附件|本地|文件|题库)/.test(goal) && (/只读/.test(goal) || steps.some(step => step.name?.startsWith('browser_'))))))
   return {
     reviewRequested: requested,
+    ...(deniedDocument(goal, steps, browserId, url) ? { accessDenied: true } : {}),
     reviewObservationId: requested ? reviewObservationId(goal, steps, browserId, url) : undefined,
   }
 }

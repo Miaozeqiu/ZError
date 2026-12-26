@@ -9,7 +9,7 @@ const privatePage = /(?:^|[./_-])(?:login|sign[-_]?in|passport\d*|password|auth|
 export function visualObservationHint(browserId: string, url: string, task: string, active: AgentChatMessage) {
   const page = cachedPageSnap(browserId)
   if (!task || !page || !/^https?:\/\//i.test(url) || page.url !== url || page.captcha || page.busy ||
-      page.protectedSnapshot || page.sensitive || privatePage.test(url) || noScreenshots.test(task) ||
+      page.protectedSnapshot || page.sensitive || page.httpStatus === 403 || privatePage.test(url) || noScreenshots.test(task) ||
       active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')) return ''
 
   let lastMatches: string | undefined

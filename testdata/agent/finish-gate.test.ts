@@ -2,8 +2,39 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('../../src/services/browser/appBrowser', () => ({ peekAppBrowserUrl: () => 'https://academy.example/lesson' }))
 vi.mock('../../src/services/platform/panelAccess', () => ({ videoWatchFor: () => null }))
 import { collectFinishEvidence, judgeFinish } from '../../src/services/agent/finishGate'
+import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
+import { canReviewFinalReply, createTaskCompletionCheck } from '../../src/services/agent/taskCompletion'
 
 describe('通用完成检查', () => {
+  it('目标页拒绝访问时不能用自动收尾报完成，不干扰权限诊断或后续成功访问', async () => {
+    const url = 'https://academy.example/lesson'
+    const snapshot = '- text "仅对成员开放"'
+    const goalText = '帮我看下项目清单'
+    const click = { kind: 'tool', label: '', id: 'go', name: 'browser_click', status: 'done',
+      result: JSON.stringify({ ok: true, httpStatus: 403, url, snapshot }) } as const
+    const check = (goal = goalText, step = click, id = 'denied') => collectFinishEvidence(id, 'test', { steps: [step], goalText: goal })
+    try {
+      expect((await check()).accessDenied).toBeUndefined()
+      rememberPageSnap('denied', { url, title: '', snapshot, refs: [], httpStatus: 403 })
+      const evidence = await check()
+      expect(evidence.accessDenied).toBe(true)
+      expect((await check('帮我打开需要成员权限的清单并列出负责人')).accessDenied).toBe(true)
+      expect(judgeFinish('done', '已查看项目清单', evidence).ok).toBe(false)
+      expect(judgeFinish('blocked', '需要项目权限', evidence)).toMatchObject({ ok: true, status: 'blocked' })
+      const state = { steps: [click], todos: [], goalText, accessDenied: evidence.accessDenied }
+      expect(canReviewFinalReply(state)).toBe(false)
+      const end = createTaskCompletionCheck(() => state)
+      expect(end.beforeComplete(3)).toBeUndefined()
+      expect(end.outcome).toBe('blocked')
+      for (const question of ['看看我能不能访问项目清单', '我有没有权限查看？', '检查 HTTP 403 的原因', 'Do I have access?']) {
+        expect((await check(question)).accessDenied).toBeUndefined()
+      }
+      expect((await check(goalText, click, 'different')).accessDenied).toBeUndefined()
+      expect((await check(goalText, { ...click, result: JSON.stringify({ url, snapshot, httpStatus: 403, snapshotStale: true }) })).accessDenied).toBeUndefined()
+      rememberPageSnap('denied', { url, title: '', snapshot: '403 拒绝访问', refs: [] })
+      expect((await check()).accessDenied).toBeUndefined()
+    } finally { invalidatePageSnap('denied') }
+  })
   it('由模型结合仓库回执判断任务语义，宿主不按网站路径强制补读', () => {
     expect(judgeFinish('done','已核对本轮结果。',{ url:'https://academy.example/lesson', pageSummary:true })).toMatchObject({ok:true,status:'done'})
   })
