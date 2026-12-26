@@ -8,6 +8,7 @@ import { hostCommandCatalog } from '../websiteRuntime/hostTools'
 import { websiteCheckpoints } from '../websiteRuntime/checkpoints'
 import { capturePopupNavigation } from '../websiteRuntime/popupReturn'
 import { websitePrimaryHost } from '../websiteIdentity'
+import { installedWebsiteRuntimeTool } from '../websiteRepository'
 import { watch } from 'vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../chatLogin'
 import { pendingAgentApproval } from '../agentApproval'
@@ -133,7 +134,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     popupNavigation: (opener, ref) => capturePopupNavigation(liveSession(parentSessionId || sessionId), opener, ref, peekAppBrowserUrl),
     validateTool: async call => {
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
-        ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId))
+        ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool)
         : await commandTools(call.name)
       return validateToolCall(available, call, { includeArgumentHint: true })
     },
@@ -302,7 +303,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     let startupContext = ''
 
     const projectTools = (available: unknown[]) => {
-      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId))
+      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool)
       // A unique installed entry is already in the live prompt. Defer discovery
       // on the first turn only. Keep every tool in the actual registry.
       if (!startupContext && input.hasWebsiteEntry?.() && !liveMessage()?.steps?.some(step => step.kind === 'tool')

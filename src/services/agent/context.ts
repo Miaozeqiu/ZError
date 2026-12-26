@@ -3,6 +3,7 @@ import { promptTopics } from './promptScope'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { getActiveAgentProfile } from './agentProfiles'
 import { modelAgentTools } from './toolDiscovery'
+import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { useSettings } from '../app/settings'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
@@ -67,7 +68,7 @@ export const estimateAgentContext = (
   const browserUrl = peekAppBrowserUrl(session?.browserId || '')
   const available = availableAgentTools(assembleAgentTools(browserUrl), useSettings().settings.search)
   const attachments = Array.isArray(pending) ? pending : []
-  const tools = modelAgentTools(available, session, { content: draftText, attachments })
+  const tools = modelAgentTools(available, session, { content: draftText, attachments }, installedWebsiteRuntimeTool)
   const latest = session?.messages.at(-1)
   const workflow = session?.browserId && !sameBrowser
     ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])

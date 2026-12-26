@@ -1,6 +1,7 @@
 import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
 import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
+import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
@@ -46,7 +47,7 @@ function includeTemplateTools(selected: Set<string>) {
 
 // 宿主注册表决定工具能否执行；此处只筛选本次提供给模型的参数定义。
 export function modelAgentTools<T extends NamedTool>(available: T[], session?: AgentChatSession | null,
-  draft?: { content: string; attachments?: AgentChatAttachment[] }) {
+  draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup) {
   const selected = new Set(core)
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
@@ -58,12 +59,16 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       selected.add('browser_finish')
     }
   }
-  for (const name of siteTools) selected.add(name)
   // 当前任务已解锁的定义始终保留。新任务只继承上一轮最近使用的少量入口，
   // 避免整段对话的历史工具反复进入每次请求。执行权限仍取决于实时工具目录。
   const messages = session?.messages || []
   const latest = messages.at(-1)
   const active = latest?.role === 'assistant' && latest.status === 'streaming' ? latest : undefined
+  const last = active ? messages.at(-2) : latest
+  const user = draft || (last?.role === 'user' ? last : undefined)
+  const initial = session?.browserId && !user?.attachments?.length
+    ? initialWebsiteTools(siteTools, user?.content || '', active, resolve) : siteTools
+  for (const name of initial) selected.add(name)
   let previous: AgentChatMessage | undefined
   for (let i = messages.length - (active ? 2 : 1); i >= 0; i--) {
     if (messages[i].role === 'assistant' && messages[i].kind !== 'tool') { previous = messages[i]; break }
@@ -114,8 +119,6 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       selected.add('browser_finish')
     }
   }
-  const last = active ? messages.at(-2) : latest
-  const user = draft || (last?.role === 'user' ? last : undefined)
   if (session?.browserId) {
     const text = user?.content || ''
     if (/悬停|鼠标移|hover/i.test(text)) selected.add('browser_hover')
