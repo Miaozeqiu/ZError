@@ -1,3 +1,17 @@
+// A screenshot only covers the current viewport. Avoid recommending it for
+// icons, tracking pixels, decorative photos or charts further down the page.
+function __zeGraphicLabel(el) {
+  const label = (el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || '')
+    .replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (el.localName !== 'canvas' && !/图表|统计|曲线|柱状|饼图|折线|趋势|走势图|看板|示意图|chart|plot|graph|diagram/i.test(label)) return '';
+  if (!__zePainted(el)) return '';
+  const box = el.getBoundingClientRect();
+  const win = el.ownerDocument.defaultView;
+  const width = Math.min(box.right, win.innerWidth) - Math.max(box.left, 0);
+  const height = Math.min(box.bottom, win.innerHeight) - Math.max(box.top, 0);
+  return width >= 120 && height >= 72 && width * height >= 16000 ? label || '画布' : '';
+}
+
 // Static evidence never creates a ref or changes the locator or approval name.
 // Walk once in reading order. Split ordinary text at controls and block boundaries,
 // but keep table/list rows together to distinguish repeated link names.
@@ -97,6 +111,14 @@ function __zeSemanticText(doc, path, controls, budget) {
             text = rest;
           }
         } else if (n.nodeType === 1) {
+          if (budget.graphics > 0 && n.matches('canvas, svg, img, [role="img"]')) {
+            const label = __zeGraphicLabel(n);
+            if (label) {
+              if (!row) flush();
+              emit(n, 'graphic', label, false, n);
+              budget.graphics--;
+            }
+          }
           if (controls.has(n)) {
             if (!row) flush();
             continue;

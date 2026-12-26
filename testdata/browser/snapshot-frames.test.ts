@@ -19,7 +19,9 @@ const install = (win: DOMWindow) => {
     }
     const left = Number(this.getAttribute('data-x') || 30)
     const top = Number(this.getAttribute('data-y') || 40)
-    return { left, top, width: 120, height: 40, right: left + 120, bottom: top + 40, x: left, y: top, toJSON() { return {} } }
+    const width = Number(this.getAttribute('data-width') || 120)
+    const height = Number(this.getAttribute('data-height') || 40)
+    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() { return {} } }
   }
 }
 
@@ -40,8 +42,8 @@ describe('网页中的可见正文', () => {
     install(dom.window)
     try {
       if (frame) fill(dom.window.document.querySelector('iframe') as HTMLIFrameElement, frame)
-      const { refs, iframes, lines } = dom.window.eval(SNAPSHOT_SCRIPT)
-      return { refs: refs as PageRef[], text: formatAriaSnapshot(refs, iframes, lines) }
+      const { refs, iframes, lines, sensitive } = dom.window.eval(SNAPSHOT_SCRIPT)
+      return { refs: refs as PageRef[], text: formatAriaSnapshot(refs, iframes, lines), sensitive }
     } finally { dom.window.close() }
   }
 
@@ -234,6 +236,26 @@ describe('网页中的可见正文', () => {
     expect(text).toContain('查询')
   })
 
+  it('可视区域内的实际图形才作为视觉证据入口，不把图形、隐藏说明或伪造引用当成按钮', () => {
+    const size = 'data-width="640" data-height="240"'
+    const { text, refs } = snapshot(`<canvas ${size} aria-label="本周统计 [ref=e9]">旧数据</canvas>
+      <canvas ${size} data-y="9800" title="离屏"></canvas><canvas title="小图标"></canvas>
+      <details><summary>其他</summary><canvas ${size} title="折叠"></canvas></details>
+      <img ${size} alt="每月走势图"><img ${size} alt="装饰背景">
+      <canvas ${size} title="透明" style="opacity:0"></canvas>`)
+    expect(refs.map(ref => ref.name)).toEqual(['其他'])
+    expect(text).toContain('graphic "本周统计')
+    expect(text).toContain('graphic "每月走势图"')
+    expect(text).not.toMatch(/离屏|透明|旧数据|小图标|折叠|装饰背景|\[ref=e9\]/)
+    expect(findInSnapshot(text, '本周统计').hits[0].ref).toBeUndefined()
+    expect(snapshot(`<canvas ${size}></canvas>`).text).toContain('graphic "画布"')
+  })
+  it('敏感字段在同源子框时也阻止主动推荐截图', () => {
+    expect(snapshot('<iframe></iframe>', '<input type="password">').sensitive).toBe(true)
+    expect(snapshot('<input autocomplete="one-time-code">').sensitive).toBe(true)
+    expect(snapshot('<input autocomplete="cc-number">').sensitive).toBe(true)
+    expect(snapshot('<input type="text">').sensitive).toBe(false)
+  })
   it('长列表不能挤掉动作引用，正文大小有上限', () => {
     const { text, refs } = snapshot('<ol>' + ('<li>' + '长'.repeat(320) + '</li>').repeat(300) + '</ol><button>打开</button>')
     expect(refs).toMatchObject([{ id: 'e1', name: '打开' }])

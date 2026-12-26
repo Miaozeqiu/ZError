@@ -304,8 +304,8 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     await flushChatCheckpoint()
     let startupContext = ''
 
-    const projectTools = (available: unknown[]) => {
-      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl())
+    const projectTools = (available: unknown[], vision = false) => {
+      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl(), vision)
       // A unique installed entry is already in the live prompt. Defer discovery
       // on the first turn only. Keep every tool in the actual registry.
       if (!startupContext && input.hasWebsiteEntry?.() && !liveMessage()?.steps?.some(step => step.kind === 'tool')
@@ -314,9 +314,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       }
       return selected
     }
-    const currentModelTools = async () => {
+    const currentModelTools: NonNullable<RunTextModelOptions['liveTools']> = async features => {
       const catalog = [...toolRegistry(await currentCatalog()).values()]
-      return input.deferTools ? projectTools(catalog) : catalog
+      return input.deferTools ? projectTools(catalog, features?.vision) : catalog
     }
     const modelOptions: RunTextModelOptions = {
       timeoutMs,

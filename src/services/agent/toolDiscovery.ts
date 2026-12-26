@@ -4,6 +4,7 @@ import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 import { knownWebsite } from './websiteIdentity'
 import { cachedPageSnap } from '../browser/engine/pageSnap'
+import { visualObservationHint } from './visualObservation'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
@@ -13,7 +14,7 @@ const browserCore = [
   'browser_scroll', 'browser_request_credentials',
   'install_website_repository', 'read_agent_skill_file',
 ]
-type NamedTool = { function: { name: string } }
+type NamedTool = { function: { name: string; description?: string } }
 const templateTools = ['run_file_script', 'list_import_templates', 'read_import_template', 'save_import_template']
 // 组名与具体名称共用 names 参数。新工具未分组时仍按原名可发现。
 // 这里只描述用途，实际可用性始终以当前注册表为准。
@@ -49,7 +50,7 @@ function includeTemplateTools(selected: Set<string>) {
 
 // 宿主注册表决定工具能否执行；此处只筛选本次提供给模型的参数定义。
 export function modelAgentTools<T extends NamedTool>(available: T[], session?: AgentChatSession | null,
-  draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup, pageUrl = '') {
+  draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup, pageUrl = '', vision = false) {
   const selected = new Set(core)
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
@@ -72,6 +73,9 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const active = latest?.role === 'assistant' && latest.status === 'streaming' ? latest : undefined
   const last = active ? messages.at(-2) : latest
   const user = draft || (last?.role === 'user' ? last : undefined)
+  const visualHint = vision && active && session?.browserId && !siteTools.length
+    ? visualObservationHint(session.browserId, pageUrl, user?.content || '', active) : ''
+  if (visualHint) selected.add('browser_screenshot')
   // Navigation already resolves matching repositories. Do not suggest a speculative
   // install on a generic page. Explicit requests, failed installs and tools loaded
   // by the model still have their normal schemas and registry checks.
@@ -157,7 +161,10 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const visible: T[] = []
   for (const name of selected) {
     const tool = registry.get(name)
-    if (tool) visible.push(tool)
+    if (!tool) continue
+    visible.push(name === 'browser_screenshot' && visualHint
+      ? { ...tool, function: { ...tool.function, description: visualHint + (tool.function.description || '') } }
+      : tool)
   }
   if (!directory.size) return visible
   return [...visible, {

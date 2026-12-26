@@ -257,6 +257,7 @@ function __zeScanFrame(win, path, controls){
     var tag = String(el.tagName || '').toLowerCase();
     // A titled iframe names a document, not a button in its parent.
     if (tag === 'iframe' || tag === 'frame' || !__zeExposed(el)) continue;
+    if ((tag === 'canvas' || tag === 'svg' || tag === 'img') && !el.matches('[onclick], [tabindex], [role="button"], [role="link"], [data-url]')) continue;
     var role = __zeRole(el);
     var inferredRole = false;
     var name = '';
@@ -386,6 +387,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
   var hint = '';
   try { hint = __zeFrameHint(win); } catch (eHint) {}
   var controls = new Map();
+  sensitive ||= !!doc.querySelector('input[type="password"], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]');
   buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path, controls) });
   if (textBudget.chars > 0 && textBudget.nodes > 0) {
     try { lines.push(...__zeSemanticText(doc, path, controls, textBudget)); } catch (eText) {}
@@ -431,8 +433,9 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
 var buckets = [];
 var iframes = [];
 var lines = [];
+var sensitive = false;
 var optionBudget = { chars: 2400 };
-var textBudget = { chars: 7200, nodes: 600, truncated: false };
+var textBudget = { chars: 7200, nodes: 600, graphics: 8, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
 var title = String(document.title || '');
@@ -442,7 +445,7 @@ try { bodyText = String((document.body && document.body.innerText) || ''); } cat
 var captcha = !!(document.querySelector('#ucode, .yzmInp, form[action*="processVerify"], img[src*="processVerify"]')
   || /请输入图片中的验证码|【\\s*9010\\s*】/.test(bodyText));
 window.__ZE_SNAP_REFS__ = refs;
-return { url: location.href, title: title, captcha: captcha, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
+return { url: location.href, title: title, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
 })()`
 
 export type SnapFrameInfo = {
@@ -658,7 +661,7 @@ export const readPageSnapshot = async (browserId: string, options: {
     const row = asObject(item)
     const role = String(row.role || '')
     return {
-      role: /^(row|item|status)$/.test(role) ? role : 'text',
+      role: /^(row|item|status|graphic)$/.test(role) ? role : 'text',
       text: String(row.text || '').slice(0, 240),
       framePath: String(row.framePath || ''),
       busy: row.busy === true,
@@ -676,7 +679,9 @@ export const readPageSnapshot = async (browserId: string, options: {
     snapshot: formatAriaSnapshot(refs, iframes, content) + (raw.textTruncated === true ? '\n部分正文已省略，当前内容可能不完整。' : ''),
     ...(content.some(item => item.busy) ? { busy: true } : {}),
   }
-  if (!rememberPageSnap(browserId, page, generation)) {
+  if (!rememberPageSnap(browserId, {
+    ...page, sensitive: raw.sensitive === true, hasGraphics: content.some(item => item.role === 'graphic'),
+  }, generation)) {
     return { ...page, refs: [], frames: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
   }
   rememberPageRefs(browserId, refs)

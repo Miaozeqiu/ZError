@@ -93,7 +93,7 @@ export interface RunTextModelOptions {
   /** 每轮发给模型前刷新（浏览器图谱/解析器等），返回文本会写入独立 system 消息 */
   liveContext?: () => string | Promise<string>
   /** 每轮发给模型前按当前页刷新工具列表（进学习通后再挂上 study_*） */
-  liveTools?: () => any[] | Promise<any[]>
+  liveTools?: (features?: { vision: boolean }) => any[] | Promise<any[]>
   executeTool?: (call: ModelToolCall) => Promise<string>
   /** 宿主等待视频等外部事件时暂停响应超时；用户接管仍直接终止任务。 */
   subscribePause?: (changed: (paused: boolean) => void) => () => void
@@ -594,7 +594,7 @@ export async function runTextModel(
       const removedContext = await applyLiveContext(input.messages, options?.liveContext)
       if (removedContext >= 0 && removedContext < transcriptFrom) transcriptFrom--
       if (options?.liveTools) {
-        const nextTools = await options.liveTools()
+        const nextTools = await options.liveTools({ vision: modelHasVision(model) })
         if (Array.isArray(nextTools)) {
           input.tools = nextTools
           toolsSnapshot = nextTools

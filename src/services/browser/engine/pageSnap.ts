@@ -11,6 +11,10 @@ export type CachedPageSnap = {
   snapshot: string
   refs: PageRef[]
   busy?: boolean
+  sensitive?: boolean
+  captcha?: boolean
+  protectedSnapshot?: boolean
+  hasGraphics?: boolean
 }
 
 const snaps = new Map<string, CachedPageSnap>()
@@ -72,7 +76,7 @@ export const clipSnapshot = (text: string, limit = SNAP_LINE_LIMIT) => {
   const truncated = ranked.length > limit
   const selected = ranked.slice(0, truncated ? Math.max(1, limit - 1) : ranked.length)
   // Preserve the association between a frame heading and its own content.
-  if (lines.some(line => /^\s*(?:- (?:iframe|item|row|text)\b|# frame\b)/.test(line))) selected.sort((a, b) => a.index - b.index)
+  if (lines.some(line => /^\s*(?:- (?:iframe|item|row|text|graphic)\b|# frame\b)/.test(line))) selected.sort((a, b) => a.index - b.index)
   const kept = selected.map(item => item.line)
   if (!truncated) return { text: kept.join('\n'), truncated: false }
   const omittedTree = ranked.slice(kept.length).filter(item => /^\s*- treeitem\b/.test(item.line)).length
