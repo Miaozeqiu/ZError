@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 const { read, evaluate, invoke } = vi.hoisted(() => ({ read: vi.fn(), evaluate: vi.fn(), invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
@@ -5,7 +6,7 @@ vi.mock('../../src/services/browser/appBrowser', () => ({ readBrowserPage: read 
 vi.mock('../../src/services/browser/eval', async () => ({
   ...await vi.importActual('../../src/services/browser/eval'), evalBrowserView: evaluate, waitMs: async () => {},
 }))
-import { attachActionSnapshot, observeAfterClick } from '../../src/services/browser/engine/wait'
+import { attachActionSnapshot, observeAfterClick, waitForNavigation } from '../../src/services/browser/engine/wait'
 import { rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 afterEach(() => vi.restoreAllMocks())
@@ -14,9 +15,52 @@ const prepare = () => {
   let now = 1000
   vi.spyOn(Date, 'now').mockImplementation(() => now += 150)
   invoke.mockResolvedValue({ url: 'https://example.com' })
-  evaluate.mockImplementation(async (_id: string, script: string) => script.includes('activeElement') ? '' : { ready: true, url: 'https://example.com' })
+  evaluate.mockImplementation(async (_id: string, script: string) => script.includes('document.readyState') ? { ready: true, url: 'https://example.com' } : '')
   rememberPageSnap('observation', { url: 'https://example.com', title: '', snapshot: '- checkbox "A" [ref=e1] [checked=false]', refs: [] })
 }
+
+describe('同页异步面板', () => {
+  it.each([
+    ['空面板受当前展开按钮控制', true],
+    ['失去焦点', false],
+    ['控件已折叠', false],
+    ['面板位于隐藏区域', false],
+    ['另一个面板', false],
+    ['按钮不可见', false],
+    ['没有加载标志', false],
+  ] as const)('%s', async (variant, expected) => {
+    const url = 'https://example.com/faq'
+    const dom = new JSDOM(`<button aria-expanded="true" aria-controls="tip panel">详情</button>
+      <div><section id="panel" aria-busy="true"></section></div>`, { url, runScripts: 'outside-only' })
+    try {
+      const doc = dom.window.document
+      const button = doc.querySelector('button')!
+      const panel = doc.getElementById('panel')!
+      panel.getBoundingClientRect = () => new dom.window.DOMRect(10, 40, 300, 0)
+      button.getBoundingClientRect = () => new dom.window.DOMRect(10, 10, 60, 30)
+      if (variant !== '失去焦点') button.focus()
+      if (variant === '控件已折叠') button.setAttribute('aria-expanded', 'false')
+      if (variant === '面板位于隐藏区域') panel.parentElement!.hidden = true
+      if (variant === '另一个面板') button.setAttribute('aria-controls', 'panel-old')
+      if (variant === '按钮不可见') button.style.opacity = '0'
+      if (variant === '没有加载标志') panel.removeAttribute('aria-busy')
+      let now = 1000
+      vi.spyOn(Date, 'now').mockImplementation(() => now)
+      invoke.mockResolvedValue({ url })
+      const probes: boolean[] = []
+      evaluate.mockImplementation(async (_id: string, script: string) => {
+        now += 300
+        if (probes.length === 4) panel.removeAttribute('aria-busy')
+        const result = dom.window.eval(script)
+        probes.push(result.busy)
+        return { ...result, ready: true }
+      })
+      const result = await waitForNavigation('panel', { from: url, timeout: 900, settleBusy: true })
+      expect(probes).toEqual(expected ? [true, true, true, true, false] : [false, false, false])
+      expect(result.busyCleared === true).toBe(expected)
+    } finally { dom.window.close() }
+  })
+})
 
 describe('动作回执的实际观测', () => {
   const url = 'https://example.com'
@@ -82,7 +126,7 @@ describe('动作回执的实际观测', () => {
     prepare()
     let checks = 0
     evaluate.mockImplementation(async (_id: string, script: string) => {
-      if (script.includes('activeElement')) return ''
+      if (!script.includes('document.readyState')) return ''
       expect(script).toContain('aria-busy')
       return { url: 'https://example.com', ready: true, busy: ++checks <= 9 }
     })
@@ -103,7 +147,7 @@ describe('动作回执的实际观测', () => {
   ])('加载标记消失后重新繁忙、读取失效、换页或无正文时不声称同页更新', async page => {
     prepare()
     let checks = 0
-    evaluate.mockImplementation(async (_id: string, script: string) => script.includes('activeElement') ? ''
+    evaluate.mockImplementation(async (_id: string, script: string) => !script.includes('document.readyState') ? ''
       : { url: 'https://example.com', ready: true, busy: ++checks === 1 })
     read.mockResolvedValue(page)
     const seen = await observeAfterClick('observation', { ok: true }, 'https://example.com')

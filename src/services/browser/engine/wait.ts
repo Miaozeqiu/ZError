@@ -85,12 +85,27 @@ const pageUrl = async (id: string) => {
 
 // Include this small read in the existing navigation probe. Never dispatch
 // another click, and don't wait for unrelated background network activity.
-const visibleBusy = `Array.prototype.some.call(document.querySelectorAll('[aria-busy="true"]'), function(el) {
-  if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
-  var box = el.getBoundingClientRect(), style = getComputedStyle(el);
-  return box.width > 1 && box.height > 1 && style.visibility === 'visible' && Number(style.opacity) > 0 &&
-    (!el.checkVisibility || el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}));
-})`
+const visibleBusy = `(function(){
+  function shown(el) {
+    if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    var style = getComputedStyle(el);
+    return style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity || 1) > 0 &&
+      (!el.checkVisibility || el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}));
+  }
+  return Array.prototype.some.call(document.querySelectorAll('[aria-busy="true"]'), function(el) {
+    var box = el.getBoundingClientRect();
+    if (box.width <= 1 || !shown(el)) return false;
+    if (box.height > 1) return true;
+    // An expanded panel may have no height until its first response.
+    // Only follow the focused control's explicit, current relationship.
+    var owner = document.activeElement;
+    if (!el.id || !owner || owner.getAttribute('aria-expanded') !== 'true' ||
+        !(owner.getAttribute('aria-controls') || '').split(/\\s+/).includes(el.id) ||
+        document.getElementById(el.id) !== el || !shown(owner)) return false;
+    var button = owner.getBoundingClientRect();
+    return button.width > 1 && button.height > 1;
+  });
+})()`
 
 const pageReady = async (id: string, checkBusy = false) => {
   const raw = await evalBrowserView(id, `(function(){ return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: ${checkBusy ? visibleBusy : 'false'} }; })()`).catch(() => null)
