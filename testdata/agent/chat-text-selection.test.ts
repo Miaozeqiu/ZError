@@ -284,6 +284,8 @@ it('shows collapsible reasoning with elapsed time and supports older messages wi
 
 it('folds completed progress above the final reply and keeps saved questions visible', async () => {
   const run = newRun('finished', 1000)
+  Object.assign(run.usage, { modelMs: 9050, requests: 3, toolMs: 5177, tools: 3, userWaitMs: 1200,
+    videoWaitMs: 173000, inputTokens: 19500, reportedInputTokens: 16550, reportedRequests: 2 })
   transitionRun(run, 'running', 2000)
   const progress = '我先核对资料。'
   const answer = '资料已核对，题目已保存。'
@@ -312,6 +314,7 @@ it('folds completed progress above the final reply and keeps saved questions vis
   expect(toggle.textContent?.trim()).toBe('用时 3分钟 10秒')
   expect(panel.hasAttribute('inert')).toBe(true)
   expect(thread().textContent).not.toContain(progress)
+  expect(thread().textContent).not.toContain('模型请求')
   expect(thread().textContent).toContain(answer)
   expect(root.querySelector('.write-head')).not.toBeNull()
 
@@ -319,6 +322,12 @@ it('folds completed progress above the final reply and keeps saved questions vis
   await nextTick()
   expect(panel.hasAttribute('inert')).toBe(false)
   expect(panel.textContent).toContain(progress)
+  expect(panel.textContent).toContain('模型请求 3 次，9.1 秒')
+  expect(panel.textContent).toContain('工具执行 3 次，5.2 秒')
+  expect(panel.textContent).toContain('等待确认 1.2 秒')
+  expect(panel.textContent).toContain('等待视频 2 分 53 秒')
+  expect(panel.textContent).toContain('2/3 次请求返回输入用量，合计 16,550 token')
+  expect(panel.textContent).not.toContain('19,500')
   expect(panel.textContent).toContain('2 次调用')
   expect(panel.textContent).not.toContain(answer)
   toggle.click()
@@ -341,6 +350,7 @@ it('only uses recorded timing and preserves unmarked historical replies', async 
   await nextTick()
   expect([...root.querySelectorAll('.task-elapsed')].map(label => label.textContent)).toEqual(['用时 4秒'])
   expect(root.querySelector('button.task-elapsed')).toBeNull()
+  expect(root.querySelector('.task-breakdown')).toBeNull()
   expect(thread().textContent).toContain('历史答复')
   expect(thread().textContent).toContain('等待帮助')
 })

@@ -31,6 +31,31 @@ export const taskElapsedLabel = (message: AgentChatMessage) => {
   return `用时 ${parts.filter(Boolean).join(' ')}`
 }
 
+const segmentTime = (ms: number) => {
+  if (ms < 100) return '不到 0.1 秒'
+  if (ms < 59_950) return Math.round(ms / 100) / 10 + ' 秒'
+  const seconds = Math.round(ms / 1000)
+  return Math.floor(seconds / 60) + ' 分' + (seconds % 60 ? ' ' + seconds % 60 + ' 秒' : '')
+}
+
+// Only shown inside the expanded process. Reasoning already belongs to model
+// time, and nested site commands already belong to the outer tool.
+export const taskTimingLabel = (message: AgentChatMessage) => {
+  const u = message.run?.usage
+  if (!u) return ''
+  const parts: string[] = []
+  if (u.modelMs != null && u.requests) parts.push(`模型请求 ${u.requests} 次，${segmentTime(u.modelMs)}`)
+  if (u.toolMs != null && u.tools) parts.push(`工具执行 ${u.tools} 次，${segmentTime(u.toolMs)}`)
+  if (u.userWaitMs) parts.push('等待确认 ' + segmentTime(u.userWaitMs))
+  if (u.videoWaitMs) parts.push('等待视频 ' + segmentTime(u.videoWaitMs))
+  if (u.reportedRequests && u.reportedInputTokens) {
+    const count = u.reportedInputTokens.toLocaleString('zh-CN') + ' token'
+    parts.push(u.reportedRequests === u.requests ? '输入 ' + count
+      : `${u.reportedRequests}/${u.requests} 次请求返回输入用量，合计 ${count}`)
+  }
+  return parts.join(' · ')
+}
+
 export const quizCardsFor = (step: ImportTaskStep): QuizCard[] => {
   const stored = getQuizCards(step.id)
   const preview = step.preview || []

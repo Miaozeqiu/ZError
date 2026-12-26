@@ -23,7 +23,7 @@
               @graph="emit('graph')"
             />
             <div
-              v-for="{ message, sections, elapsed, hasProcess } in displayedTurns"
+              v-for="{ message, sections, elapsed, timing, hasProcess } in displayedTurns"
               :key="message.id"
               class="chat-turn"
               :class="`is-${message.role}`"
@@ -104,6 +104,7 @@
                 >
                   <div class="thread-section-body">
                     <template v-if="!section.process || processStates.has(message.id)">
+                      <div v-if="section.process && timing" class="task-breakdown">{{ timing }}</div>
                       <div v-if="section.reasoning" class="assistant-reasoning">
                         <button
                           class="reasoning-toggle"
@@ -442,6 +443,7 @@ import {
   quizTitleFor,
   reasoningLabel,
   taskElapsedLabel,
+  taskTimingLabel,
   threadTurns,
   typeTagKind,
   visiblePreview,
@@ -535,7 +537,7 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
   .map(({ message, timeline }) => {
     const reasoning = Boolean(message.reasoning)
     if (!isCompletedTask(message)) {
-      return { message, sections: [{ process: false, reasoning, timeline }], elapsed: '', hasProcess: false }
+      return { message, sections: [{ process: false, reasoning, timeline }], elapsed: '', timing: '', hasProcess: false }
     }
     const progress = [], reply = []
     for (const block of timeline) {
@@ -552,6 +554,7 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
         { process: false, reasoning: false, timeline: reply },
       ],
       elapsed: taskElapsedLabel(message),
+      timing: hasProcess ? taskTimingLabel(message) : '',
       hasProcess,
     }
   }))
@@ -1448,6 +1451,7 @@ button.activity-line.is-group-toggle {
   cursor: pointer;
 }
 
+.task-breakdown,
 .task-elapsed,
 .reasoning-toggle.task-elapsed {
   color: var(--assistant-meta-color);
