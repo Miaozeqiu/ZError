@@ -158,7 +158,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_get_page',
-      description: '读取快照和 ref。frame 可填 iframe id/mid/src 子串。',
+      description: '无参数。读取当前页面和可用子框的快照与 ref。查找特定文字可用 browser_find。',
       parameters: { type: 'object', properties: {} },
     },
   },

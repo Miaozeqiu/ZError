@@ -17,7 +17,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     graphUrlOf,
     liveHref,
     syncPeekedUrl,
-    notePageProbe,
     readBrowserPage,
     getBrowserState,
     peekAppBrowserUrl,
@@ -58,7 +57,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       hint: [
         navigation.isShell(nodeId, graphUrl) ? navigation.shellHint : undefined,
         !snap
-          ? '当前网址没有匹配的站点图谱。可用 get_page / screenshot 探路，或 read_agent_skill(site-learn) 记下这个站。'
+          ? '当前网址没有匹配的站点图谱。按当前网页内容操作，需要查看文字与控件时用 browser_get_page。'
           : undefined,
       ].filter(Boolean).join(' ') || undefined,
     })
@@ -69,7 +68,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       await experienceHostForPage(url).catch(() => undefined)
       const graphUrl = await graphUrlOf(browserId, url)
       const nodeId = graphNodeId(graphUrl)
-      const probes = notePageProbe(browserId)
       const page = await readBrowserPage(browserId, { maxFrames: 8 })
       if (page == null || !Object.keys(page).length) {
         return JSON.stringify({
@@ -130,7 +128,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
           wantHw ? navigation.homeworkHint : undefined,
           frameHint,
           page.protectedSnapshot ? '当前是脱敏登录快照。可以按最新 ref 点击控件，输入框内容仅显示填写状态。' : undefined,
-          probes >= 2 ? '快照已经有了。' : undefined,
           page.framesCapped ? '子 frame 已到上限。要某句文案用 browser_find。' : undefined,
         ].filter(Boolean).join(' ') || undefined,
       })

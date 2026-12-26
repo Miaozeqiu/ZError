@@ -20,7 +20,6 @@ import {
 } from '../browser/appBrowser'
 import { captchaScreenshotHint, collectPageCaptchaHits, materializeCaptchaImages } from '../browser/captchaImages'
 import { asObject, evalBrowserFrames, evalBrowserViewMain, isCefEngine, isEvalActBusy, waitMs } from '../browser/eval'
-import { notePageProbe, resetPageProbe } from './pageProbe'
 
 import {
   actOnBrowser,
@@ -224,8 +223,8 @@ export const executeBrowserTool = async (input: {
       const rejected = await checkSubmission({ ...input, args: item, url })
       return rejected ? JSON.parse(rejected) : undefined
     },
-    currentUrl, graphUrlOf, liveHref, nativeNavigation, resetPageProbe,
-    notePageProbe, readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
+    currentUrl, graphUrlOf, liveHref, nativeNavigation,
+    readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
     graphNodeId, siteGraphNodeForUrl, navigation: siteNavigationFor(loop.url),
     browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,

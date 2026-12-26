@@ -32,7 +32,6 @@ const mockCtx = (name: string) => {
     graphUrlOf: async (_id: string, url: string) => url,
     graphNodeId: () => '',
     isShellNode: () => false,
-    notePageProbe: () => 0,
     readBrowserPage: async () => ({
       url: 'https://example.com/page',
       snapshot: '- button "打开" [ref=e1]',
@@ -61,6 +60,12 @@ const mockCtx = (name: string) => {
 
 
 describe('浏览器工具都能分发', () => {
+  it('快照工具的使用说明只推荐已声明的参数', () => {
+    const def = BROWSER_PRIMITIVE_TOOLS.find(t => t.function.name === 'browser_get_page')!.function
+    expect(def.parameters.properties).toEqual({})
+    expect(def.description).not.toMatch(/frame 可填/)
+  })
+
   it('导航交给浏览器后立即通知工作区，失败时不通知', async () => {
     const url = 'https://example.com/next'
     const navigate = vi.fn().mockResolvedValue(undefined)
