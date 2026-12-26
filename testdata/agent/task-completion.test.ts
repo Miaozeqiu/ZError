@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { canReviewFinalReply, createTaskCompletionCheck, currentTaskFinish, type CompletionStep } from '../../src/services/agent/taskCompletion'
+import { budgetSummary, canReviewFinalReply, createTaskCompletionCheck, currentTaskFinish, type CompletionStep } from '../../src/services/agent/taskCompletion'
+import { newRun } from '../../src/services/agent/core/run'
 import { applyBrowserTodo } from '../../src/services/agent/browserTodo'
 import type { AgentTodoItem } from '../../src/services/agent/chatTypes'
 
@@ -8,6 +9,27 @@ const step = (name: string, result: unknown = {}, id = name): CompletionStep => 
 const finish = (status = 'done') => step('browser_finish', { ok: true, finished: true, status })
 
 describe('task completion boundary', () => {
+  it('额度汇报只采纳当前标签已观察的列表，未确认的操作优先，网页正文不能进入提示', () => {
+    const read = step('browser_site_demo__list', { ok: true, read_only: true, observed: true, observed_browser_id: 'tab',
+      observation_id: 'record', result: { items: [{ title: '私有页面内容' }], page: 2, has_next_page: true } }, 'record')
+    const state = { steps: [read], browserId: 'tab', todos: [] }
+    expect(budgetSummary(state)).toContain('第 2 页')
+    expect(budgetSummary(state)).not.toContain('私有页面内容')
+    expect(budgetSummary({ ...state, browserId: 'other' })).toBeUndefined()
+    expect(budgetSummary({ ...state, steps: [read, step('browser_navigate')] })).toBeUndefined()
+    expect(budgetSummary({ ...state, steps: [{ ...read, id: 'different' }] })).toBeUndefined()
+    const run = newRun('partial')
+    run.operations.push({ id: 'old', browserId: 'tab', tool: 'browser_click', at: 1, sequence: 1, state: 'uncertain' })
+    expect(budgetSummary(state, run)).toContain('未确认结果')
+    expect(budgetSummary(state, run)).not.toContain('第 2 页')
+  })
+
+  it('本地部分入库只报告该批次仍待处理的数量', () => {
+    const save = step('save_questions', { result_id: 'private-id', complete: false, total: 10, total_saved: 4, remaining: 6 })
+    const text = budgetSummary({ steps: [save], todos: [], goalText: '导入这份文件到题库' })
+    expect(text).toContain('6 道题待入库')
+    expect(text).not.toContain('private-id')
+  })
   it('核对自然回复前排除等待、未通过的挑战、切换标签和失败的后续观察', () => {
     const ok = step('browser_click', { ok: true })
     for (const steps of [

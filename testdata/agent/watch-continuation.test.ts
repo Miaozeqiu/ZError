@@ -854,6 +854,28 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     expect(turn.message).toMatchObject({ taskOutcome: 'completed', run: { usage: { repeatedObservations: 1, failures: 0 } } })
   })
 
+  it('连续未推进达到上限时用已有回执汇报，保留未完成状态并拦截同批点击', async () => {
+    const { DEFAULT_RUN_LIMITS } = await import('../../src/services/agent/core/run')
+    const stalls = DEFAULT_RUN_LIMITS.noProgressActions
+    api.execute.mockResolvedValueOnce(receipt({ status: 'listed', page: 2, items: [{ id: 1 }, { id: 2 }], has_next_page: true }))
+      .mockResolvedValue(receipt({ noProgress: true, complete: false }))
+    const attempts = Array.from({ length: stalls }, (_, i) => tool(study, 'attempt-' + i))
+    attempts.at(-1)!.tool_calls.push(...tool('browser_click', 'extra', { ref: 'e1' }).tool_calls)
+    const turn = await sendTurn('核对任务清单', [tool(study, 'second-page'), ...attempts])
+    expect(turn.status).toBe('incomplete')
+    expect(turn.message.run).toMatchObject({ status: 'blocked', failure: 'budget' })
+    expect(turn.message.content).toContain('第 2 页')
+    expect(turn.message.content).toContain('后续页面')
+    expect(turn.message.content).toContain('继续')
+    expect(turn.message.steps).toHaveLength(stalls + 1)
+    expect(turn.message.transcript?.at(-1)).toMatchObject({ role: 'assistant', content: turn.message.content })
+    expect(api.execute).toHaveBeenCalledTimes(stalls + 1)
+    expect(api.fetch).toHaveBeenCalledTimes(stalls + 1)
+    api.execute.mockResolvedValueOnce('{"ok":true,"snapshot":"最新任务清单"}')
+    await sendTurn('继续', [tool('browser_get_page', 'check'), { content: '已重新核对。' }])
+    expect(api.execute.mock.calls[stalls + 1][0].name).toBe('browser_get_page')
+  })
+
   it('站点等待超时后不执行同批排队的网页操作，也不请求模型重试，下一轮可以重新观察', async () => {
     api.execute.mockResolvedValueOnce(receipt({ pageLoadTimedOut: true, noProgress: true, complete: false }))
     const batch = tool(study, 'chapter')

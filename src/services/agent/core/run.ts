@@ -66,9 +66,13 @@ export const interruptRun = (run: RunCheckpoint, now = Date.now()): RunCheckpoin
   next.operations.forEach(op => { if (op.state === 'pending') op.state = 'uncertain' })
   return next
 }
-export const assertBudget = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN_LIMITS) => {
+export const atRunLimit = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN_LIMITS) => {
   const u = run.usage
-  if (u.requests >= limits.requests || u.inputTokens >= limits.inputTokens || u.outputTokens >= limits.outputTokens || u.tools >= limits.tools || u.failures >= limits.consecutiveFailures || (u.noProgress || 0) >= limits.noProgressActions) throw new RunBudgetError()
+  return u.requests >= limits.requests || u.inputTokens >= limits.inputTokens || u.outputTokens >= limits.outputTokens
+    || u.tools >= limits.tools || u.failures >= limits.consecutiveFailures || (u.noProgress || 0) >= limits.noProgressActions
+}
+export const assertBudget = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN_LIMITS) => {
+  if (atRunLimit(run, limits)) throw new RunBudgetError()
 }
 export const browserMutation = (name: string) => /^browser_(package_act|click|click_text|hover|set_checked|type|press|navigate|reload|go_back|go_forward|home_shortcuts|open_tab|close_tab|scroll|select_option|drag|upload)$/.test(name)
 export const observationTool = (name: string) => /^browser_site_[a-z0-9_]+__[a-z][a-z0-9_]{0,23}$/.test(name) || /^(browser_package_read|browser_get_page|browser_screenshot)$/.test(name)

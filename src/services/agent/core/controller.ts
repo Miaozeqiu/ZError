@@ -1,4 +1,4 @@
-import { assertBudget, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
+import { assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress } from './readProgress'
@@ -41,16 +41,21 @@ export const createRunController = (input: {
   }
   return {
     state, rejected,
+    atLimit: () => atRunLimit(run, limits),
     repeatedRead: (tool: string) => {
       // 此处只统计被抑制的重复读取，不重复计为实际执行，也不覆盖网页自己的进度统计。
       run.usage.repeatedReads = (run.usage.repeatedReads || 0) + 1
       traceRun(run, 'failure', { code: 'repeated_read', tool })
       publish()
     },
-    finish: async (status: 'completed' | 'blocked') => {
+    finish: async (status: 'completed' | 'blocked', failure?: FailureCode) => {
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
       const previous = JSON.parse(JSON.stringify(run)) as RunCheckpoint
       if (!transitionRun(run, status)) return
+      if (status === 'blocked' && failure) {
+        run.failure = failure
+        traceRun(run, 'failure', { code: failure })
+      }
       finishingFrom = previous.status
       publish()
       try {

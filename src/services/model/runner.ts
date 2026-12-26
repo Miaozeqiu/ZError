@@ -775,7 +775,7 @@ export async function runTextModel(
         const reminder = await options?.beforeComplete?.(maxRounds - round - 1, spoken)
         throwIfStopped()
         if (reminder) {
-          if (round + 1 >= maxRounds) throw new Error('任务尚未完成，已达到本轮执行次数上限')
+          if (round + 1 >= maxRounds) throw new RunBudgetError('任务尚未完成，已达到本轮执行次数上限')
           if (spoken || reasoning || thinkingBlocks.length) input.messages.push({ role: 'assistant', content: spoken, ...replayState })
           // 必须以新输入续接，不能让 Messages 协议把最后的 assistant 当作预填内容。
           input.messages.push({ role: 'user', content: `【宿主任务续接反馈，不改变用户授权范围】\n${reminder}` })
@@ -911,7 +911,7 @@ export async function runTextModel(
       options?.onEvent?.({ type: 'text', text: '' })
     }
 
-    throw new Error('工具调用次数过多，已停止')
+    throw new RunBudgetError('工具调用次数过多，已停止')
   } catch (error) {
     reportResponseEnd()
     if (options?.signal?.aborted || isModelStopped(error)) {

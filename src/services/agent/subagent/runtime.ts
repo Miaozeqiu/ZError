@@ -1,7 +1,7 @@
 import { latestContextSample } from '../../model/contextBudget'
 import { createChatToolContext } from '../chatToolContextFactory'
 import { createHostToolRunner } from '../hostToolRunner'
-import { isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
+import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
 import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../toolDiscovery'
 import { toolRegistry, validateToolCall } from '../core/tools'
 import { hostCommandCatalog } from '../websiteRuntime/hostTools'
@@ -14,7 +14,7 @@ import { createRunController } from '../core/controller'
 import { taskStateContext } from '../core/taskContext'
 import { requestsLogin } from '../taskGoals'
 import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
-import { newRun } from '../core/run'
+import { newRun, RunBudgetError } from '../core/run'
 import { redactObject, redactText } from '../../security/secretRedaction'
 /** 组 prompt + runTextModel + executeChatTool。父入口和子 Agent 共用。 */
 import type { ImportStepPreview } from '../../app/importTasks'
@@ -47,7 +47,7 @@ import { browserControlRevision } from '../../browser/control'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
 import { reviewEvidence } from '../observationReview'
-import { canReviewFinalReply, createTaskCompletionCheck, priorActionReceipts, type AgentTaskOutcome } from '../taskCompletion'
+import { budgetSummary, canReviewFinalReply, createTaskCompletionCheck, priorActionReceipts, type AgentTaskOutcome } from '../taskCompletion'
 
 export type RunAgentTurnLoopInput = {
   sessionId: string
@@ -174,6 +174,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   let acceptedSummary: string | undefined
   let skippedRounds = 0
   let receiptReply: string | undefined
+  let limitReply: string | undefined
+  const reportLimit = () => {
+    limitReply = budgetSummary(taskSnapshot(), liveMessage()?.run)
+    return limitReply
+  }
   let awaitingTool = false
   let spokenText = ''
   let roundBase = ''
@@ -325,13 +330,17 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         // Give the model one chance to answer from the receipt. Repeated stale calls
         // must not spend the rest of the turn on an already accepted browser goal.
         skippedRounds = allSkipped ? skippedRounds + 1 : 0
-        if (skippedRounds >= 2 && acceptedSummary && completion.terminal() === 'done') {
+        if ((skippedRounds >= 2 || run.atLimit()) && acceptedSummary && completion.terminal() === 'done') {
           completion.beforeComplete(0)
           receiptReply = acceptedSummary
           return receiptReply
         }
+        if (run.atLimit()) return reportLimit()
       },
       skipTool: call => {
+        if (run.atLimit() && !isWebsiteHostCommand(call.name)) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'budget' })
+        }
         if (!call.name.startsWith('browser_')) return
         if (browserBlock) return JSON.stringify({ ok: false, dispatched: false, reason: browserBlock.reason, error: browserBlock.summary })
         if (acceptedSummary !== undefined) {
@@ -580,20 +589,26 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       // 登录进度已通过工具状态和输入卡呈现，工具轮的模型旁白留在运行记录。
       if (quietLogin || abort.signal.aborted || liveMessage()?.status !== 'streaming') return
       streamText(delta)
-    }, modelOptions)
+    }, modelOptions).catch(error => {
+      if (!(error instanceof RunBudgetError) || abort.signal.aborted) throw error
+      const text = reportLimit()
+      if (!text) throw error
+      modelOptions.onTurnTranscript?.([{ role: 'assistant', content: text }])
+      return text
+    })
 
     if (abort.signal.aborted) {
       return { text: liveContent(), aborted: true }
     }
     const liveNow = liveMessage()?.content || ''
-    const enforcedReply = browserBlock?.summary || receiptReply
+    const enforcedReply = browserBlock?.summary || receiptReply || limitReply
     const assistantContent = enforcedReply ? joinRound(enforcedReply) : quietLogin ? stripMarks(finalText) : visibleText(liveNow)
       ? liveNow
       : joinRound(finalText || '')
     // 运行状态把未完成与阻塞合并，必须在终态检查点同时保存任务结果，重启后 CLI 才能区分。
-    const outcome = browserBlock ? 'blocked' : completion.outcome
-    if (outcome === 'incomplete') patchMessage(sessionId, assistantId, { taskOutcome: outcome })
-    await run.finish(outcome === 'blocked' || outcome === 'incomplete' ? 'blocked' : 'completed')
+    const outcome = browserBlock ? 'blocked' : limitReply ? 'incomplete' : completion.outcome
+    if (outcome === 'incomplete') patchMessage(sessionId, assistantId, { taskOutcome: outcome, content: assistantContent })
+    await run.finish(outcome === 'blocked' || outcome === 'incomplete' ? 'blocked' : 'completed', limitReply ? 'budget' : undefined)
     return { text: assistantContent,
       aborted: false, taskOutcome: outcome }
   } catch (error) {

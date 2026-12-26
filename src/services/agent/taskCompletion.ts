@@ -1,7 +1,7 @@
 /** 一次模型回复结束前的任务检查；不发模型请求，也不执行网页操作。 */
 import type { AgentChatSession, AgentTodoItem } from './chatTypes'
 import { failedToolReceipt, receiptToolName, stepReceipt, type ToolReceipt } from './core/receipt'
-import { browserMutation } from './core/run'
+import { browserMutation, RunBudgetError, unverifiedOperations, type RunCheckpoint } from './core/run'
 import { isWebsiteRuntimeToolName, websiteUrlInScope } from './websiteRuntime/protocol'
 import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
 import { logoutEvidence, webOrigin } from './logoutObservation'
@@ -171,6 +171,46 @@ export function pendingActionContext(state: GoalSnapshot) {
   }
 }
 
+// A limit report is local and non-authoritative. Never echo model guesses, URLs or page text.
+export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint) {
+  const parts = ['已达到本轮执行上限，任务尚未完成。']
+  const pending = pendingActionContext(state)
+  if (unverifiedOperations(run).length) {
+    parts.push('有已发出但未确认结果的操作。继续时会先核对原页面，不会自动重发。')
+  } else if (pending?.imports?.length) {
+    const saved = pending.imports.at(-1)!
+    if (typeof saved.remaining === 'number' && Number.isSafeInteger(saved.remaining) && saved.remaining > 0) {
+      parts.push(`最近一批还有 ${saved.remaining} 道题待入库。`)
+    }
+  } else if (pending?.workflows?.length) {
+    parts.push('网站流程尚未核对完毕，继续时会先检查原任务的进度。')
+  } else if (state.browserId) {
+    for (const step of [...state.steps].reverse()) {
+      if (browserMutation(step.name) || ['browser_select_tab', 'browser_dialog', 'browser_eval'].includes(step.name)) break
+      if (!siteTool(step.name)) continue
+      const host = stepReceipt(step)
+      if (!host.read_only || host.observed_browser_id !== state.browserId) break
+      if (host.result?.loginRequired || host.result?.challenge || host.result?.loggedIn === false) break
+      if (step.status !== 'done' || !host.ok || !host.observed || host.observation_id !== step.id
+        || host.result?.noProgress || host.result?.ok === false) continue
+      const result = object(step.result).result as Record<string, unknown> | undefined
+      if (Array.isArray(result?.items)) {
+        const page = typeof result.page === 'number' && Number.isSafeInteger(result.page) && result.page > 0
+          ? `第 ${result.page} 页` : '最近一次列表'
+        parts.push(`${page}读到 ${result.items.length} 项。`)
+        if (result.has_next_page === true) parts.push('后续页面尚未核对。')
+      }
+      break
+    }
+  }
+  const remaining = state.todos.filter(item => item.status === 'pending').length
+  if (remaining) parts.push(`清单还有 ${remaining} 项待处理。`)
+  // No recoverable checkpoint: retain the original error and failed status.
+  if (parts.length === 1) return
+  parts.push('发送“继续”可以从已保留的进度接着处理。')
+  return parts.join('')
+}
+
 // 无论模型显式收尾、宿主代为收尾，还是直接给出自然语言，都采用同一组证据。
 export function completionRequirements(state: GoalSnapshot) {
   const { saves, logins, workflows, missingSave } = pendingActions(state)
@@ -249,7 +289,7 @@ export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
       const progress = JSON.stringify([state.todos, state.steps.map(step => [step.id, step.status])])
       idleStops = progress === previous ? idleStops + 1 : 1
       previous = progress
-      if (remainingRounds <= 0) throw new Error('任务尚未完成：已达到本轮执行次数上限，未完成步骤已保留。')
+      if (remainingRounds <= 0) throw new RunBudgetError('任务尚未完成：已达到本轮执行次数上限，未完成步骤已保留。')
       if (idleStops >= 3) throw new Error('任务尚未完成：模型连续只输出说明，未继续执行或报告有效阻塞，已停止重试。未完成步骤已保留。')
       if (continuation) return continuation
       if (logoutError) return `【退出尚未确认】${logoutError} 不要只在回复中宣称退出成功。`
