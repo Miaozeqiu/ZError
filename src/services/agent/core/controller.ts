@@ -113,16 +113,29 @@ export const createRunController = (input: {
       // must not consume hundreds of model-tool slots merely by reading a paper.
       assertBudget(run, internal ? { ...limits, tools: Infinity } : limits)
       let browserId = input.browserId()
-      if (call.name === 'browser_run_status') return JSON.stringify({ ok: true, run, tabs: input.browserTabs?.() || [], tokenAccounting: '输入为估算，输出优先使用服务回执；不包含计费金额。' })
+      // Controller-handled tools also consume model tool slots. Only count
+      // accepted calls; blocked calls already have their own failure record.
+      const recordTool = () => {
+        if (internal) run.usage.hostCommands = (run.usage.hostCommands || 0) + 1
+        else run.usage.tools++
+        traceRun(run, 'tool', { tool: call.name })
+      }
+      if (call.name === 'browser_run_status') {
+        recordTool()
+        publish()
+        return JSON.stringify({ ok: true, run, tabs: input.browserTabs?.() || [], tokenAccounting: '输入为估算，输出优先使用服务回执；不包含计费金额。' })
+      }
       if (call.name === 'browser_select_tab') {
         const id = String(object(call.arguments).browser_id || '')
         if (!id || !await input.selectBrowser?.(id)) return blocked('此标签页不存在或不属于当前对话。先 browser_run_status 查看标签 ID。', 'invalid')
+        recordTool()
         run.needsObservation = true; run.observation = undefined; publish()
         return JSON.stringify({ ok: true, browser_id: id, hint: '已切换到本对话的现有标签；先读取新页面。' })
       }
       if (call.name === 'browser_verify_operation') {
         const args = object(call.arguments)
         if (!String(args.evidence || '').trim() || !verifyOperation(run, String(args.operation_id || ''), browserId, args.outcome, args.observation_id)) return blocked('先在原标签读取新的页面或截图，再提供 observation_id、operation_id、outcome 和具体页面证据；不能猜测操作结果。')
+        recordTool()
         traceRun(run, 'observation', { code: args.outcome }); publish(); await input.checkpoint()
         return JSON.stringify({ ok: true, outcome: args.outcome, hint: args.outcome === 'completed' ? '不要重复已完成的操作。' : '页面证据已核对；仅在用户授权范围内重试。' })
       }
@@ -137,18 +150,17 @@ export const createRunController = (input: {
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
         if (!browserId || browserId !== input.browserId()) return blocked('网页操作未执行：无法确认当前标签页，请重新读取页面。', 'invalid')
       }
-      if (internal) run.usage.hostCommands = (run.usage.hostCommands || 0) + 1
-      else run.usage.tools++
+      recordTool()
       const service = call.name === 'browser_package_act' ? object(call.arguments) : undefined
       const generatesText = service?.action === 'service' && service.service_op === 'model.generate'
       const operationId = `${run.id}/operation/${run.usage.tools}${internal ? '-host-' + run.usage.hostCommands : ''}`
       // A model request can consume quota, but it cannot leave a form changed.
-      const op = mutates ? { id: operationId, tool: call.name, browserId, at: Date.now(), sequence: run.sequence + 1, state: 'pending' as const } : undefined
+      const op = mutates ? { id: operationId, tool: call.name, browserId, at: Date.now(), sequence: run.sequence, state: 'pending' as const } : undefined
       if (op) {
         run.operations = run.operations.filter(item => item.state === 'uncertain' || item.state === 'pending' || item.at >= (run.observation?.at || 0)).slice(-80)
         run.operations.push(op)
       }
-      traceRun(run, 'tool', { tool: call.name }); publish()
+      publish()
       // A failed durable write prevents dispatch. No action may precede this await.
       // Account only for durable action receipts, never the command's own
       // execution, network, or user approval time. No command data is logged.

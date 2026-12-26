@@ -13,6 +13,40 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('counts successful tab and status tools once and enforces the same budget as ordinary tools', async () => {
+    let snapshot = newRun('tabs')
+    let current = 'detail'
+    const select = vi.fn(async (id: string) => {
+      if (id !== 'list') return false
+      current = id
+      return true
+    })
+    const controller = createRunController({
+      run: snapshot, changed: value => { snapshot = value }, checkpoint: async () => undefined,
+      browserId: () => current, browserTabs: () => ['detail', 'list'], selectBrowser: select,
+      signal: new AbortController().signal, limits: { ...DEFAULT_RUN_LIMITS, tools: 3 },
+    })
+    controller.state('running')
+    const dispatch = vi.fn(async () => '{"ok":true,"snapshot":"current list"}')
+    const invoke = (name: string, args = {}) => controller.execute(call(name, name, args), dispatch)
+    expect(JSON.parse(await invoke('browser_select_tab', { browser_id:'foreign' })).ok).toBe(false)
+    expect(snapshot.usage).toMatchObject({ tools:0, rejectedTools:1, failures:1 })
+    expect(JSON.parse(await invoke('browser_select_tab', { browser_id:'list' })).ok).toBe(true)
+    expect(snapshot).toMatchObject({ browserId:'list', needsObservation:true, usage:{ tools:1, failures:1 } })
+    const status = JSON.parse(await invoke('browser_run_status'))
+    expect(status.run.usage.tools).toBe(2)
+    expect(status.run.needsObservation).toBe(true)
+    await invoke('browser_get_page')
+    expect(snapshot.usage.tools).toBe(3)
+    expect(snapshot.usage.hostCommands).toBeUndefined()
+    expect(snapshot.trace.filter(row => row.event === 'tool').map(row => row.tool))
+      .toEqual(['browser_select_tab', 'browser_run_status', 'browser_get_page'])
+    expect(snapshot.needsObservation).toBe(false)
+    await expect(invoke('browser_select_tab', { browser_id:'list' })).rejects.toThrow('预算')
+    expect(select).toHaveBeenCalledTimes(2)
+    expect(dispatch).toHaveBeenCalledOnce()
+  })
+
   it('counts stalled website results without failing a valid observation or counting nested calls', async () => {
     const { controller, read } = setup()
     const name = 'browser_site_demo__catalog'
@@ -184,6 +218,9 @@ describe('durable task lifecycle', () => {
     expect(page.observation_id).toBe('fresh')
     expect(JSON.parse(await test.controller.execute(call('verify2', 'browser_verify_operation', { operation_id: test.read().operations[0].id, observation_id: 'fresh', outcome: 'completed', evidence: 'page shows submitted' }), act)).ok).toBe(true)
     expect(test.read().operations[0].state).toBe('verified')
+    expect(test.read().usage).toMatchObject({ tools:3, rejectedTools:2 })
+    expect(test.read().trace.filter(row => row.event === 'tool').map(row => row.tool))
+      .toEqual(['browser_click', 'browser_get_page', 'browser_verify_operation'])
     expect(act).not.toHaveBeenCalled()
   })
   it('restart requires a new observation and re-verification, without replaying old refs', async () => {
