@@ -19,6 +19,7 @@ export type PageRef = {
 // Keep link destinations out of public refs, the model prompt and saved
 // receipts. A destination expires with the exact snapshot that supplied it.
 export const popupDestinations = new WeakMap<PageRef, string>()
+export const linkDestinations = new WeakMap<PageRef, string>()
 // An aria-expanded attribute alone does not identify a native disclosure.
 // Keep the document stamp and visibility check local to the actual snapshot.
 export const disclosureDocuments = new WeakMap<PageRef, { origin: number; hasBody: boolean }>()

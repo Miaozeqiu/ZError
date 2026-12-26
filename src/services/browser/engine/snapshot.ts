@@ -1,7 +1,7 @@
 import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
 import { documentRecord } from '../documents'
 import { callProtocol } from '../protocol'
-import { disclosureDocuments, popupDestinations, rememberPageRefs, type PageRef } from './refs'
+import { disclosureDocuments, linkDestinations, popupDestinations, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
 import visibleDom from './visibleDom.inject.js?raw'
@@ -323,11 +323,20 @@ function __zeScanFrame(win, path, controls){
       }
     }
     else if (/^(true|false)$/.test(el.getAttribute('aria-expanded'))) refs[refs.length - 1].expanded = el.getAttribute('aria-expanded') === 'true';
-    if (tag === 'a' && String(el.target || '').toLowerCase() === '_blank') {
-      refs[refs.length - 1].opensTab = true;
+    if (tag === 'a') {
+      const target = String(el.target || '').toLowerCase();
+      const link = refs[refs.length - 1];
+      if (target === '_blank') link.opensTab = true;
       if (!path && !disabled && el.hasAttribute('href') && !el.hasAttribute('download') && !el.onclick
           && !el.hasAttribute('onclick') && el.origin === location.origin && /^https?:$/.test(el.protocol)
-          && !el.username && !el.password && el.href.length <= 2048) refs[refs.length - 1].popupUrl = el.href;
+          && !el.username && !el.password && el.href.length <= 2048) {
+        if (target === '_blank') link.popupUrl = el.href;
+        else if ((target === '_self' || (!target && !doc.querySelector('base[target]'))) && role === 'link'
+            && !el.closest('form, [onclick], [onmousedown], [onpointerdown], [contenteditable], [role="button"]')
+            && !el.matches('[ping], [data-url], [aria-expanded], [aria-haspopup]')
+            && !el.querySelector('button, input, select, textarea, [onclick], [role="button"]')
+            && !el.onmousedown && !el.onpointerdown) link.linkUrl = el.href;
+      }
     }
     controls.set(el, refs[refs.length - 1]);
   }
@@ -467,13 +476,17 @@ try { bodyText = String((document.body && document.body.innerText) || ''); } cat
 var captcha = !!(document.querySelector('#ucode, .yzmInp, form[action*="processVerify"], img[src*="processVerify"]')
   || /请输入图片中的验证码|【\\s*9010\\s*】/.test(bodyText));
 window.__ZE_SNAP_REFS__ = refs;
-var httpStatus;
+var httpStatus, navigationStamp;
 try {
   var navigation = window.performance.getEntriesByType('navigation')[0];
   // A resource or a previous route in a single-page app is not this document.
-  if (navigation?.responseStatus === 403 && navigation.name.split('#')[0] === location.href.split('#')[0]) httpStatus = 403;
+  if (navigation && navigation.name.split('#')[0] === location.href.split('#')[0]) {
+    if (navigation.responseStatus === 403) httpStatus = 403;
+    if (navigation.type === 'navigate' && navigation.redirectCount === 0 && navigation.responseStatus >= 200
+        && navigation.responseStatus < 300) navigationStamp = window.performance.timeOrigin;
+  }
 } catch (ePerformance) {}
-return { url: location.href, title: title, httpStatus: httpStatus, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
+return { url: location.href, title: title, httpStatus: httpStatus, navigationStamp: navigationStamp, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
 })()`
 
 export type SnapFrameInfo = {
@@ -662,6 +675,9 @@ export const readPageSnapshot = async (browserId: string, options: {
     if (ref.role === 'link' && ref.opensTab && !ref.disabled && !ref.framePath && typeof row.popupUrl === 'string') {
       popupDestinations.set(ref, row.popupUrl)
     }
+    if (ref.role === 'link' && !ref.opensTab && !ref.disabled && !ref.framePath && typeof row.linkUrl === 'string') {
+      linkDestinations.set(ref, row.linkUrl)
+    }
     if (ref.role === 'button' && !ref.disabled && typeof ref.expanded === 'boolean' && ref.locator.by === 'css'
       && typeof row.disclosureDocument === 'number' && Number.isFinite(row.disclosureDocument) && row.disclosureDocument > 0) {
       disclosureDocuments.set(ref, { origin: row.disclosureDocument, hasBody: row.disclosureBody === true })
@@ -714,6 +730,8 @@ export const readPageSnapshot = async (browserId: string, options: {
   }
   if (!rememberPageSnap(browserId, {
     ...page, sensitive: raw.sensitive === true, hasGraphics: content.some(item => item.role === 'graphic'),
+    ...(typeof raw.navigationStamp === 'number' && Number.isFinite(raw.navigationStamp) && raw.navigationStamp > 0
+      ? { navigationStamp: raw.navigationStamp } : {}),
   }, generation)) {
     return { ...page, refs: [], frames: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
   }

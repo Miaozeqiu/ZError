@@ -132,7 +132,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     run: liveMessage()?.run || newRun(assistantId),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
-    browserReadScope: id => JSON.stringify([browserControlRevision(parentSessionId || sessionId), peekAppBrowserUrl(id)]),
+    browserReadScope: id => ({ revision: browserControlRevision(parentSessionId || sessionId), url: peekAppBrowserUrl(id) }),
     popupNavigation: (opener, ref) => capturePopupNavigation(liveSession(parentSessionId || sessionId), opener, ref, peekAppBrowserUrl),
     validateTool: async call => {
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS

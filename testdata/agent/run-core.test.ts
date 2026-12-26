@@ -214,7 +214,7 @@ describe('durable task lifecycle', () => {
     '跨操作快照对比不跨过 %s', async mode => {
       let revision = 1
       const controller = createRunController({ run: newRun('compare'), changed: () => {}, checkpoint: async () => {},
-        browserId: () => 'tab', browserReadScope: () => String(revision), signal: new AbortController().signal })
+        browserId: () => 'tab', browserReadScope: () => ({ revision, url: 'https://example.com' }), signal: new AbortController().signal })
       controller.state('running')
       const page = async (name: string, fields = {}, args = {}) => JSON.parse(await controller.execute(call(name, name, args), async () =>
         JSON.stringify({ ok: true, url: 'https://example.com', loaderId: 'doc', snapshot: '- item "甲"', ...fields })))
@@ -233,7 +233,7 @@ describe('durable task lifecycle', () => {
   it('同一地址重新加载、用户接管以及过期快照都要中断重复序列', async () => {
     let revision = 0
     const controller = createRunController({ run: newRun('scope'), changed: () => {}, checkpoint: async () => {},
-      browserId: () => 'tab', browserReadScope: () => 'scope-' + revision, signal: new AbortController().signal })
+      browserId: () => 'tab', browserReadScope: () => ({ revision, url: 'https://example.com' }), signal: new AbortController().signal })
     controller.state('running')
     const query = async (loaderId: string, snapshotStale = false) => JSON.parse(await controller.execute(
       call('read', 'browser_get_page'), async () => JSON.stringify({ ok: true, snapshot: 'row A', loaderId, snapshotStale })))
@@ -422,7 +422,7 @@ describe('durable task lifecycle', () => {
       const operation = run.operations[0]
       expect(operation.state).toBe('uncertain')
       let scope = 'list#1'
-      const controller = createRunController({ run, browserReadScope: () => scope, browserId: () => 'tab',
+      const controller = createRunController({ run, browserReadScope: () => ({ revision: 1, url: scope }), browserId: () => 'tab',
         changed: next => { run = next }, signal: new AbortController().signal, checkpoint: async () => undefined })
       controller.state('running')
       const repeat = vi.fn(async () => { writes++; return '{"ok":true}' })

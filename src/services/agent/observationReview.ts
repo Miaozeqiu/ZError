@@ -1,7 +1,7 @@
 import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { PASSIVE_WEBSITE_COMMANDS } from './websiteRuntime/protocol'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
-import { disclosureRef } from './core/disclosure'
+import { singleClickRef } from './core/clickReview'
 import { cachedPageSnap, clipSnapshot } from '../browser/engine/pageSnap'
 import type { ImportTaskStep } from '../app/importTasks'
 
@@ -55,7 +55,7 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
   now = Date.now()): string | undefined => {
   if (!goal || !isReadOnlyReviewGoal(goal) || !browserId || !url) return
   const auxiliary = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_state|browser_find|browser_run_status)$/
-  const stay = /(?:不(?:要|得|能|许|用)?|别|禁止)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开新标签)|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
+  const stay = /(?:不(?:要|得|能|许|用|允许)?|别|禁止|勿)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开(?:新标签|链接))|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
   let latest: string | undefined
   let popup: { from: string; to: string; read: boolean } | undefined
   const awaitingLogin = new Set<string>()
@@ -70,13 +70,17 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
       const fresh = !result.snapshotStale && !result.empty && !result.busy && result.observation_id === step.id
         && Number.isFinite(result.observed_at) && now - result.observed_at <= 120_000 && result.observed_at <= now
       if (name === 'browser_click') {
-        const disclosure = result.disclosure
-        if (disclosure) {
-          if (result.ok !== true || result.tabChanged || result.navigated || result.popupNavigation || !disclosure.browserId
-            || disclosure.call !== step.id || !disclosure.ref || disclosure.ref !== disclosureRef(JSON.parse(step.arguments || '{}'))
-            || /(?:不(?:要|许|用|能|得)?|无需|禁止|别)(?:再|去|自动)?(?:点击|点开|展开|操作)/.test(goal)) return
-          latest = disclosure.revealed === true && disclosure.browserId === browserId && result.url === url
-            && Number.isFinite(disclosure.at) && now - disclosure.at <= 120_000 && disclosure.at <= now ? step.id : undefined
+        const proof = result.linkNavigation || result.disclosure
+        if (proof) {
+          if (result.linkNavigation) {
+            if (stay || popup || result.disclosure || result.navigated !== true
+              || /(?:然后|接着|再|顺便|并|同时|帮我)(?:替我|帮我|去)?(?:报名|预[定约]|加入|购买|支付|投票|参加|退出|发布|选课|退课)/.test(goal)) return
+          } else if (result.navigated) return
+          if (result.ok !== true || result.tabChanged || result.popupNavigation || !proof.browserId
+            || proof.call !== step.id || !proof.ref || proof.ref !== singleClickRef(JSON.parse(step.arguments || '{}'))
+            || /(?:不(?:要|许|用|能|得|允许)?|无需|禁止|别|勿)(?:再|去|自动)?(?:点击|点开|展开|操作)/.test(goal)) return
+          latest = proof.revealed === true && proof.browserId === browserId && result.url === url
+            && Number.isFinite(proof.at) && now - proof.at <= 120_000 && proof.at <= now ? step.id : undefined
           continue
         }
         const target = result.popupNavigation

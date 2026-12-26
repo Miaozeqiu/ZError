@@ -3,7 +3,7 @@ import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
-import { captureDisclosure } from './disclosure'
+import { captureReviewClick, type BrowserReadScope } from './clickReview'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -13,7 +13,7 @@ const object = (raw: string): Record<string, any> => { try { const value = JSON.
 export const createRunController = (input: {
   run: RunCheckpoint; changed: (run: RunCheckpoint) => void; checkpoint: () => Promise<unknown>
   validateTool?: (call: Readonly<CoreToolCall>) => string | undefined | Promise<string | undefined>
-  browserReadScope?: (browserId: string) => string
+  browserReadScope?: BrowserReadScope
   popupNavigation?: (opener: string, ref: string) => ((child: string) => boolean) | undefined
   browserId: () => string; prepareBrowser?: () => Promise<string>; browserTabs?: () => string[]; selectBrowser?: (id: string) => Promise<boolean>; signal: AbortSignal; limits?: RunLimits; middleware?: ToolMiddleware[]
 }) => {
@@ -23,6 +23,7 @@ export const createRunController = (input: {
   // The live page/revision stays in memory. Do not persist a URL or a piece
   // of page text in the checkpoint just to validate an observation.
   let observationScope: string | undefined
+  const scopeKey = (id: string) => JSON.stringify(input.browserReadScope?.(id))
   let observationGeneration = 0
   const progress = createReadProgress()
   const compareSnapshot = createSnapshotProgress()
@@ -180,7 +181,7 @@ export const createRunController = (input: {
       }
       if (call.name === 'browser_verify_operation') {
         const args = object(call.arguments)
-        if (observationScope != null && observationScope !== input.browserReadScope?.(browserId)) {
+        if (observationScope != null && observationScope !== scopeKey(browserId)) {
           run.observation = undefined
           run.needsObservation = true
           return blocked('读取后页面或控制权发生变化，请在原标签重新读取结果。')
@@ -241,7 +242,7 @@ export const createRunController = (input: {
       let raw: string
       let dispatched = false
       let popup: ((child: string) => boolean) | undefined
-      let disclosure: ReturnType<typeof captureDisclosure>
+      let reviewClick: ReturnType<typeof captureReviewClick>
       const hookCall = Object.freeze({ ...call })
       try {
         for (const hook of input.middleware || []) await hook.before?.(hookCall)
@@ -250,7 +251,7 @@ export const createRunController = (input: {
         if (call.name === 'browser_click') {
           const args = object(call.arguments)
           if (typeof args.ref === 'string' && Object.keys(args).length === 1) popup = input.popupNavigation?.(browserId, args.ref)
-          disclosure = captureDisclosure(browserId, args, input.browserReadScope)
+          reviewClick = captureReviewClick(browserId, args, input.browserReadScope)
         }
         dispatched = true
         raw = await execute(op ? browserId : undefined)
@@ -269,17 +270,18 @@ export const createRunController = (input: {
       const failed = failedToolReceipt(call.name, result)
       const activeTab = input.browserId()
       const click = call.name === 'browser_click' || call.name === 'browser_click_text'
-      if (click && ('popupNavigation' in result || 'tabChanged' in result || 'disclosure' in result)) {
-        // Only the host can attest a tab switch or a native expansion.
+      if (click && ('popupNavigation' in result || 'tabChanged' in result || 'disclosure' in result || 'linkNavigation' in result)) {
+        // Only the host can attest a tab switch, link navigation or native expansion.
         delete result.popupNavigation
         delete result.tabChanged
         delete result.disclosure
+        delete result.linkNavigation
         raw = JSON.stringify(result)
       }
-      if (disclosure && !failed && browserId === activeTab) {
-        const proof = disclosure(call.id, result)
+      if (reviewClick && !failed && browserId === activeTab) {
+        const proof = reviewClick(call.id, result)
         if (proof) {
-          result.disclosure = proof
+          Object.assign(result, proof)
           raw = JSON.stringify(result)
         }
       }
@@ -372,7 +374,7 @@ export const createRunController = (input: {
         && (!observing || generation === observationGeneration)) {
         run.needsObservation = false
         run.observation = { id: call.id, browserId: input.browserId(), at: Date.now(), sequence: run.sequence + 1 }
-        observationScope = input.browserReadScope?.(browserId)
+        observationScope = scopeKey(browserId)
         traceRun(run, 'observation')
         raw = JSON.stringify({ ...result, observation_id: call.id, observed_browser_id: browserId, observed_at: run.observation.at,
           ...(run.operations.some(op => op.state === 'uncertain') ? { pendingOperations: run.operations.filter(op => op.state === 'uncertain').map(({ id, tool, browserId }) => ({ id, tool, browserId })) } : {}) })

@@ -120,6 +120,33 @@ describe('网页中的可见正文', () => {
     expect(locatorFromCache('link', 'e1')).not.toHaveProperty('opensTab')
     rememberPageRefs('link', [])
   })
+  it('仅为顶层普通同源链接记录预期地址，公开快照和定位器不含目标网址', () => {
+    const { refs, text } = snapshot(`<a href="/secret-route">通知</a><a target="_self" href="/other">详情</a>
+      <a href="/new" target="_blank">新标签</a><a href="/get" download>下载</a>
+      <a href="/run" onclick="save()">入口</a><a href="/go" role="button">执行</a>
+      <a href="/log" ping="/action">链接</a><a href="https://other.example/">外部</a>
+      <a href="https://user@fixture.example/a">用户</a><div onclick="send()"><a href="/run">操作</a></div>
+      <iframe></iframe>`, '<a href="https://fixture.example/nested">子页</a>')
+    const destinations = (links: PageRef[]) => links.map(ref => (ref as PageRef & { linkUrl?: string }).linkUrl).filter(Boolean)
+    expect(destinations(refs)).toEqual(['https://fixture.example/secret-route', 'https://fixture.example/other'])
+    expect(destinations(snapshot('<base target="_blank"><a href="/next">下一页</a>').refs)).toEqual([])
+    expect([text, JSON.stringify(publicRefs(refs)), JSON.stringify(refs.map(r => r.locator))].join('')).not.toContain('secret-route')
+  })
+  it('仅为当前地址、直接加载、成功响应的新文档记录时间戳', () => {
+    const url = 'https://fixture.example/notice'
+    const dom = new JSDOM('<h1>说明</h1>', { url, runScripts: 'outside-only' })
+    install(dom.window)
+    try {
+      const capture = (patch = {}) => {
+        dom.window.performance.getEntriesByType = () =>
+          [{ type: 'navigate', name: url, redirectCount: 0, responseStatus: 200, ...patch }] as any
+        return dom.window.eval(SNAPSHOT_SCRIPT).navigationStamp
+      }
+      expect(capture()).toBe(dom.window.performance.timeOrigin)
+      for (const patch of [{ responseStatus: 400 }, { responseStatus: 0 }, { redirectCount: 1 },
+        { name: url + '?other' }, { type: 'reload' }, { type: 'back_forward' }]) expect(capture(patch)).toBeUndefined()
+    } finally { dom.window.close() }
+  })
 
   it('标注明确的加载和禁用状态，隐藏字段、脚本、编辑器和伪造引用不产生正文目标', () => {
     const { refs, text } = snapshot(`<button disabled>我的待办</button>

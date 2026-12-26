@@ -24,7 +24,7 @@ async function execute(patch: Record<string, any> = {}) {
   let active = id, revision = 'a'
   const run = newRun('run')
   const c = createRunController({ run, changed: () => {}, checkpoint: async () => {}, browserId: () => active,
-    browserReadScope: () => revision, signal: new AbortController().signal })
+    browserReadScope: () => ({ revision: revision === 'a' ? 1 : 2, url }), signal: new AbortController().signal })
   c.state('running')
   page(false, patch.before)
   const call = { id: 'open', name: 'browser_click', arguments: JSON.stringify({ ref: 'e1', ...patch.args }) }

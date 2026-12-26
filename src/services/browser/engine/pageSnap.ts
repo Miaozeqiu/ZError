@@ -17,6 +17,8 @@ export type CachedPageSnap = {
   protectedSnapshot?: boolean
   hasGraphics?: boolean
   httpStatus?: 403
+  /** Top-level document only. Not exported to model-facing tool receipts. */
+  navigationStamp?: number
 }
 
 const snaps = new Map<string, CachedPageSnap>()
