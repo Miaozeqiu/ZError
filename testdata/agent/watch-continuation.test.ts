@@ -803,6 +803,8 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     const finish = tool('browser_finish', 'finish', { status: 'done', summary: '已核对当前页面。' })
     const late = tool('browser_click', 'late', { ref: 'e2' })
     late.tool_calls.push(...tool(study, 'site').tool_calls)
+    late.tool_calls.push(...tool('install_website_repository', 'install').tool_calls,
+      ...tool('set_website_icon', 'icon', { icon_url: 'https://academy.example/icon.png' }).tool_calls)
     if (mode === '同批') finish.tool_calls.push(...late.tool_calls)
     api.execute.mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对当前页面。"}')
       .mockResolvedValue('{"ok":true,"snapshot":"测试页面"}')
@@ -813,7 +815,7 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     expect(first.message.steps.map(step => step.name)).toEqual(['browser_finish'])
     expect(first.message).toMatchObject({ taskOutcome: 'completed', run: { usage: { tools: 1, failures: 0 } } })
     const messages = JSON.parse(api.fetch.mock.calls.at(-1)![1].body).messages
-    for (const id of ['late', 'site']) {
+    for (const id of ['late', 'site', 'install', 'icon']) {
       const replies = messages.filter((row: any) => row.role === 'tool' && row.tool_call_id === id)
       expect(replies).toHaveLength(1)
       expect(JSON.parse(replies[0].content)).toMatchObject({ dispatched: false, reason: 'already_completed' })

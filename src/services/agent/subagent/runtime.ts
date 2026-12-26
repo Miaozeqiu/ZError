@@ -17,6 +17,7 @@ import { taskStateContext } from '../core/taskContext'
 import { requestsLogin } from '../taskGoals'
 import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
 import { newRun, RunBudgetError } from '../core/run'
+import { isBrowserSessionTool } from '../../model/toolScheduling'
 import { redactObject, redactText } from '../../security/secretRedaction'
 /** 组 prompt + runTextModel + executeChatTool。父入口和子 Agent 共用。 */
 import type { ImportStepPreview } from '../../app/importTasks'
@@ -345,7 +346,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         if (run.atLimit() && !isWebsiteHostCommand(call.name)) {
           return JSON.stringify({ ok: false, dispatched: false, reason: 'budget' })
         }
-        if (!call.name.startsWith('browser_')) return
+        if (!isBrowserSessionTool(call.name)) return
         if (browserBlock) return JSON.stringify({ ok: false, dispatched: false, reason: browserBlock.reason, error: browserBlock.summary })
         if (acceptedSummary !== undefined) {
           return JSON.stringify({ ok: false, dispatched: false, reason: 'already_completed',
@@ -390,7 +391,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         })
       },
       executeTool: async (call: ModelToolCall) => {
-        if (agreementDeclined && call.name.startsWith('browser_') && call.name !== 'browser_finish') {
+        if (agreementDeclined && isBrowserSessionTool(call.name) && call.name !== 'browser_finish') {
           return JSON.stringify({ ok: false, denied: true, dispatched: false, reason: 'agreement_declined', error: '用户已取消登录' })
         }
         if (input.deferTools && call.name === LOAD_AGENT_TOOLS) {

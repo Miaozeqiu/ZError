@@ -15,12 +15,23 @@ const readsQuestionBank = new Set([
   'list_subjects', 'get_subject', 'get_knowledge_graph',
 ])
 
+// Both site management tools take the active tab as their default target.
+export const isBrowserSessionTool = (name: string) =>
+  name.startsWith('browser_') || name === 'install_website_repository' || name === 'set_website_icon'
+
+const repositorySkills = new Set(['list_agent_skills', 'read_agent_skill', 'read_agent_skill_file',
+  'write_agent_skill_file', 'reset_agent_skill_file'])
+
 export function toolBatchLocks(names: string[]) {
   const registering = names.includes('protect_credentials')
+  const installing = names.includes('install_website_repository')
   const bankWrite = names.some(changesQuestionBank)
   return (name: string) => {
     if (registering) return 'credential-registration'
-    if (name.startsWith('browser_')) return 'browser'
+    // Resolve the tool directory after the preceding navigation or installation.
+    // Other local reads can still run while the repository is being downloaded.
+    if (isBrowserSessionTool(name) || name === 'load_agent_tools'
+      || (installing && repositorySkills.has(name))) return 'browser'
     if (name === 'write_agent_skill_file' || name === 'reset_agent_skill_file') return 'skill-write'
     if (bankWrite && (changesQuestionBank(name) || readsQuestionBank.has(name))) return 'question-bank'
     return ''
