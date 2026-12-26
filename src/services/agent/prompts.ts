@@ -116,6 +116,10 @@ export const browserWorkflowForTurn = (
   const last = [...steps].reverse().find(({ name }) => name?.startsWith('browser_')
     && !['browser_todo', 'browser_run_status', 'browser_watch', 'browser_finish',
       'browser_get_page', 'browser_get_state', 'browser_find', 'browser_screenshot'].includes(name))
+  if (last?.name === 'browser_type' && last.status === 'done') {
+    return browserWorkflowInstructions + '\n编辑表单时，要求只填就核对各项实填值，不点保存或提交。用户明确要求保存且页面标明仅保存可编辑草稿时，'
+      + '用 browser_click 的 effect="draft"。最终提交、发布或无法排除这些后果时用 effect="submit"，遵守宿主确认。'
+  }
   const useSite = !last?.name || (last.status !== 'error' && last.status !== 'failed'
     && (isWebsiteRuntimeToolName(last.name) || ['browser_navigate', 'browser_open_tab', 'browser_select_tab', 'browser_reload'].includes(last.name)))
   return useSite && tools.some(tool => isWebsiteRuntimeToolName(tool.function.name))

@@ -249,6 +249,20 @@ it('题目需要视觉核对时直接提供截图，普通站点回执不扩大�
   expect(names(false, false)).not.toContain('browser_screenshot')
 })
 
+it('手动填表后区分只填、保存草稿和最终提交，其他阶段不携带填表指引', () => {
+  const tools = assembleAgentTools('')
+  const typed = { name: 'browser_type', status: 'done' }
+  const after = browserWorkflowForTurn(tools, [typed, { name: 'browser_get_page' }])
+  expect(after).toContain('只填')
+  expect(after).toContain('用户明确要求保存')
+  expect(after).toContain('草稿')
+  expect(after).toContain('effect="draft"')
+  expect(after).toContain('effect="submit"')
+  expect(browserWorkflowForTurn(tools, [{ ...typed, status: 'failed' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [typed, { name: 'browser_click' }])).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [typed, { name: 'browser_navigate' }])).toBe(browserWorkflowInstructions)
+})
+
 it('站点工具使用简短流程，回退普通浏览器操作时恢复完整流程', () => {
   const tools = assembleAgentTools('', 'zjooc.cn')
   const packageCall = { name: 'browser_site_zjooc__login' }
