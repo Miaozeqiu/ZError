@@ -169,24 +169,6 @@ function __zeLocator(el, role, name){
   if (name) return { by: 'text', value: name, exact: true };
   return { by: 'css', value: __zePath(el) };
 }
-function __zeFrameShown(win){
-  try {
-    if (!win || win === window) return true;
-  } catch (e) { return true; }
-  var cur = win;
-  for (var g = 0; g < 8; g++) {
-    var fe = null;
-    try { fe = cur.frameElement; } catch (e2) { return false; }
-    if (!fe) return true;
-    if (!__zePainted(fe)) return false;
-    var parent = null;
-    try { parent = cur.parent; } catch (e3) { return false; }
-    if (!parent || parent === cur) return true;
-    cur = parent;
-    try { if (cur === window) return true; } catch (e4) { return true; }
-  }
-  return true;
-}
 function __zeAssignNth(list){
   var groups = {};
   for (var i = 0; i < list.length; i++) {

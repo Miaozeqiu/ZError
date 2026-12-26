@@ -5,9 +5,31 @@
   const role = el => el.getAttribute('role') || ({BUTTON:'button', A:'link', TEXTAREA:'textbox', SELECT:'combobox'}[el.tagName]) || (el.tagName === 'INPUT' ? ({checkbox:'checkbox',radio:'radio',button:'button',submit:'button'}[el.type] || 'textbox') : '');
   const matches = (want, got) => loc.exact ? compact(want) === compact(got) : compact(got).includes(compact(want));
   const docs = [];
+  // This locator runs standalone in an isolated WebView2 world. Match the
+  // rendered tree used by visibleDom.inject.js before assigning ordinals.
+  const exposure = new WeakMap();
+  function exposed(el, depth = 0) {
+    if (!el) return true;
+    if (depth > 160) return false;
+    if (exposure.has(el)) return exposure.get(el);
+    const parent = el.assignedSlot || el.parentElement || el.parentNode?.host;
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    const shown = !el.matches('[hidden], [inert], [aria-hidden="true"]') &&
+      !(el.parentElement?.shadowRoot?.nodeType === 11 && !el.assignedSlot) &&
+      (!parent || parent.localName !== 'details' || parent.open ||
+        (el.localName === 'summary' && parent.querySelector(':scope > summary') === el)) &&
+      style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' &&
+      Number(style.opacity || 1) !== 0 && exposed(parent, depth + 1);
+    exposure.set(el, shown);
+    return shown;
+  }
+  function painted(el) {
+    return exposed(el) && Array.from(el.getClientRects()).some(r => r.width >= 2 && r.height >= 2);
+  }
   function walk(win, path, depth) {
     if (depth > 16 || docs.length >= 128) return;
     try {
+      if (depth && !loc.fileInput && win.frameElement && !painted(win.frameElement)) return;
       const hint = loc.frame || '';
       if ((!loc.framePath || loc.framePath === path) && (!hint || hint === win.name || hint === win.frameElement?.id || win.location.href.includes(hint))) docs.push(win.document);
       for (let i=0;i<win.frames.length;i++) walk(win.frames[i], path ? path+'/'+i : String(i), depth+1);
@@ -26,7 +48,7 @@
     }
     pool.push(...nodes.filter(el => el.isConnected && (loc.fileInput
       ? el.matches('input[type="file"]')
-      : el.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility !== 'hidden')));
+      : painted(el))));
     if (pool.length > 512) return fail('ambiguous');
   }
   if (loc.nth > 0) return pool[loc.nth-1] || fail('not_found');

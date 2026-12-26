@@ -1,4 +1,5 @@
 import { SAME_ORIGIN_FRAMES } from '../eval'
+import visibleDom from './visibleDom.inject.js?raw'
 import { locatorScriptArg, normalizeLocator, type ActReason, type BrowserLocator } from './types'
 
 /** 可再探：节点还没好。ambiguous / disabled / invalid 立刻失败。 */
@@ -75,15 +76,7 @@ function __zeLabel(el){
   try { t = String(el.innerText || el.textContent || el.value || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(); } catch (e2) { t = ''; }
   return t.slice(0, 80);
 }
-function __zePainted(el){
-  if (!el || !el.ownerDocument) return false;
-  try {
-    var st = (el.ownerDocument.defaultView || window).getComputedStyle(el);
-    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    var r = el.getBoundingClientRect();
-    return r.width >= 2 && r.height >= 2;
-  } catch (e) { return false; }
-}
+${visibleDom}
 function __zeVisible(el){ return __zePainted(el); }
 function __zeDisabled(el){
   if (!el) return false;
@@ -219,6 +212,7 @@ function __zeCollect(loc){
   var frames = __zePickFrames(__sameFrames(window, 0), String(loc.framePath || ''), String(loc.frame || ''));
   var want = __zeCompact(value);
   for (var i = 0; i < frames.length; i++) {
+    if (!__zeFrameShown(frames[i])) continue;
     var doc = null;
     try { doc = frames[i].document; } catch (e) { continue; }
     if (!doc) continue;

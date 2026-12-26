@@ -37,7 +37,7 @@ function fixture() {
     return frame
   }
   const field = doc => {
-    const control = { ownerDocument: doc, isConnected: true, getClientRects: () => [{}] }
+    const control = { ownerDocument: doc, isConnected: true, matches: () => false, getClientRects: () => [{ width: 20, height: 20 }] }
     doc.controls.set('#workTitle', [control])
     return control
   }
@@ -89,7 +89,7 @@ test('native child input verifies identity, focus, full selection, scaling and b
   const env={window:child,top,location:{href:u},document:doc,HTMLInputElement:Tag,HTMLTextAreaElement:class{},innerWidth:600,innerHeight:400,getComputedStyle:()=>({visibility:'visible'})}
   doc.defaultView=env
   Object.assign(node, {type:'text',nodeType:1,isConnected:true,ownerDocument:doc,selectionStart:0,selectionEnd:2,value:'ok',
-    getAttribute:()=>null,matches:()=>false,closest:()=>null,checkVisibility:()=>true,getClientRects:()=>[{}],getBoundingClientRect:()=>({left:90,top:40,width:20,height:20})})
+    getAttribute:()=>null,matches:()=>false,closest:()=>null,checkVisibility:()=>true,getClientRects:()=>[node.getBoundingClientRect()],getBoundingClientRect:()=>({left:90,top:40,width:20,height:20})})
   Object.assign(frame, {isConnected:true,ownerDocument:parent,hasAttribute:()=>false,closest:()=>null,checkVisibility:()=>true,getBoundingClientRect:()=>({left:25,top:10,width:1208,height:808})})
   const css={perspective:'none',rotate:'none',scale:'none',offsetPath:'none',transform:'none',paddingTop:'0',paddingLeft:'0',paddingBottom:'0',paddingRight:'0',borderTopWidth:'2px',borderRightWidth:'2px',borderLeftWidth:'2px',borderBottomWidth:'2px',width:'600px',height:'400px',boxSizing:'content-box'}
   const target=script('child_target',env)
