@@ -313,6 +313,60 @@ describe('durable task lifecycle', () => {
       .toEqual(['browser_click', 'browser_get_page', 'browser_verify_operation'])
     expect(act).not.toHaveBeenCalled()
   })
+  it.each(['saved', 'busy', 'timed-out', 'stale', 'failed', 'changed-page', 'expired'])(
+    '接管中断写入后恢复，必须在同一页面取得有效的新证据 %s', async mode => {
+      const original = setup()
+      let writes = 0
+      await expect(original.controller.execute(call('save', 'browser_click'), async () => {
+        writes++
+        original.abort.abort()
+        return '{"ok":true}'
+      })).rejects.toThrow()
+      const recovered = JSON.parse(JSON.stringify(original.read()))
+      let run = newRun('restore', Date.now(), recovered)
+      const operation = run.operations[0]
+      expect(operation.state).toBe('uncertain')
+      let scope = 'list#1'
+      const controller = createRunController({ run, browserReadScope: () => scope, browserId: () => 'tab',
+        changed: next => { run = next }, signal: new AbortController().signal, checkpoint: async () => undefined })
+      controller.state('running')
+      const repeat = vi.fn(async () => { writes++; return '{"ok":true}' })
+      const verify = (id: string) => controller.execute(call('verify', 'browser_verify_operation', {
+        operation_id: operation.id, observation_id: id, outcome: 'completed', evidence: '卡片显示已保存',
+      }), repeat)
+      await controller.execute(call('retry', 'browser_click'), repeat)
+      const read = (id: string, patch = {}) => controller.execute(call(id, 'browser_get_page'),
+        async () => JSON.stringify({ snapshot: '卡片显示已保存', ...patch }))
+      await read('current')
+      if (mode === 'changed-page') scope = 'list#2'
+      if (mode === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001)
+      try {
+        if (['busy', 'stale', 'failed', 'timed-out'].includes(mode)) {
+          const latest = JSON.parse(await read('latest', { busy: mode === 'busy', snapshotStale: mode === 'stale',
+            ok: mode !== 'failed', pageLoadTimedOut: mode === 'timed-out', observation_id: 'latest', observed_at: Date.now() }))
+          expect(latest.observation_id).toBeUndefined()
+          expect(JSON.parse(await verify('latest')).ok).toBe(false)
+        }
+        expect(JSON.parse(await verify('current')).ok).toBe(mode === 'saved')
+        expect(run.operations[0].state).toBe(mode === 'saved' ? 'verified' : 'uncertain')
+        expect(writes).toBe(1)
+        expect(repeat).not.toHaveBeenCalled()
+        expect(JSON.stringify(run)).not.toContain('卡片')
+      } finally { vi.restoreAllMocks(); controller.dispose(); original.controller.dispose() }
+    })
+  it('回执乱序时旧观察不能覆盖最新观察用于恢复核验', async () => {
+    const test = setup()
+    await test.controller.execute(call('save', 'browser_click'), async () => '{"ok":false,"dispatched":true}')
+    let resolve!: (value: string) => void
+    const first = test.controller.execute(call('first', 'browser_get_page'), () => new Promise<string>(done => { resolve = done }))
+    await vi.waitFor(() => expect(resolve).toBeTypeOf('function'))
+    await test.controller.execute(call('second', 'browser_get_page'), async () => '{"snapshot":"仍在加载","busy":true}')
+    resolve('{"snapshot":"过时的已保存"}')
+    expect(JSON.parse(await first).observation_id).toBeUndefined()
+    expect(test.read().observation).toBeUndefined()
+    expect(test.read().needsObservation).toBe(true)
+    expect(test.read().operations[0].state).toBe('uncertain')
+  })
   it('restart requires a new observation and re-verification, without replaying old refs', async () => {
     const before = setup(); await before.controller.execute(call('op', 'browser_click'), async () => '{"ok":true}')
     const test = setup(interruptRun(before.read())); const act = vi.fn(async () => '{"ok":true}')

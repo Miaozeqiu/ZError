@@ -18,6 +18,10 @@ export const createRunController = (input: {
   let run: RunCheckpoint = JSON.parse(JSON.stringify(input.run))
   const limits = input.limits || DEFAULT_RUN_LIMITS
   let recentSnapshot = ''
+  // The live page/revision stays in memory. Do not persist a URL or a piece
+  // of page text in the checkpoint just to validate an observation.
+  let observationScope: string | undefined
+  let observationGeneration = 0
   const progress = createReadProgress()
   let recoveryReminders = 0
   const publish = () => { run.browserId = input.browserId() || run.browserId; input.changed(JSON.parse(JSON.stringify(run))) }
@@ -147,6 +151,11 @@ export const createRunController = (input: {
       }
       if (call.name === 'browser_verify_operation') {
         const args = object(call.arguments)
+        if (observationScope != null && observationScope !== input.browserReadScope?.(browserId)) {
+          run.observation = undefined
+          run.needsObservation = true
+          return blocked('读取后页面或控制权发生变化，请在原标签重新读取结果。')
+        }
         if (!String(args.evidence || '').trim() || !verifyOperation(run, String(args.operation_id || ''), browserId, args.outcome, args.observation_id)) return blocked('先在原标签读取新的页面或截图，再提供 observation_id、operation_id、outcome 和具体页面证据；不能猜测操作结果。')
         recordTool()
         traceRun(run, 'observation', { code: args.outcome }); publish(); await input.checkpoint()
@@ -163,6 +172,15 @@ export const createRunController = (input: {
         browserId = input.prepareBrowser ? await input.prepareBrowser() : browserId
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
         if (!browserId || browserId !== input.browserId()) return blocked('网页操作未执行：无法确认当前标签页，请重新读取页面。', 'invalid')
+      }
+      const observing = candidate || call.name === 'browser_workflows'
+      const generation = observing ? ++observationGeneration : 0
+      if (observing && run.operations.some(op => op.state === 'uncertain')) {
+        // A failed, cancelled or still-loading refresh cannot leave an older
+        // proof available for a write whose outcome is still unknown.
+        run.observation = undefined
+        run.needsObservation = true
+        observationScope = undefined
       }
       recordTool()
       const service = call.name === 'browser_package_act' ? object(call.arguments) : undefined
@@ -297,12 +315,24 @@ export const createRunController = (input: {
         : siteTool
           ? result.ok === true && result.observed === true
           : typeof result.snapshot === 'string' && Boolean(result.snapshot.trim()) && !result.empty
-      if (!failed && observationTool(siteTool || call.name) && hasObservation && browserId === input.browserId()) {
+      const settled = !result.snapshotStale && !result.snapshotError && !result.busy && !result.loading
+        && !result.pageLoadTimedOut && !result.result?.pageLoadTimedOut && !result.result?.loading
+      const uncertain = run.operations.some(op => op.state === 'uncertain')
+      // Nested reads belong to the package. They cannot independently prove
+      // a previous write succeeded when the outer tool fails or is still busy.
+      if (!failed && !(uncertain && internal) && observationTool(siteTool || call.name) && hasObservation && settled && browserId === input.browserId()
+        && (!observing || generation === observationGeneration)) {
         run.needsObservation = false
         run.observation = { id: call.id, browserId: input.browserId(), at: Date.now(), sequence: run.sequence + 1 }
+        observationScope = input.browserReadScope?.(browserId)
         traceRun(run, 'observation')
         raw = JSON.stringify({ ...result, observation_id: call.id, observed_browser_id: browserId, observed_at: run.observation.at,
           ...(run.operations.some(op => op.state === 'uncertain') ? { pendingOperations: run.operations.filter(op => op.state === 'uncertain').map(({ id, tool, browserId }) => ({ id, tool, browserId })) } : {}) })
+      } else if (observing && ('observation_id' in result || 'observed_browser_id' in result || 'observed_at' in result)) {
+        delete result.observation_id
+        delete result.observed_browser_id
+        delete result.observed_at
+        raw = JSON.stringify(result)
       }
       publish(); if (op) await saveOperation()
       for (const hook of input.middleware || []) await hook.after?.(hookCall, raw)

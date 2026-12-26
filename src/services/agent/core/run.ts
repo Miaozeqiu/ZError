@@ -80,6 +80,8 @@ export const verifyOperation = (run: RunCheckpoint, id: string, browserId: strin
   const op = run.operations.find(item => item.id === id && (item.state === 'pending' || item.state === 'uncertain'))
   const seen = run.observation
   if (!op || !seen || !browserId || !op.browserId || seen.id !== evidenceId || seen.browserId !== browserId || op.browserId !== browserId || seen.sequence <= op.sequence) return false
+  const age = Date.now() - seen.at
+  if (!Number.isFinite(age) || age < 0 || age > 120_000) return false
   if (outcome !== 'completed' && outcome !== 'not_completed') return false
   op.state = outcome === 'completed' ? 'verified' : 'not_completed'
   return true
