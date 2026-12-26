@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { compactAgentRequestMessages, estimateRequestTextTokens, projectHistoryImages } from '../../src/services/model/agentRequestContext'
 import { estimateContextTokens } from '../../src/services/model/contextBudget'
+import { conversationHistory } from '../../src/services/agent/conversationHistory'
 
 const page = (index: number) => ({ role: 'tool', name: 'browser_click', tool_call_id: `c${index}`, content: JSON.stringify({ ok: true, url: `https://example.test/${index}`, snapshot: `current ref=e${index}`, refs: [{ id: `e${index}`, locator: { secretInternal: true } }], frames: [{ id: 'frame1', url: 'https://example.test/child', snapshot: 'duplicate', refs: ['duplicate'] }], preferredFrame: { id: 'frame1', snapshot: 'duplicate' } }) })
 
@@ -33,6 +34,52 @@ describe('browser request context', () => {
     expect(JSON.parse(a.content)).toMatchObject({ truncated: true, history_ref: 'old' })
     expect(JSON.parse(b.content)).toMatchObject({ truncated: true, history_ref: 'new' })
     expect(a.content).not.toContain('items_same_as')
+  })
+
+  it('长题批次先保留每题的实填值、题号和分页，再按完整题目补充正文', () => {
+    const questions = Array.from({ length: 8 }, (_, i) => ({
+      id: 'row-' + i, number: i + 1, type: i === 6 ? 'judgement' : 'completion', supported: i !== 5,
+      stem: '第' + (i + 1) + '题全文🎧' + '材料'.repeat(950),
+      options: i === 6 ? [{ key: 'A', text: '正确', selected: false }, { key: 'B', text: '错误', selected: true }] : [],
+      actual: i === 6 ? { choices: ['B'] } : { blanks: i === 7 ? ['', '0.50'] : ['第' + i + '空'] },
+      transcript: i === 1 ? 'Long listening transcript. '.repeat(180) : '',
+    }))
+    const row = list('long', { result: { questions, total: 9, next_offset: 8, assignment_id: 'test-1' } })
+    const before = row.content
+    const output = compactAgentRequestMessages([row])[0].content
+    const data = JSON.parse(output)
+    expect(output.length).toBeLessThanOrEqual(16000)
+    expect(data).toMatchObject({ history_ref: 'long', truncated: true, observation_id: 'long',
+      result: { total: 9, next_offset: 8, assignment_id: 'test-1' } })
+    expect(data.result.questions.map((q: any) => q.actual)).toEqual(questions.map(q => q.actual))
+    expect(data.result.questions[0]).toEqual(questions[0])
+    expect(data.result.questions[5].supported).toBe(false)
+    expect(data.result.questions[6]).toMatchObject({ id: 'row-6', number: 7, details_omitted: true,
+      selected_options: [{ key: 'B', text: '错误' }] })
+    expect(data.result.questions[7]).toMatchObject({ details_omitted: true, actual: { blanks: ['', '0.50'] } })
+    expect(data.result.questions[7].stem).toBeUndefined()
+    expect(data.hint).toContain('read_conversation_history')
+    const last = data.result.questions[7]
+    const source = conversationHistory({ messages: [{ id: 'turn', transcript: [row] }] } as any, 'read', {
+      tool_call_id: data.history_ref, offset: last.history_offset, limit: JSON.stringify(questions[7]).length,
+    })
+    expect(source).toMatchObject({ ok: true, text: JSON.stringify(questions[7]) })
+    expect(row.content).toBe(before)
+  })
+
+  it('失败、待核验、非只读或缺少逐题实填值时不能生成答案摘要', () => {
+    const question = { id: 'q', number: 1, type: 'completion', supported: true,
+      stem: '网页正文'.repeat(5000), actual: { blanks: [''] } }
+    const result = { questions: [question], next_offset: -1 }
+    for (const change of [{ observed: false }, { read_only: false }, { ok: false }, { resultUncertain: true },
+      { pendingOperations: [{ id: 'op' }] }, { result: { questions: [{ ...question, actual: undefined }] } },
+      { result: { questions: [{ ...question, actual: { blanks: ['很长'.repeat(10000)] } }] } },
+      { result: { ...result, noProgress: true } }, { result: { ...result, error: '未就绪' } }, { snapshotStale: true }]) {
+      const row = list('bad', { result, ...change })
+      const data = JSON.parse(compactAgentRequestMessages([row])[0].content)
+      expect(data.history_ref).toBe('bad')
+      expect(data.result?.questions).toBeUndefined()
+    }
   })
 
   it('不合并跨用户回合、干预或不同范围的站点回执', () => {

@@ -65,6 +65,58 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
 }
 const historicalContent = projectToolResult
 
+function observedSiteRead(row: any) {
+  if (!row.name?.startsWith('browser_site_') || !row.tool_call_id) return
+  const data = parseObject(row.content)
+  if (!data || data.ok !== true || data.observed !== true || data.read_only !== true
+    || !data.observed_browser_id || !data.repository?.id || data.truncated || data.error || data.denied
+    || data.resultUncertain || data.pendingOperations?.length || data.workflowPending || data.workflow_id
+    || data.result?.ok === false || data.result?.noProgress || data.result?.workflowPending
+    || data.result?.error || data.result?.denied || data.result?.resultUncertain
+    || data.loading || data.busy || data.snapshotStale || data.pageLoadTimedOut
+    || data.result?.loading || data.result?.busy || data.result?.pageLoadTimedOut) return
+  return data
+}
+
+// Keep exact control values and the cursor even when a long passage or audio
+// transcript fills the whole request. Never split a question or an opaque ID.
+function compactQuestionReadback(row: any, max: number) {
+  const data = observedSiteRead(row)
+  const questions = data?.result?.questions
+  if (!data || data.history_ref || !Array.isArray(questions) || !questions.length || questions.length > 40) return
+  const brief = []
+  const lengths: number[] = []
+  let cursor = 0
+  for (const question of questions) {
+    if (!question?.id || !Number.isSafeInteger(question.number) || typeof question.supported !== 'boolean'
+      || (!Array.isArray(question.actual?.blanks) && !Array.isArray(question.actual?.choices))) return
+    const { stem, transcript, reviewAnswer, options, ...fields } = question
+    if (options !== undefined && !Array.isArray(options)) return
+    // The history tool slices the archived string in UTF-16 units. Only
+    // suggest an offset when the original serialization matches exactly.
+    const original = JSON.stringify(question)
+    lengths.push(original.length)
+    const offset = row.content.indexOf(original, cursor)
+    if (offset >= 0) cursor = offset + original.length
+    brief.push({ ...fields, details_omitted: true,
+      history_offset: offset >= 0 ? offset : undefined,
+      selected_options: options?.filter((option: any) => option?.selected === true) })
+  }
+  const projected = {
+    ...data, truncated: true, originalChars: row.content.length, history_ref: row.tool_call_id,
+    hint: [data.hint, 'details_omitted 只供核对已读值，不能据此答题。需要题干、选项或转写时用 read_conversation_history，tool_call_id 填 history_ref，有 history_offset 时填入 offset。'].filter(Boolean).join(' '),
+    result: { ...data.result, questions: brief },
+  }
+  let spare = max - JSON.stringify(projected).length
+  if (spare < 0) return
+  for (let i = 0; i < questions.length; i++) {
+    spare -= lengths[i] - JSON.stringify(brief[i]).length
+    if (spare < 0) break
+    brief[i] = questions[i]
+  }
+  return JSON.stringify(projected)
+}
+
 // Compare the full, current-turn receipts before clipping their excerpts. Two
 // different lists can share a long prefix. Never infer equality from a preview.
 function compactRepeatedLists(messages: any[]) {
@@ -74,12 +126,8 @@ function compactRepeatedLists(messages: any[]) {
     const row = messages[i]
     if (row.role === 'user') break
     if (row.role !== 'tool') continue
-    if (!row.name?.startsWith('browser_site_') || !row.tool_call_id) break
-    const data = parseObject(row.content)
-    if (!data || data.ok !== true || data.observed !== true || data.read_only !== true
-      || !data.observed_browser_id || !data.repository?.id || data.truncated || data.error || data.denied
-      || data.resultUncertain || data.pendingOperations?.length || data.workflowPending || data.workflow_id
-      || data.result?.ok === false || data.result?.noProgress || !Array.isArray(data.result?.items)) break
+    const data = observedSiteRead(row)
+    if (!data || !Array.isArray(data.result?.items)) break
     const key = JSON.stringify([row.name, data.repository, data.observed_browser_id, data.url,
       data.frameId, data.loaderId, data.result])
     const duplicate = latest.get(key)
@@ -198,7 +246,12 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     if (message.role === 'tool' && index < messages.length - 12) {
       return { ...message, content: historicalContent(String(message.content || ''), 1600, message.tool_call_id) }
     }
-    if (message.role === 'tool') return { ...message, content: historicalContent(String(message.content || ''), 16000, message.tool_call_id) }
+    if (message.role === 'tool') {
+      const text = String(message.content || '')
+      const max = 16000
+      const readback = !priorTurn && text.length > max ? compactQuestionReadback(message, max) : undefined
+      return { ...message, content: readback ?? historicalContent(text, max, message.tool_call_id) }
+    }
     return message
   })
   // Remove duplicate snapshots before deciding whether older receipts need trimming.
