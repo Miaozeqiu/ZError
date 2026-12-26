@@ -5,6 +5,52 @@ import { estimateContextTokens } from '../../src/services/model/contextBudget'
 const page = (index: number) => ({ role: 'tool', name: 'browser_click', tool_call_id: `c${index}`, content: JSON.stringify({ ok: true, url: `https://example.test/${index}`, snapshot: `current ref=e${index}`, refs: [{ id: `e${index}`, locator: { secretInternal: true } }], frames: [{ id: 'frame1', url: 'https://example.test/child', snapshot: 'duplicate', refs: ['duplicate'] }], preferredFrame: { id: 'frame1', snapshot: 'duplicate' } }) })
 
 describe('browser request context', () => {
+  const list = (id: string, fields: Record<string, unknown> = {}) => ({
+    role: 'tool', name: 'browser_site_example__catalog', tool_call_id: id,
+    content: JSON.stringify({
+      ok: true, read_only: true, observed: true, observed_browser_id: 'tab', observation_id: id,
+      repository: { id: 'example', revision: '1' },
+      result: { status: 'listed', items: [{ id: 'a', title: '课程'.repeat(1100) }], total: 2, next_offset: 1 },
+      ...fields,
+    }),
+  })
+
+  it('重复站点列表在裁剪前只保留最新一份正文，分页、证据和历史引用各自保留', () => {
+    const data = [list('old'), { role: 'assistant', tool_calls: [{ id: 'new' }] }, list('new')]
+    const original = JSON.stringify(data)
+    const out = compactAgentRequestMessages(data)
+    expect(JSON.parse(out[0].content)).toMatchObject({ history_ref: 'old', observation_id: 'old',
+      result: { total: 2, next_offset: 1, items_same_as: 'new' } })
+    expect(JSON.parse(out[0].content).result.items).toBeUndefined()
+    expect(out[2].content).toEqual(data[2].content)
+    expect(JSON.stringify(data)).toBe(original)
+    expect(estimateContextTokens(out)).toBeLessThan(estimateContextTokens(data) * 0.65)
+  })
+
+  it('列表前缀超过可见长度时仍比较尾部差异，不能把未看到的尾项当作相同', () => {
+    const rows = (id: string) => list(id, { result: { items: [{ title: 'A'.repeat(20000) }, { id }] } })
+    const [a, b] = compactAgentRequestMessages([rows('old'), rows('new')])
+    expect(JSON.parse(a.content)).toMatchObject({ truncated: true, history_ref: 'old' })
+    expect(JSON.parse(b.content)).toMatchObject({ truncated: true, history_ref: 'new' })
+    expect(a.content).not.toContain('items_same_as')
+  })
+
+  it('不合并跨用户回合、干预或不同范围的站点回执', () => {
+    const original = list('a')
+    const result = JSON.parse(original.content).result
+    for (const changes of [{ read_only: false }, { observed: false }, { observed_browser_id: 'other' },
+      { repository: { id: 'example', revision: '2' } }, { result: { ...result, next_offset: 2 } },
+      { result: { ...result, items: [] } }, { pendingOperations: [{ id: 'op1' }] }, { resultUncertain: true },
+      { ok: false }, { truncated: true }, { workflowPending: true }]) {
+      const other = list('b', changes)
+      expect(compactAgentRequestMessages([original, other])[0].content).toBe(original.content)
+      expect(compactAgentRequestMessages([other, original])[0].content).toBe(other.content)
+    }
+    for (const boundary of [{ role: 'user', content: '重新检查' }, { role: 'tool', name: 'browser_click', content: '{}' }]) {
+      expect(compactAgentRequestMessages([original, boundary, list('b')])[0].content).toBe(original.content)
+    }
+  })
+
   it('先消除重复快照，避免误截断仍能放下的早期工具结果', () => {
     const detail = '关键数据'.repeat(300)
     const snapshot = '页面内容'.repeat(2000)

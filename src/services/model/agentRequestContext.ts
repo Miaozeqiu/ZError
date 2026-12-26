@@ -65,6 +65,37 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
 }
 const historicalContent = projectToolResult
 
+// Compare the full, current-turn receipts before clipping their excerpts. Two
+// different lists can share a long prefix. Never infer equality from a preview.
+function compactRepeatedLists(messages: any[]) {
+  const latest = new Map<string, string>()
+  let projected = messages
+  for (let i = messages.length - 1; i >= Math.max(0, messages.length - 12); i--) {
+    const row = messages[i]
+    if (row.role === 'user') break
+    if (row.role !== 'tool') continue
+    if (!row.name?.startsWith('browser_site_') || !row.tool_call_id) break
+    const data = parseObject(row.content)
+    if (!data || data.ok !== true || data.observed !== true || data.read_only !== true
+      || !data.observed_browser_id || !data.repository?.id || data.truncated || data.error || data.denied
+      || data.resultUncertain || data.pendingOperations?.length || data.workflowPending || data.workflow_id
+      || data.result?.ok === false || data.result?.noProgress || !Array.isArray(data.result?.items)) break
+    const key = JSON.stringify([row.name, data.repository, data.observed_browser_id, data.url,
+      data.frameId, data.loaderId, data.result])
+    const duplicate = latest.get(key)
+    if (!duplicate) {
+      latest.set(key, row.tool_call_id)
+      continue
+    }
+    const content = JSON.stringify({ ...data, history_ref: data.history_ref ?? row.tool_call_id,
+      result: { ...data.result, items: undefined, items_same_as: duplicate } })
+    if (content.length >= row.content.length) continue
+    if (projected === messages) projected = messages.slice()
+    projected[i] = { ...row, content }
+  }
+  return projected
+}
+
 // 只合并请求中仍有完整副本的快照。每次调用的证据、操作状态和历史引用各自保留。
 function deduplicatePageSnapshots(messages: any[]) {
   const latest = new Map<string, string>()
@@ -149,6 +180,7 @@ const archiveOlderToolBatches = (messages: any[], budget: number) => {
 }
 
 export const compactAgentRequestMessages = (messages: any[], toolImageMessages = new Set<any>(), budget = AGENT_REQUEST_TOKEN_BUDGET, priorTurn = false) => {
+  if (!priorTurn) messages = compactRepeatedLists(messages)
   const pages = messages.flatMap((message, index) => message.role === 'tool' && PAGE_TOOLS.has(message.name) ? [index] : [])
   const recentPages = new Set(pages.slice(-3))
   const image = (message: any) => isToolImageMessage(message) || toolImageMessages.has(message)
