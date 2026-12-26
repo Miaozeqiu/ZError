@@ -93,8 +93,9 @@ pub(super) fn prepare(
     next: &mut Vault,
     data: &mut Value,
     ack_only: bool,
-) -> Result<(), String> {
+) -> Result<Vec<Option<usize>>, String> {
     const INVALID: &str = "聊天记录增量无效";
+    let mut sources = Vec::new();
     if let Some(base) = data.get("chatBase") {
         if !ack_only || data.get("sessions").is_some() || !base.is_string() {
             return Err(INVALID.into());
@@ -110,6 +111,7 @@ pub(super) fn prepare(
         let mut seen = BTreeSet::new();
         for row in rows.as_array_mut().ok_or(INVALID)? {
             if row.is_object() {
+                sources.push(None);
                 continue;
             }
             let index = row.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or(INVALID)?;
@@ -117,6 +119,7 @@ pub(super) fn prepare(
                 return Err(INVALID.into());
             }
             *row = saved.get(index).filter(|v| v.is_object()).ok_or(INVALID)?.clone();
+            sources.push(Some(index));
         }
         data["sessions"] = rows;
     } else {
@@ -124,7 +127,7 @@ pub(super) fn prepare(
         protect_document(next, "agent_chats", chats)?;
     }
     next.chat_revision = ack_only.then(|| uuid::Uuid::new_v4().to_string());
-    Ok(())
+    Ok(sources)
 }
 
 fn commit(
@@ -205,11 +208,15 @@ mod tests {
             {"id":"c","content":"{{secret:example}}"},{"id":"a"}]);
         let failure = write_progress(&store, name, patch.clone(), true, |next| {
             assert_eq!(next.documents[name], expected);
+            assert_eq!(serde_json::to_value(next).unwrap()["documents"][name], expected);
             let cached = store.try_read().unwrap();
             assert_eq!(cached.as_ref().unwrap().documents[name][2]["id"], "drop");
             Err("disk full".into())
         });
         assert_eq!(failure.unwrap_err(), "disk full");
+        let committed = serde_json::to_value(store.read().as_ref().unwrap()).unwrap();
+        assert_eq!(committed["documents"][name][2]["id"], "drop");
+        assert!(!committed["documents"][name].to_string().contains("synthetic-value"));
         let second = write_progress(&store, name, patch.clone(), true, |next| {
             assert_eq!(next.documents[name], expected);
             // No transport state is serialized to disk.
@@ -222,6 +229,31 @@ mod tests {
         assert_eq!(write_progress(&store, name, patch, true, |_| panic!("stale write"))
             .unwrap_err(), "CHAT_SNAPSHOT_STALE");
         assert_eq!(store.read().as_ref().unwrap().documents[name], expected);
+    }
+
+    #[test]
+    fn credential_change_invalidates_serialized_chat_rows() {
+        let store = RwLock::new(Some(Vault::default()));
+        let name = "agent_chats";
+        let rows = json!([{"id":"a","content":"credential-before-rotation"}]);
+        let first = write_progress(&store, name, rows.clone(), true, |_| Ok(())).unwrap();
+        {
+            let mut guard = store.write();
+            let vault = guard.as_mut().unwrap();
+            vault.retired.push(("credential-before-rotation".into(), "{{secret:new}}".into()));
+            vault.chat_revision = None;
+            scrub_stored_chats(vault);
+            let saved = serde_json::to_value(&*vault).unwrap();
+            assert_eq!(saved["documents"][name][0]["content"], "{{secret:new}}");
+        }
+        let patch = json!({"chatBase":first["chatRevision"],"rows":[0]});
+        assert_eq!(write_progress(&store, name, patch, true, |_| panic!("stale write"))
+            .unwrap_err(), "CHAT_SNAPSHOT_STALE");
+        write_progress(&store, name, rows, true, |next| {
+            let saved = serde_json::to_value(next).unwrap();
+            assert_eq!(saved["documents"][name][0]["content"], "{{secret:new}}");
+            Ok(())
+        }).unwrap();
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Store the registry as ordinary JSON on disk. It contains the compiled
-//! website packages, which rarely change between browser checkpoints.
+//! Reuse the encoded contents of unchanged documents between checkpoints.
+//! The persisted representation is still ordinary JSON.
 use serde::{ser::SerializeMap, Deserialize, Serialize, Serializer};
 use serde_json::{value::RawValue, Value};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 };
 
 const REGISTRY: &str = "website_repositories";
+const CHATS: &str = "agent_chats";
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(transparent)]
@@ -16,6 +17,8 @@ pub(super) struct Documents {
     values: BTreeMap<String, Value>,
     #[serde(skip)]
     registry: OnceLock<Arc<RawValue>>,
+    #[serde(skip)]
+    chats: Vec<Arc<RawValue>>,
 }
 
 impl Documents {
@@ -32,14 +35,46 @@ impl Documents {
             } else {
                 self.registry.clone()
             },
+            chats: if name == CHATS {
+                Vec::new()
+            } else {
+                self.chats.clone()
+            },
         }
     }
 
     pub(super) fn insert(&mut self, key: String, value: Value) -> Option<Value> {
         if key == REGISTRY {
             self.registry.take();
+        } else if key == CHATS {
+            self.chats.clear();
         }
         self.values.insert(key, value)
+    }
+
+    // The indices come from the validated delta, in the order of the final
+    // document. Never accept serialized chat JSON from the caller.
+    pub(super) fn insert_chats(
+        &mut self,
+        value: Value,
+        previous: &Self,
+        sources: &[Option<usize>],
+    ) -> Result<(), String> {
+        let sessions = value.as_array().ok_or("聊天记录格式无效")?;
+        let mut encoded = Vec::with_capacity(sessions.len());
+        for (position, session) in sessions.iter().enumerate() {
+            if let Some(&Some(index)) = sources.get(position) {
+                if let Some(row) = previous.chats.get(index) {
+                    encoded.push(Arc::clone(row));
+                    continue;
+                }
+            }
+            let row = serde_json::value::to_raw_value(session).map_err(|_| "会话序列化失败")?;
+            encoded.push(Arc::from(row));
+        }
+        self.chats = encoded;
+        self.values.insert(CHATS.into(), value);
+        Ok(())
     }
 }
 
@@ -53,8 +88,9 @@ impl Deref for Documents {
 
 impl DerefMut for Documents {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // A migration or in-place edit may touch any field in the registry.
+        // A migration or in-place edit may touch any cached field.
         self.registry.take();
+        self.chats.clear();
         &mut self.values
     }
 }
@@ -74,6 +110,9 @@ impl Serialize for Documents {
                     }
                 };
                 map.serialize_entry(name, encoded.as_ref())?;
+            } else if name == CHATS && !self.chats.is_empty() {
+                let rows: Vec<&RawValue> = self.chats.iter().map(Arc::as_ref).collect();
+                map.serialize_entry(name, &rows)?;
             } else {
                 map.serialize_entry(name, value)?;
             }
@@ -86,6 +125,40 @@ impl Serialize for Documents {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chat_bytes_follow_the_committed_sessions_only() {
+        let assert_consistent = |docs: &Documents| {
+            let bytes = serde_json::to_vec(docs).unwrap();
+            assert_eq!(bytes, serde_json::to_vec(&docs.values).unwrap());
+            let restored: Documents = serde_json::from_slice(&bytes).unwrap();
+            assert!(restored.chats.is_empty());
+            assert_eq!(restored.values, docs.values);
+        };
+        let mut docs = Documents::default();
+        let first = json!([{"id":"a","text":"旧内容"}, {"id":"b","text":"引号 \"、换行\n"}]);
+        docs.insert_chats(first, &Documents::default(), &[]).unwrap();
+        assert_consistent(&docs);
+        let mut changed = docs.without(CHATS);
+        assert!(changed.chats.is_empty());
+        let rows = json!([docs[CHATS][1], {"id":"a","text":"新内容"}]);
+        changed.insert_chats(rows, &docs, &[Some(1), None]).unwrap();
+        assert!(Arc::ptr_eq(&docs.chats[1], &changed.chats[0]));
+        assert!(!Arc::ptr_eq(&docs.chats[0], &changed.chats[1]));
+        assert_consistent(&changed);
+
+        let mut other = changed.without("website_workflows");
+        other.insert("website_workflows".into(), json!([]));
+        assert!(Arc::ptr_eq(&changed.chats[0], &other.chats[0]));
+        assert_consistent(&other);
+        other.get_mut(CHATS).unwrap()[0]["text"] = json!("已重新脱敏");
+        assert!(other.chats.is_empty());
+        assert_consistent(&other);
+        changed.insert(CHATS.into(), json!([]));
+        assert!(changed.chats.is_empty());
+        assert_consistent(&changed);
+        assert_consistent(&docs);
+    }
 
     #[test]
     fn registry_bytes_are_shared_only_by_snapshots_with_unchanged_packages() {
