@@ -3,6 +3,7 @@ import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
+import { captureDisclosure } from './disclosure'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -240,14 +241,16 @@ export const createRunController = (input: {
       let raw: string
       let dispatched = false
       let popup: ((child: string) => boolean) | undefined
+      let disclosure: ReturnType<typeof captureDisclosure>
       const hookCall = Object.freeze({ ...call })
       try {
         for (const hook of input.middleware || []) await hook.before?.(hookCall)
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
         if (op && browserId !== input.browserId()) throw new Error('网页操作未执行：当前标签页已改变，请重新读取页面。')
-        if (call.name === 'browser_click' && input.popupNavigation) {
+        if (call.name === 'browser_click') {
           const args = object(call.arguments)
-          if (typeof args.ref === 'string' && Object.keys(args).length === 1) popup = input.popupNavigation(browserId, args.ref)
+          if (typeof args.ref === 'string' && Object.keys(args).length === 1) popup = input.popupNavigation?.(browserId, args.ref)
+          disclosure = captureDisclosure(browserId, args, input.browserReadScope)
         }
         dispatched = true
         raw = await execute(op ? browserId : undefined)
@@ -266,12 +269,19 @@ export const createRunController = (input: {
       const failed = failedToolReceipt(call.name, result)
       const activeTab = input.browserId()
       const click = call.name === 'browser_click' || call.name === 'browser_click_text'
-      if (click && ('popupNavigation' in result || 'tabChanged' in result)) {
-        // Only the host can attest a tab switch. Strip claims even on a
-        // same-tab response where we would otherwise return raw unchanged.
+      if (click && ('popupNavigation' in result || 'tabChanged' in result || 'disclosure' in result)) {
+        // Only the host can attest a tab switch or a native expansion.
         delete result.popupNavigation
         delete result.tabChanged
+        delete result.disclosure
         raw = JSON.stringify(result)
+      }
+      if (disclosure && !failed && browserId === activeTab) {
+        const proof = disclosure(call.id, result)
+        if (proof) {
+          result.disclosure = proof
+          raw = JSON.stringify(result)
+        }
       }
       if (click && activeTab && browserId && activeTab !== browserId) {
         if (popup && !failed && result.ok === true && popup(activeTab)) {

@@ -1,7 +1,7 @@
 import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
 import { documentRecord } from '../documents'
 import { callProtocol } from '../protocol'
-import { popupDestinations, rememberPageRefs, type PageRef } from './refs'
+import { disclosureDocuments, popupDestinations, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
 import visibleDom from './visibleDom.inject.js?raw'
@@ -313,7 +313,15 @@ function __zeScanFrame(win, path, controls){
     var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
     refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, disabled: disabled, framePath: path, frameLabel: frameHint });
     if (tag === 'select') Object.assign(refs[refs.length - 1], __zeSelectInfo(el, optionBudget));
-    if (__zeDisclosure(el)) refs[refs.length - 1].expanded = el.parentElement.open;
+    if (__zeDisclosure(el)) {
+      var disclosure = refs[refs.length - 1];
+      disclosure.expanded = el.parentElement.open;
+      var actions = 'a, label, button, input, select, textarea, [contenteditable], [role="button"], [role="link"], [onclick], [onmousedown], [onpointerdown]';
+      if (!disabled && !el.hasAttribute('role') && !el.closest(actions) && !el.querySelector(actions + ', [role]')
+          && !el.onclick && !el.onmousedown && !el.onpointerdown) {
+        disclosure.disclosureDocument = doc.defaultView.performance.timeOrigin;
+      }
+    }
     else if (/^(true|false)$/.test(el.getAttribute('aria-expanded'))) refs[refs.length - 1].expanded = el.getAttribute('aria-expanded') === 'true';
     if (tag === 'a' && String(el.target || '').toLowerCase() === '_blank') {
       refs[refs.length - 1].opensTab = true;
@@ -633,6 +641,10 @@ export const readPageSnapshot = async (browserId: string, options: {
     } satisfies PageRef
     if (ref.role === 'link' && ref.opensTab && !ref.disabled && !ref.framePath && typeof row.popupUrl === 'string') {
       popupDestinations.set(ref, row.popupUrl)
+    }
+    if (ref.role === 'button' && !ref.disabled && typeof ref.expanded === 'boolean' && ref.locator.by === 'css'
+      && typeof row.disclosureDocument === 'number' && Number.isFinite(row.disclosureDocument) && row.disclosureDocument > 0) {
+      disclosureDocuments.set(ref, { origin: row.disclosureDocument, hasBody: row.disclosureBody === true })
     }
     return ref
   }).filter((item) => item.locator.value)

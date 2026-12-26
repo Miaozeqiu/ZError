@@ -139,6 +139,8 @@ describe('网页中的可见正文', () => {
     const closed = snapshot(html)
     expect(closed.refs.map(ref => ref.name)).toEqual(['工作日', '周末'])
     expect(closed.text).toContain('button "周末" [ref=e2] [expanded=false]')
+    expect(closed.refs[1]).toHaveProperty('disclosureDocument', expect.any(Number))
+    expect(closed.refs[1]).not.toHaveProperty('disclosureBody')
     expect(closed.text).not.toMatch(/上周|午场|路线|接驳|隐藏|补充/)
     const opened = snapshot(html.replace('id="day"', 'id="day" open'))
     expect(opened.refs.map(ref => ref.name)).toEqual(['工作日', '周末', '查看路线', '接驳'])
@@ -147,10 +149,22 @@ describe('网页中的可见正文', () => {
     expect(opened.text).toContain('text "午场：北厅"\n- text "晚场：南厅"')
     expect(opened.refs[1].locator).toMatchObject({ by: 'css', value: '#day>summary:nth-of-type(1)' })
     expect(publicRefs(opened.refs)[1]).toHaveProperty('expanded', true)
+    expect(opened.refs[1]).toHaveProperty('disclosureBody', true)
+    expect(publicRefs(opened.refs)[1]).not.toHaveProperty('disclosureDocument')
     rememberPageRefs('fold', opened.refs)
     expect(formatSlimRefs(listCachedPageRefs('fold'))).toContain('e2:button「周末」[已展开]')
     expect(locatorFromCache('fold', 'e2')).not.toHaveProperty('expanded')
     rememberPageRefs('fold', [])
+  })
+
+  it('普通按钮、嵌套操作和点击处理程序不能充当原生展开证据', () => {
+    const { refs } = snapshot(`<button aria-expanded="true">更多</button>
+      <details open><summary onclick="alert(1)">查看</summary><p>发布成功</p></details>
+      <details open><summary>活动<button>报名</button></summary><p>已提交</p></details>
+      <details open><summary>时间</summary><details><summary>今日</summary></details></details>
+      <p>其他正文</p>`)
+    expect(refs.filter(ref => 'disclosureDocument' in ref).map(ref => ref.name)).toEqual(['时间', '今日'])
+    expect(refs.some(ref => 'disclosureBody' in ref)).toBe(false)
   })
 
   it('引用、地址、预格式文本、散落文字和分段正文只读一次，保留控件两侧的顺序', () => {

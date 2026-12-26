@@ -78,6 +78,12 @@ function __zeSemanticText(doc, path, controls, budget) {
     // Capture the frame-local position before the host renumbers refs.
     while (cursor < anchors.length && !(el.compareDocumentPosition(anchors[cursor][0]) & 4)) cursor++;
     const before = cursor < anchors.length ? Number(anchors[cursor][1].id.slice(1)) : undefined;
+    // Content elsewhere on a live page cannot attest to this expansion.
+    if (text && !busy && role !== 'status') {
+      const details = (el.nodeType === 1 ? el : el.parentElement)?.closest('details[open]');
+      const disclosure = details && controls.get(details.querySelector(':scope > summary'));
+      if (disclosure?.disclosureDocument) disclosure.disclosureBody = true;
+    }
     // Keep a short, adjacent dt/dd pair together even when the model sees
     // only a clipped snapshot. Never join across an action or a different list.
     const last = lines[lines.length - 1];

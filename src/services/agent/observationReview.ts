@@ -1,6 +1,7 @@
 import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { PASSIVE_WEBSITE_COMMANDS } from './websiteRuntime/protocol'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
+import { disclosureRef } from './core/disclosure'
 import type { ImportTaskStep } from '../app/importTasks'
 
 /** 只识别用户当前明确提出的只读复核要求，不根据助手总结推断。 */
@@ -48,6 +49,15 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
       const fresh = !result.snapshotStale && !result.empty && !result.busy && result.observation_id === step.id
         && Number.isFinite(result.observed_at) && now - result.observed_at <= 120_000 && result.observed_at <= now
       if (name === 'browser_click') {
+        const disclosure = result.disclosure
+        if (disclosure) {
+          if (result.ok !== true || result.tabChanged || result.navigated || result.popupNavigation || !disclosure.browserId
+            || disclosure.call !== step.id || !disclosure.ref || disclosure.ref !== disclosureRef(JSON.parse(step.arguments || '{}'))
+            || /(?:不(?:要|许|用|能|得)?|无需|禁止|别)(?:再|去|自动)?(?:点击|点开|展开|操作)/.test(goal)) return
+          latest = disclosure.revealed === true && disclosure.browserId === browserId && result.url === url
+            && Number.isFinite(disclosure.at) && now - disclosure.at <= 120_000 && disclosure.at <= now ? step.id : undefined
+          continue
+        }
         const target = result.popupNavigation
         if (stay || popup || result.ok !== true || result.tabChanged !== true || !target || target.call !== step.id
           || !target.from || !target.to || target.from === target.to) return
