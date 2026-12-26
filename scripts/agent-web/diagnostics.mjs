@@ -3,7 +3,7 @@ const reasons = new Set([
   'timeout', 'invalid', 'stale', 'denied', 'permission_denied', 'verification_required',
 ])
 const failures = new Set([
-  'cancelled', 'credentials', 'credit', 'rate_limit', 'network', 'stale_target', 'loading',
+  'cancelled', 'credentials', 'credit', 'rate_limit', 'network', 'service_error', 'stale_target', 'loading',
   'budget', 'unknown',
 ])
 const recoveries = new Set([...failures, 'no_progress', 'repeated_observation'])

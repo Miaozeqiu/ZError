@@ -6,6 +6,8 @@ describe('网页实测只汇总可核对的结构化信息', () => {
   it('在首个工具前中断也保留运行器失败类别，忽略原始报错和非枚举值', () => {
     const failed = { error: 'private', run: { failure: 'network', usage: { tools: 0 } } }
     expect(describeTurn(failed)).toEqual({ failure: 'network', usage: { tools: 0 }, steps: [], diagnostics: [] })
+    const unavailable = { error: 'HTTP 503 private', run: { failure: 'service_error', usage: { tools: 0, requests: 3 } } }
+    expect(describeTurn(unavailable)).toEqual({ failure: 'service_error', usage: { tools: 0, requests: 3 }, steps: [], diagnostics: [] })
     expect(describeTurn({ run: { failure: 'private' } })).not.toHaveProperty('failure')
   })
 

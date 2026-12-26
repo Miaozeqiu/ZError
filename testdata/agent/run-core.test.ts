@@ -560,6 +560,20 @@ describe('durable task lifecycle', () => {
     expect(classifyFailure(new Error('HTTP 402 balance'))).toBe('credit')
     expect(classifyFailure(new Error('HTTP 401 Unauthorized'))).toBe('credentials')
   })
+  it('区分服务故障、连接失败、限流和额度问题，不保存服务端正文', () => {
+    for (const text of ['HTTP 503 服务暂不可用', 'HTTP/1.1 502 Bad Gateway', '模型请求失败（HTTP 504）', 'HTTP 500 内部 401']) {
+      expect(classifyFailure(new Error(text))).toBe('service_error')
+    }
+    expect(classifyFailure('HTTP 429 balance')).toBe('rate_limit')
+    expect(classifyFailure('HTTP 402 upstream HTTP 503')).toBe('credit')
+    expect(classifyFailure('connection reset id=503401')).toBe('network')
+    expect(classifyFailure('题号 503')).toBe('unknown')
+    expect(classifyFailure('HTTP 503 用户已停止')).toBe('cancelled')
+    const test = setup()
+    test.controller.fail(new Error('HTTP 503 private-response-id'))
+    expect(test.read()).toMatchObject({ status: 'failed', failure: 'service_error' })
+    expect(JSON.stringify(test.read())).not.toContain('private-response-id')
+  })
 })
 
 it('recovered work cannot claim completion or start a stale monitor before observing the page', async () => {

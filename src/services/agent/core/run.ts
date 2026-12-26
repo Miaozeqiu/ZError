@@ -1,6 +1,6 @@
 /** UI-free run state. Only enums, counters and opaque IDs may enter diagnostics. */
 export type RunStatus = 'preparing' | 'running' | 'waiting_video' | 'waiting_user' | 'interrupted' | 'completed' | 'blocked' | 'failed'
-export type FailureCode = 'cancelled' | 'credentials' | 'credit' | 'rate_limit' | 'network' | 'stale_target' | 'loading' | 'budget' | 'unknown'
+export type FailureCode = 'cancelled' | 'credentials' | 'credit' | 'rate_limit' | 'network' | 'service_error' | 'stale_target' | 'loading' | 'budget' | 'unknown'
 export type Operation = { id: string; tool: string; browserId: string; state: 'pending' | 'dispatched' | 'uncertain' | 'verified' | 'not_completed'; at: number; sequence: number }
 export type RunTrace = { sequence: number; at: number; event: 'state' | 'request' | 'usage' | 'tool' | 'failure' | 'observation' | 'compaction'; code?: string; tool?: string }
 export type RunCheckpoint = {
@@ -32,15 +32,23 @@ export const classifyFailure = (value: unknown): FailureCode => {
   const text = value instanceof Error ? `${value.name} ${value.message}` : String(value || '')
   if (/RunBudgetError|ContextCapacityError|执行预算|超过模型可用上下文|上下文反复压缩/.test(text)) return 'budget'
   if (/AbortError|ModelStoppedError|已终止|已停止/.test(text)) return 'cancelled'
-  if (/401|403|invalid.api.key|unauthorized|密钥无效|凭据|安全存储|授权/i.test(text)) return 'credentials'
-  if (/402|insufficient|balance|quota.exceeded|余额|额度不足/i.test(text)) return 'credit'
-  if (/429|rate.limit|限流/i.test(text)) return 'rate_limit'
+  // A failed provider response may mention another service's status or an
+  // opaque request ID. Prefer the actual HTTP status over numbers in its body.
+  const status = text.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i)?.[1]
+  if (status?.startsWith('5')) return 'service_error'
+  if (status === '429') return 'rate_limit'
+  if (status === '402') return 'credit'
+  if (status === '401' || status === '403') return 'credentials'
+  if (/\b40[13]\b|invalid.api.key|unauthorized|密钥无效|凭据|安全存储|授权/i.test(text)) return 'credentials'
+  if (/\b402\b|insufficient|balance|quota.exceeded|余额|额度不足/i.test(text)) return 'credit'
+  if (/\b429\b|rate.limit|限流/i.test(text)) return 'rate_limit'
   if (/stale|requiresRefresh|frame.*不存在|Node with given id|(?:ref|截图).*失效/i.test(text)) return 'stale_target'
   if (/loading|加载中|尚未就绪/i.test(text)) return 'loading'
   if (/timeout|network|fetch|connection|reset|超时|网络/i.test(text)) return 'network'
   return 'unknown'
 }
 export const recoveryHint = (code: FailureCode) => ({
+  service_error: '服务端返回错误。服务恢复后先核对已有回执，避免重复点击或提交。',
   cancelled: '操作已停止；继续前重新核对页面。', credentials: '检查对应服务配置或恢复安全存储后再继续。', credit: '处理服务额度后再继续。',
   rate_limit: '服务限流，稍后重试；不要重复执行已发出的网页操作。', network: '连接中断；先核对已执行操作，再重试未完成部分。',
   stale_target: '重新读取当前页面并使用新 ref。按坐标操作时先重新截图。', loading: '短等页面就绪后重新观察。',
