@@ -8,14 +8,15 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { describeApproval, describeTurn } from './agent-web/diagnostics.mjs'
 import { groups, scenario } from './agent-web/scenarios.mjs'
+import { groups as observationGroups, scenario as observationScenario } from './agent-web/observation-scenarios.mjs'
 
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, slow: { type: 'boolean' }, cards: { type: 'boolean' }, 'drop-before-headers': { type: 'boolean' },
   draft: { type: 'boolean' }, cases: { type: 'string' }, cli: { type: 'string' },
 } })
 const selected = values.cases?.split(',') || []
-if (!values.live || !selected.length || selected.some(id => !groups.includes(id))) {
-  console.error('请用 --live --cases G01,G05 指定场景。支持 G01 到 G16，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
+if (!values.live || !selected.length || selected.some(id => !groups.includes(id) && !observationGroups.includes(id))) {
+  console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U10，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
   process.exit(2)
 }
 const cli = resolve(values.cli || 'src-tauri/target/debug/zerror-cli' + (process.platform === 'win32' ? '.exe' : ''))
@@ -39,7 +40,7 @@ const page = body => `<!doctype html><html lang="zh"><meta charset="utf-8"><titl
     article{display:flex;gap:20px;border-bottom:1px solid #ccc}iframe{width:100%;height:310px}
   </style><body>${body}</body></html>`
 async function exercise(group) {
-  const scenarioRun = scenario(group, values)
+  const scenarioRun = observationGroups.includes(group) ? observationScenario(group, values) : scenario(group, values)
   const report = { group, cards: !!values.cards, slow: !!values.slow, turns: [], events: scenarioRun.events }
   if (group === 'G14') report.draft = !!values.draft
   const sessions = await call('agent.list')
@@ -90,12 +91,14 @@ async function exercise(group) {
       if (!job.accepted || job.id !== id || !job.messageId) throw Error('任务未启动')
       task = { id, messageId: job.messageId }
       owned.add(job.messageId)
+      const seen = new Set()
       let state, requestedStop = false
       do {
         await delay(turn.outcome === 'stopped' ? 100 : 650)
         state = await call('agent.status', task)
         const current = state.messages?.[0]
         if (state.id !== id || current?.id !== job.messageId) throw Error('测试消息已切换')
+        for (const step of current.steps || []) seen.add(step.name)
         const waiting = state.awaitingApproval ? 'approval' : state.awaitingLogin ? 'login' : state.awaitingVerification ? 'verification' : undefined
         if (waiting || Date.now() - started > 100_000) {
           const { steps, ...details } = describeTurn(current)
@@ -112,7 +115,8 @@ async function exercise(group) {
       task = undefined
       const message = state.messages[0]
       const run = message.run
-      const ok = scenarioRun.passes(index, message.content, state.status) && (turn.outcome !== 'stopped' || requestedStop)
+      const ok = scenarioRun.passes(index, message.content, state.status, seen)
+        && (turn.outcome !== 'stopped' || requestedStop)
       report.turns.push({ ok, status: state.status, runMs: run?.updatedAt - run?.startedAt, ...describeTurn(message) })
       if (!ok) break
     }

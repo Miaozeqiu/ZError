@@ -4,6 +4,7 @@
 
 ```sh
 npx vitest run testdata/agent/web-scenarios.test.ts
+npx vitest run testdata/agent/observation-scenarios.test.ts
 ```
 
 运行中的开发版可以通过本地 CLI 使用当前 Agent 模型测试。每次运行会消耗模型额度。先启动 `npm run tauri:dev`，确认开发版 CLI 的 `--no-start status` 指向该进程，再从项目根目录选择用例运行。CLI 路径默认为 `src-tauri/target/debug/zerror-cli`，Windows 自动追加 `.exe`。可用 `--cli` 指定完整路径。
@@ -12,6 +13,7 @@ npx vitest run testdata/agent/web-scenarios.test.ts
 node scripts/test-agent-web.mjs --live --cases G01,G03,G07
 node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
 node scripts/test-agent-web.mjs --live --cases G14 --slow --draft
+node scripts/test-agent-web.mjs --live --cases U01,U02,U03,U04,U05,U06,U07,U08,U09,U10 --slow
 ```
 
 只监听本机回环地址的临时端口。每个用例创建单独的浏览器会话，演示页的修改只保存在内存中。脚本不切换账号或模型，不确认登录、提交或其他人工请求。已有任务运行时不启动，结束后只清理能确认属于这次测试的空闲会话。已有会话、用户设置和真实课程不参与测试。模型看到网页内容和请求，并可使用当前配置提供的工具。推荐在隔离的开发环境运行。
@@ -25,6 +27,13 @@ node scripts/test-agent-web.mjs --live --cases G14 --slow --draft
 | G10 / G11 / G12 | 鼠标经过后重排，遮挡与滚动，新旧请求乱序 |
 | G13 / G14 | 只填写不提交，保存后丢失响应并重新核对 |
 | G15 / G16 | 权限不足时说明阻塞，模型请求发出后停止并更改目标 |
+| U01 / U05 | 原生折叠栏、嵌套分组和术语解释列表，按条件查询，不预约或买票 |
+| U02 / U06 | 单选、多选、显示名与内部值不同、异步加载和分页 |
+| U03 | 内嵌页面中多个同名链接，打开指定场次的新标签，读取新通知 |
+| U04 / U08 / U10 | 带标签的图表、没有标签的画布、单行叫号牌，区分新旧记录 |
+| U07 / U09 | 嵌套正文、隐藏内容、禁止截图的任务和 CSS 显示的文字 |
+
+U 组使用固定页面，不受 `--cards` 或 `--draft` 影响。`--slow` 下请求延迟 730 到 3400 毫秒。U04、U08 和 U10 的关键信息只绘在画布中，建议使用支持图片的模型。U 组核对答案以及服务器收到的路径。重复打开起始页、重复请求关键数据、触发禁止的业务操作都会失败。U07 还检查轮询时观察到的工具中没有截图。不会限定模型必须按某个工具顺序完成。
 
 `--cards` 把使用数据表的页面换成独立卡片，部分行顺序也会改变。`--slow` 把常规请求延迟从 100 毫秒增至 800 毫秒，延迟列表和乱序响应可达 3 秒。开始计时前先等待初始页面加载。每轮最长 100 秒，触发人工确认即停止。G16 通过 CLI 先停止再发送新指令，队列中的精确时序由宿主单元测试覆盖。
 
