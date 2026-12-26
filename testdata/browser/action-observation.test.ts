@@ -19,6 +19,57 @@ const prepare = () => {
 }
 
 describe('动作回执的实际观测', () => {
+  const url = 'https://example.com'
+  const original = '- item "旧记录"\n- button "更多" [ref=e8]'
+  const disabled = original + ' [disabled]'
+  const prepareMore = () => {
+    prepare()
+    rememberPageSnap('observation', { url, title: '', snapshot: original, refs: [] })
+  }
+  it('只出现按钮禁用时，补一次只读观察并交回更新后的内容', async () => {
+    prepareMore()
+    read.mockResolvedValueOnce({ url, snapshot: disabled }).mockResolvedValueOnce({ url, snapshot: '- item "新记录"' })
+    const result = await observeAfterClick('observation', { ok: true }, url)
+    expect(result).toMatchObject({ ok: true, snapshot: '- item "新记录"', domChanged: true })
+    expect(result.busyCleared).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+  it('仍然禁用时提示不能断定业务完成，且不轮询到超时', async () => {
+    prepareMore()
+    read.mockResolvedValue({ url, snapshot: disabled })
+    const result = await observeAfterClick('observation', { ok: true }, url)
+    expect(result.hint).toContain('不要重复点击')
+    expect(result.hint).not.toContain('已消失')
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    { url, snapshot: disabled + '\n- item "新记录"' },
+    { url, snapshot: original },
+    { url, snapshot: disabled, busy: true },
+    { url: url + '/other', snapshot: disabled },
+    { url, snapshot: original.replace('更多', '更多 [disabled]') },
+  ])('已有新内容、同内容、仍在加载或已跳转时不额外读页面 %#', async page => {
+    prepareMore()
+    read.mockResolvedValue(page)
+    await observeAfterClick('observation', { ok: true }, url)
+    expect(read).toHaveBeenCalledOnce()
+  })
+  it('补读之前用户停止任务或更换快照，不再读取', async () => {
+    for (const abort of [false, true]) {
+      prepareMore()
+      const controller = new AbortController()
+      read.mockImplementationOnce(async () => {
+        if (abort) controller.abort()
+        else rememberPageSnap('observation', { url: url + '/other', title: '', snapshot: '其他页面', refs: [] })
+        return { url, snapshot: disabled }
+      })
+      const result = observeAfterClick('observation', { ok: true }, url, undefined, controller.signal)
+      if (abort) await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      else await result
+      expect(read).toHaveBeenCalledOnce()
+    }
+  })
+
   it('同页点击后的加载状态消失后才读取一次正文，不重放点击', async () => {
     prepare()
     let checks = 0

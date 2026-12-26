@@ -401,6 +401,20 @@ const readFocus = async (id: string) => {
   return typeof raw === 'string' ? raw : ''
 }
 
+// Some pages disable "more" during a fetch without setting aria-busy.
+// The only difference must be the host's marker on a single button line.
+function onlyButtonDisabled(before: string, after: string) {
+  if (!before || after.length !== before.length + ' [disabled]'.length) return false
+  const lines = before.split('\n')
+  let count = 0
+  const next = after.split('\n')
+  return lines.length === next.length && next.every((line, i) => {
+    if (line === lines[i]) return true
+    if (++count > 1 || !/^\s*- button /.test(line)) return false
+    return line.replace(/(\[ref=e\d+\]) \[disabled\]/, '$1') === lines[i]
+  })
+}
+
 export const observeAfterClick = async (
   id: string,
   result: ActResult,
@@ -450,8 +464,24 @@ export const observeAfterClick = async (
     }
   }
   signal?.throwIfAborted()
-  const seen = await attachActionSnapshot(id, base, frame)
+  let seen = await attachActionSnapshot(id, base, frame)
   if (result.ok) {
+    const transition = (page: ActResult) => !page.navigated && !page.busy && !page.snapshotStale &&
+      !page.snapshotError && !page.snapshotTruncated && !page.requiresRefresh && page.url === fromUrl &&
+      onlyButtonDisabled(beforeSnap, String(page.snapshot || ''))
+    if (!result.requiresRefresh && !previous?.busy && previous?.url === fromUrl && transition(seen)) {
+      signal?.throwIfAborted()
+      const current = cachedPageSnap(id)
+      if (current?.url === fromUrl && (current === previous || current.snapshot === seen.snapshot)) {
+        // One extra read only. A permanent disabled state must not block the turn.
+        await waitMs(600)
+        signal?.throwIfAborted()
+        if (cachedPageSnap(id) === current) {
+          seen = await attachActionSnapshot(id, base, frame)
+          signal?.throwIfAborted()
+        }
+      }
+    }
     const landed = String(seen.url || '').split('#')[0]
     const from = String(fromUrl || '').split('#')[0]
     if (landed && from && landed !== from && !seen.navigated) {
@@ -466,7 +496,8 @@ export const observeAfterClick = async (
     if (after.trim() && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh) {
       // Describe what changed, independently of whether the user's goal is met.
       if (busyCleared && !seen.navigated && landed && landed === from) seen.busyCleared = true
-      const state = seen.busyCleared ? '同页加载标记已消失。' : seen.domChanged && !seen.navigated ? '同页内容已变化。' : ''
+      const state = transition(seen) ? '仅观察到按钮禁用，结果尚未确认。等待后只读核对，不要重复点击。'
+        : seen.busyCleared ? '同页加载标记已消失。' : seen.domChanged && !seen.navigated ? '同页内容已变化。' : ''
       const use = seen.snapshotTruncated ? '' : '先看点击后的 snapshot。只读目标已有答案就回复，仍需操作用最新 ref。'
       seen.hint = [seen.hint, state, use].filter(Boolean).join(' ') || undefined
     }
