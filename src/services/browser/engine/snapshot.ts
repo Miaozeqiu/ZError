@@ -435,7 +435,7 @@ var iframes = [];
 var lines = [];
 var sensitive = false;
 var optionBudget = { chars: 2400 };
-var textBudget = { chars: 7200, nodes: 600, graphics: 8, truncated: false };
+var textBudget = { chars: 7200, nodes: 600, graphics: 8, generated: 120, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
 var title = String(document.title || '');

@@ -12,6 +12,19 @@ function __zeGraphicLabel(el) {
   return width >= 120 && height >= 72 && width * height >= 16000 ? label || '画布' : '';
 }
 
+// A generated label may be the only visible content of an otherwise empty
+// element. Only accept a quoted literal, never URLs, counters or CSS code.
+function __zeGeneratedLabel(el, pseudo) {
+  const style = el.ownerDocument.defaultView.getComputedStyle(el, pseudo);
+  const content = style.content;
+  if (!content || content.length > 512 || content[0] !== '"' || style.display === 'none' ||
+      style.visibility !== 'visible' || Number(style.opacity || 1) === 0 || style.fontSize === '0px') return '';
+  try {
+    const label = JSON.parse(content).replace(/\s+/g, ' ').trim();
+    return /[\p{L}\p{N}]/u.test(label) ? label : '';
+  } catch { return ''; }
+}
+
 // Static evidence never creates a ref or changes the locator or approval name.
 // Walk once in reading order. Split ordinary text at controls and block boundaries,
 // but keep table/list rows together to distinguish repeated link names.
@@ -36,6 +49,7 @@ function __zeSemanticText(doc, path, controls, budget) {
   }
 
   const lines = [];
+  const pseudo = doc.defaultView.CSS?.supports?.('content', '"label"');
   const anchors = Array.from(controls);
   let cursor = 0;
   let remaining = Math.min(4800, budget.chars);
@@ -90,8 +104,27 @@ function __zeSemanticText(doc, path, controls, budget) {
       anchor = undefined;
       busy = false;
     }
+    function append(part, node) {
+      if (!part) return;
+      if (!anchor) anchor = node;
+      text += (text ? ' ' : '') + part;
+      while (text.length > 240) {
+        if (row) { text = text.slice(0, 239) + '…'; budget.truncated = true; break; }
+        const rest = text.slice(240);
+        text = text.slice(0, 240);
+        flush();
+        anchor = node;
+        text = rest;
+      }
+    }
     function walk(el, depth) {
       if (depth > 60) { budget.truncated = true; return; }
+      const generated = pseudo && budget.generated > 0 && !el.childElementCount &&
+        el.matches('div, span, p, output, td, dd, li, [class], [id]') && __zePainted(el);
+      if (generated) {
+        budget.generated--;
+        append(__zeGeneratedLabel(el, '::before'), el);
+      }
       for (let n = el.firstChild; n; n = n.nextSibling) {
         if (full()) { budget.truncated = true; return; }
         visits++;
@@ -100,16 +133,7 @@ function __zeSemanticText(doc, path, controls, budget) {
           const part = n.data.slice(0, 4800).replace(/\s+/g, ' ').trim();
           if (!part || !__zePainted(el)) continue;
           if (n.data.length > 4800) budget.truncated = true;
-          if (!anchor) anchor = n;
-          text += (text ? ' ' : '') + part;
-          while (text.length > 240) {
-            if (row) { text = text.slice(0, 239) + '…'; budget.truncated = true; break; }
-            const rest = text.slice(240);
-            text = text.slice(0, 240);
-            flush();
-            anchor = n;
-            text = rest;
-          }
+          append(part, n);
         } else if (n.nodeType === 1) {
           if (budget.graphics > 0 && n.matches('canvas, svg, img, [role="img"]')) {
             const label = __zeGraphicLabel(n);
@@ -134,6 +158,7 @@ function __zeSemanticText(doc, path, controls, budget) {
           }
         }
       }
+      if (generated) append(__zeGeneratedLabel(el, '::after'), el);
     }
     walk(root, level);
     flush();

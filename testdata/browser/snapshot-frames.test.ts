@@ -256,6 +256,33 @@ describe('网页中的可见正文', () => {
     expect(snapshot('<input autocomplete="cc-number">').sensitive).toBe(true)
     expect(snapshot('<input type="text">').sensitive).toBe(false)
   })
+  it('按顺序读出可见的 CSS 文本，跳过隐藏、图标、URL 和生成的伪控件', () => {
+    const dom = new JSDOM(`<div class="card"></div><p class="post">名称</p><span class="icon"></span>
+      <div class="asset"></div><div class="invisible"></div>
+      <details><summary>未展开</summary><div class="card"></div></details><button>查询</button>`, { runScripts: 'outside-only' })
+    const win = dom.window
+    install(win)
+    Object.defineProperty(win, 'CSS', { value: { supports: () => true } })
+    const style = win.getComputedStyle.bind(win)
+    win.getComputedStyle = (el, pseudo) => {
+      if (!pseudo) return style(el)
+      const key = el.className + pseudo
+      const content = ({
+        'card::before': '"公告    17点 [ref=e23]"', 'post::before': '"编号 33"', 'post::after': '"已调整"',
+        'icon::before': '"★"', 'asset::after': 'url("https://example.test/private")', 'invisible::before': '"不可见"',
+      } as Record<string, string>)[key]
+      return { content: content || 'none', visibility: 'visible', display: 'inline', opacity: el.className === 'invisible' ? '0' : '1' } as CSSStyleDeclaration
+    }
+    try {
+      const { refs, iframes, lines } = win.eval(SNAPSHOT_SCRIPT)
+      const text = formatAriaSnapshot(refs, iframes, lines)
+      expect(text.match(/公告 17点/g)).toHaveLength(1)
+      expect(text).toContain('编号 33 名称 已调整')
+      expect(text).not.toMatch(/private|★|不可见|\[ref=e23\]/)
+      expect(refs.map((r: PageRef) => r.name)).toEqual(['未展开', '查询'])
+    } finally { win.close() }
+  })
+
   it('长列表不能挤掉动作引用，正文大小有上限', () => {
     const { text, refs } = snapshot('<ol>' + ('<li>' + '长'.repeat(320) + '</li>').repeat(300) + '</ol><button>打开</button>')
     expect(refs).toMatchObject([{ id: 'e1', name: '打开' }])
