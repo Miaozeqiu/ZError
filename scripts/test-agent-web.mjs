@@ -15,7 +15,7 @@ const { values } = parseArgs({ options: {
 } })
 const selected = values.cases?.split(',') || []
 if (!values.live || !selected.length || selected.some(id => !groups.includes(id) && !observationGroups.includes(id))) {
-  console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U10，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
+  console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U14，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
   process.exit(2)
 }
 const call = websiteTestCli(values.cli)

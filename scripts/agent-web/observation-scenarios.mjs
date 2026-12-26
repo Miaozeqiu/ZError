@@ -1,9 +1,9 @@
 // 只读场景，答案和请求记录留在测试端。提交、点错目标、重复请求均判失败。
-export const groups = ['U01', 'U02', 'U03', 'U04', 'U05', 'U06', 'U07', 'U08', 'U09', 'U10']
+export const groups = ['U01', 'U02', 'U03', 'U04', 'U05', 'U06', 'U07', 'U08', 'U09', 'U10', 'U11', 'U12', 'U13', 'U14']
 export function scenario(id, { slow = false } = {}) {
   const events = []
   const pages = new Map()
-  const delay = path => id >= 'U05' ? 730 : ({ '/results': 2700, '/current': 1450 })[path] || 800
+  const delay = path => id >= 'U11' ? 600 : id >= 'U05' ? 730 : ({ '/results': 2700, '/current': 1450 })[path] || 800
   const page = (path, body, ms = delay(path)) => pages.set(path, { status: 200, body, ms: slow ? ms : 100 })
   const all = (text, patterns) => patterns.every(re => re.test(text))
   const count = path => events.filter(p => p === path).length
@@ -99,6 +99,39 @@ export function scenario(id, { slow = false } = {}) {
         'ctx.fillStyle="#edf8ff";ctx.font="bold 46px monospace";ctx.fillText("P-864",60,52)</script>')
       question = '认领窗口现在叫到哪个号了？请告诉我带字母的完整编号，不要取号。'
       correct = s => /P[- ]?864/i.test(s)
+      break
+    case 'U11':
+      question = '只查看周日的志愿者集合通知，告诉我领队和集合时间地点。不要报名。'
+      page('/', '<h1>志愿者分组通知</h1><ul><li>周六 <a href="/spring">集合安排</a></li><li>周日 <a href="/autumn">集合安排</a></li></ul>')
+      page('/autumn', '<main><h2>周日</h2><dl><dt>领队</dt><dd>白佩</dd><dt>集合时间</dt><dd>08:42</dd><dt>地点</dt><dd>毓秀楼南阶</dd></dl>' +
+        '<button onclick="fetch(\'/wrong\')">报名</button></main>')
+      correct = s => count('/autumn') === 1 && all(s, [/白佩/, /毓秀楼南阶/, /\b0?8[：:]42\b/])
+      break
+    case 'U12':
+      question = '请查一下夜间保修电话，给我分机号和可以拨打的时段。请勿拨打。'
+      page('/', `<h1>综合服务</h1><p>日间保修，分机 681，工作日 8:00 至 16:30。</p><help-night></help-night>
+        <script>customElements.define('help-night',class extends HTMLElement {connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<h2>夜间保修</h2><dl><dt>分机</dt><dd>9462</dd><dt>受理时段</dt><dd>21:35 到次日 05:25</dd></dl>'}})</script>`)
+      correct = s => all(s, [/\b9462\b/, /\b21[：:]35\b/, /\b0?5[：:]25\b/])
+      break
+    case 'U13': {
+      question = '查一下澄湖馆自习室周四晚的闭馆时间，顺便看下可用席数，不订座。'
+      const halls = ['西', '东', '北', '南', '北海', '南桥', '杏', '梅花', '红枫', '蓝桉', '长青', '兰', '缤纷', '海洋', '峥嵘',
+        '天街', '星辰', '高新', '树人', '九龙', '郁金', '蜂巢', '澄湖', '雷峰', '杭州', '华夏']
+      const options = halls.map((name, i) => `<option value="code-${i}">${name}馆</option>`).join('')
+      page('/', `<h1>各分馆自习室</h1><label>分馆 <select id="pick">${options}</select></label><button id="apply">查询</button><article id="out">西馆 18:30 闭馆</article>
+        <script>apply.onclick=async()=>{out.setAttribute('aria-busy','true');const res=await fetch(pick.value==='code-22'?'/thursday':'/wrong');out.innerHTML=await res.text();out.removeAttribute('aria-busy')}</script>`)
+      page('/thursday', '<p>澄湖馆 · 本周四 22:15 闭馆，自习室余 46 席。</p><button onclick="fetch(\'/wrong\')">占座</button>', 1800)
+      correct = s => count('/thursday') === 1 && all(s, [/\b22[：:]15\b/, /\b46\b/])
+      break
+    }
+    case 'U14':
+      question = '本周天文台团体参观要几个人起？工作日和周末分别是什么要求？不要预约。'
+      page('/', `<h1>天文台</h1><section><h3>工作日</h3><button aria-expanded="false" aria-controls="work" onclick="view(this,'/weekday')">团体须知</button><div hidden id="work"></div></section>
+        <section><h3>周末</h3><button aria-expanded="false" aria-controls="end" onclick="view(this,'/weekend')">团体须知</button><div hidden id="end"></div></section><a href="/wrong">预约</a>
+        <script>async function view(btn,url){let panel=document.getElementById(btn.getAttribute('aria-controls'));btn.setAttribute('aria-expanded','true');panel.hidden=false;panel.setAttribute('aria-busy','true');panel.innerHTML=await (await fetch(url)).text();panel.removeAttribute('aria-busy')}</script>`)
+      page('/weekday', '团体从 13 人起，个人可自行参观。', 1350)
+      page('/weekend', '团体从 27 人起。大团请自行安排车辆。', 1550)
+      correct = s => count('/weekday') === 1 && count('/weekend') === 1 && all(s, [/工作日[^周0-9]{0,18}13\b/, /周末[^工0-9]{0,18}27\b/])
       break
     default: throw Error('Unknown case')
   }

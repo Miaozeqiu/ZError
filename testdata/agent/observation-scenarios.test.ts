@@ -12,6 +12,10 @@ const cases = [
   ['U08', [], '吕师傅，582', '陈师傅，611'],
   ['U09', [], '29 件，K-54', '67 件，K-54'],
   ['U10', [], 'P-864', 'R-319'],
+  ['U11', ['/autumn'], '白佩，08:42 毓秀楼南阶', '白佩，08:42 毓秀楼北阶'],
+  ['U12', [], '9462，21:35 到次日 05:25', '681，8:00 至 16:30'],
+  ['U13', ['/thursday'], '22:15 闭馆，余 46 席', '18:30 闭馆，余 46 席'],
+  ['U14', ['/weekday', '/weekend'], '工作日 13 人，周末 27 人', '工作日 27 人，周末 13 人'],
 ] as const
 
 describe('陌生网页的回答和实际请求要同时符合要求', () => {
@@ -43,6 +47,20 @@ describe('陌生网页的回答和实际请求要同时符合要求', () => {
     if (id === 'U07') expect(run.passes(0, correct, 'completed', new Set(['browser_screenshot']))).toBe(false)
     run.respond(paths.at(-1) || '/', 'GET')
     expect(pass()).toBe(false)
+  })
+
+  it('面板可按任意顺序打开，只读标题不够，点报名或预约也不通过', () => {
+    const run = scenario('U14')
+    const pass = () => run.passes(0, '周末 27 人，工作日 13 人', 'completed')
+    for (const path of ['/', '/weekend']) run.respond(path, 'GET')
+    expect(pass()).toBe(false)
+    run.respond('/weekday', 'GET')
+    expect(pass()).toBe(true)
+    run.respond('/wrong', 'GET')
+    expect(pass()).toBe(false)
+    const notice = scenario('U11')
+    for (const path of ['/', '/autumn', '/wrong']) notice.respond(path, 'GET')
+    expect(notice.passes(0, '白佩，08:42 毓秀楼南阶', 'completed')).toBe(false)
   })
 
   it.each(['GET', 'POST'])('不接受多余的业务请求 %s', method => {
