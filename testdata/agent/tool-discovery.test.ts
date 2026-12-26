@@ -117,12 +117,28 @@ it('普通网页的现有同名候选交给用户消歧，不把安装经验当�
   expect(names()).toContain('browser_click')
   expect(names()).toContain('browser_get_page')
   expect(names()).not.toContain('install_website_repository')
+  expect(names()).not.toContain('read_agent_skill')
   expect(names()).not.toContain('read_agent_skill_file')
   expect(names()).toContain(LOAD_AGENT_TOOLS)
   const load = loadAgentTools(available, ['网站经验', '技能'])
   session.messages[1].steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: load })
   expect(names()).toContain('install_website_repository')
+  expect(names()).toContain('read_agent_skill')
   expect(names()).toContain('read_agent_skill_file')
+})
+
+it('保存普通网页表单时按需发现技能，要求记住入口时直接提供读法', () => {
+  const available = assembleAgentTools('')
+  const page = 'https://forms.example.org/card'
+  const names = (content: string) => modelAgentTools(available, { browserId: 'owned-tab', messages: [] } as any,
+    { content }, undefined, page).map(t => t.function.name)
+  const save = names('修改卡片，保存一次后刷新核实。')
+  expect(save).toEqual(expect.arrayContaining(['browser_click', 'browser_type', LOAD_AGENT_TOOLS]))
+  expect(save).not.toContain('read_agent_skill')
+  expect(save).not.toContain('read_agent_skill_file')
+  for (const task of ['修改卡片并记住这个入口', '请记录操作步骤', '帮我更新网站经验', 'remember how to do this']) {
+    expect(names(task)).toEqual(expect.arrayContaining(['read_agent_skill', 'read_agent_skill_file']))
+  }
 })
 
 it('登录、明确安装、已知站点以及导航安装失败时仍可立即使用经验工具', () => {

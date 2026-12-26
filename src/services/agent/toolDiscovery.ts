@@ -30,7 +30,7 @@ const groups: Record<string, string[]> = {
   查看图谱: ['get_knowledge_graph', 'focus_knowledge_graph', 'open_knowledge_graph', 'list_knowledge_questions', 'evaluate_study_progress'],
   编辑图谱: ['set_knowledge_graph', 'patch_knowledge_graph', 'link_questions_to_knowledge'],
   对话历史: ['search_conversation_history', 'read_conversation_history'],
-  技能: ['list_agent_skills', 'read_agent_skill_file', 'write_agent_skill_file', 'reset_agent_skill_file'],
+  技能: ['list_agent_skills', 'read_agent_skill', 'read_agent_skill_file', 'write_agent_skill_file', 'reset_agent_skill_file'],
   网站经验: ['set_website_icon', 'install_website_repository', 'browser_site_graph', 'browser_workflows'],
   标签页: ['browser_select_tab', 'browser_open_tab', 'browser_close_tab', 'browser_reload', 'browser_go_back', 'browser_go_forward'],
   上传下载: ['browser_upload', 'browser_downloads', 'browser_dialog'],
@@ -72,11 +72,12 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   // by the model still have their normal schemas and registry checks.
   if (session?.browserId && !siteTools.length && user?.content && !user.attachments?.length
     && /^https?:\/\//i.test(pageUrl) && !knownWebsite(pageUrl)
-    && !/登录|登陆|安装|仓库|适配|经验|技能|skill|login|sign in|install/i.test(user.content)) {
+    && !/登录|登陆|安装|仓库|适配|经验|技能|记住|记下|记录.*(流程|步骤|入口)|skill|login|sign in|install|remember/i.test(user.content)) {
     const navigation = [...(active?.steps || [])].reverse().find(step => step.name === 'browser_navigate' || step.name === 'browser_open_tab')
     const experience = parseToolArgs(navigation?.result || '').website_experience
     if (!experience || (typeof experience === 'object' && 'status' in experience && experience.status === 'unavailable')) {
       selected.delete('install_website_repository')
+      selected.delete('read_agent_skill')
       selected.delete('read_agent_skill_file')
     }
   }

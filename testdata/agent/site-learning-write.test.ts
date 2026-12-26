@@ -78,7 +78,7 @@ describe('站点 Skill 写入的真实工具入口', () => {
       return parsed
     }
     expect(await call('browser_read_agent_skill_file', { skill_id: 'chaoxing', path: 'sites/authserver.open.ha.cn/SKILL.md' }))
-      .toMatchObject({ ok: true, exists: false, id: 'site-learn', path: target, content: '' })
+      .toMatchObject({ ok: true, exists: false, id: 'site-learn', path: target, content: '', hint: expect.stringContaining('用户要求记录') })
     expect(await call('browser_write_agent_skill_file', { skill_id: 'chaoxing', path: 'sites/authserver.open.ha.cn/SKILL.md', content: '# Verified portal login' }))
       .toMatchObject({ ok: true, id: 'site-learn', path: target })
     expect(await call('browser_finish', { status: 'done', summary: '登录成功', learning: { decision: 'updated', reason: '记录验证过的登录方法' } }))

@@ -217,7 +217,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_click',
-      description: '点击最新 ref（不用 nth）、可见文字或已核实 CSS。nth 从 1，CSS 含隐藏项。另核对结果。',
+      description: '点击最新 ref（不用 nth）、可见文字或已核实 CSS。nth 从 1，CSS 含隐藏项。先用返回的新快照核对，同页也可生效。结果不明勿重放写操作。',
       parameters: {
         type: 'object',
         properties: {

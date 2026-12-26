@@ -227,14 +227,14 @@ export const executeChatTool = async (input: {
       if (id === 'site-learn' && /^sites\/[^/]+\/SKILL\.md$/.test(path)) {
         return JSON.stringify({
           ok: true, id, path, exists: false, content: '', write_scope: 'website_files',
-          hint: '本站尚未创建经验文件，已确认原文不存在。将本轮验证过的经验写入这个路径，成功后使用 updated；不能声明 covered。',
+          hint: '本站暂无经验文件，可直接完成网页任务。仅用户要求记录网站经验时才在此创建，写入成功后可声明 updated。不能声明 covered。',
         })
       }
       return JSON.stringify({
         id, path,
         error: `Skill "${id}" 的文件 "${path}" 还不存在`,
         hint: id === 'site-learn'
-          ? '站点步骤写在 sites/<主机>/SKILL.md。先看快照，走通后再写。'
+          ? '站点步骤在 sites/<主机>/SKILL.md。普通网页任务可直接用快照操作。'
           : undefined,
       })
     }

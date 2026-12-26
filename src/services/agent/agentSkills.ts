@@ -577,7 +577,7 @@ export const skillSurfaceFiles = (files: string[]) => files.filter((path) => {
 
 const nextSkillHint = (id: string, files: string[]) => {
   if (id === 'site-learn') {
-    return '用 read_agent_skill_file 读取 sites/<主网站域名>/SKILL.md 中的本站步骤和本地快捷入口。记录方法见 references/workflow.md。'
+    return '需要本站步骤或快捷入口时用 read_agent_skill_file 读取 sites/<主网站域名>/SKILL.md。仅用户要求记录网站经验时看 references/workflow.md。'
   }
   if (id === 'site-graph') {
     return '操作表：read_agent_skill_file(site-graph, references/edit.md)。用 browser_site_graph 一条条改。'
@@ -600,13 +600,13 @@ export const nextSkillFileHint = (id: string, path: string, files: string[]) => 
   const site = path.match(/^sites\/([^/]+)\/SKILL\.md$/)
   if (id === 'site-learn' && site) {
     const host = site[1]
-    return `本站经验归入 sites/${host}/SKILL.md。在当前网页验证目标和操作；同节多条视频时当前条只是其中一条。按返回的编辑范围保存已验证的导航步骤和本地快捷入口。`
+    return `本站经验归入 sites/${host}/SKILL.md。在当前网页验证目标和操作。同节多条视频时当前条只是其中一条。仅用户要求记录经验时按编辑范围保存已验证的步骤和入口。`
   }
   if (id === 'site-learn' && path === 'references/workflow.md') {
     return '导航步骤和快捷入口都按网站归档。读取 sites/<主网站域名>/SKILL.md 查看该站经验和编辑范围。'
   }
   if (id === 'chaoxing' && /^references\//.test(path)) {
-    return '按当前页【建议】做。结构变化时通过快照重新观察，走通后更新本站 SKILL.md。'
+    return '结构变化时通过快照重新观察。仅用户要求记录经验时更新本站 SKILL.md。'
   }
   return undefined
 }

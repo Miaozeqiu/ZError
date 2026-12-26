@@ -50,6 +50,16 @@ describe('skill 渐进披露', () => {
     }
   })
 
+  it('点击先看回执，区分网页保存和另行记录经验', async () => {
+    const { readBundledSkillFile } = await import('../../src/services/agent/skills/builtinSkillAssets')
+    expect(browserWorkflowInstructions).toContain('回执和新快照')
+    expect(browserWorkflowInstructions).not.toContain('保存 references/workflow.md')
+    for (const text of [browserWorkflowInstructions, siteToolWorkflowInstructions,
+      readBundledSkillFile('site-learn', 'SKILL.md'), readBundledSkillFile('site-learn', 'references/workflow.md')]) {
+      expect(text).toContain('用户要求记录')
+    }
+  })
+
   it('浏览器流程中列出的参考文件可单独发现，不把排障细节常驻', async () => {
     const { readBundledSkillFile } = await import('../../src/services/agent/skills/builtinSkillAssets')
     const main = readBundledSkillFile('site-learn', 'SKILL.md')
