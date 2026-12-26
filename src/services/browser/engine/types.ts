@@ -89,6 +89,8 @@ export type ActResult = {
   navigated?: boolean
   domChanged?: boolean
   busy?: boolean
+  /** 同页点击后观测到加载标记出现并消失。不能证明业务操作成功。 */
+  busyCleared?: boolean
   focusChanged?: boolean
   hint?: string
   input?: 'native' | 'dom_events'

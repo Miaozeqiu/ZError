@@ -274,6 +274,7 @@ export const createRunController = (input: {
         run.needsObservation = true
         run.observation = undefined
         delete result.snapshot
+        delete result.busyCleared
         delete result.refs
         delete result.url
         delete result.title

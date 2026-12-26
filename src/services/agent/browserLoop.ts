@@ -213,9 +213,9 @@ const SLIM_REF_ROLES = new Set([
 
 /** 旁白用：只要可点/可填的，截短名字，别整页 dump。 */
 export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) => {
-  const rows = (refs || [])
+  const controls = (refs || [])
     .filter((item) => !item.disabled && SLIM_REF_ROLES.has(String(item.role || '').toLowerCase()))
-    .slice(0, Math.max(1, limit))
+  const rows = controls.slice(0, Math.max(1, limit))
   if (!rows.length) return ''
   return `【页面控件】${rows.map((item) => {
     const role = String(item.role || 'item')
@@ -223,7 +223,7 @@ export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) =
     const value = item.value ? `=${String(item.value).slice(0, 12)}` : ''
     const context = item.context ? `(${String(item.context).replace(/\s+/g, ' ').trim().slice(0, 54)})` : ''
     return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${context}${item.opensTab ? '[新标签]' : ''}`
-  }).join(' ')}。更多用 browser_find。`
+  }).join(' ')}。${controls.length > rows.length ? '其余控件按需用 browser_find。' : ''}`
 }
 
 /** 有卡也带上缓存里的瘦 ref。卡是捷径，不把可点项藏起来。 */

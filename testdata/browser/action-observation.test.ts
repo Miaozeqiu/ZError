@@ -30,8 +30,26 @@ describe('动作回执的实际观测', () => {
     read.mockImplementation(async () => ({ url: 'https://example.com', snapshot: checks > 9 ? '- item "新待办"' : '加载中' }))
     const seen = await observeAfterClick('observation', { ok: true }, 'https://example.com')
     expect(seen.snapshot).toContain('新待办')
+    expect(seen).toMatchObject({ busyCleared: true, navigated: false, domChanged: true })
+    expect(seen.hint).toContain('加载标记已消失')
+    expect(seen.hint).toContain('只读')
     expect(checks).toBe(10)
     expect(read).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    { url: 'https://example.com', busy: true, snapshot: '- status "更新中" [busy]' },
+    { url: 'https://example.com', error: '快照已过期' },
+    { url: 'https://example.com/profile', snapshot: '- heading "个人中心"' },
+    { url: 'https://example.com', snapshot: '' },
+  ])('加载标记消失后重新繁忙、读取失效、换页或无正文时不声称同页更新', async page => {
+    prepare()
+    let checks = 0
+    evaluate.mockImplementation(async (_id: string, script: string) => script.includes('activeElement') ? ''
+      : { url: 'https://example.com', ready: true, busy: ++checks === 1 })
+    read.mockResolvedValue(page)
+    const seen = await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(seen.busyCleared).toBeUndefined()
+    expect(seen.hint || '').not.toContain('加载标记已消失')
   })
   it('永久忙碌时给出只读提示，原来已忙的页面不重复延长等待', async () => {
     prepare()
@@ -40,6 +58,7 @@ describe('动作回执的实际观测', () => {
     read.mockResolvedValue(page)
     const result = await observeAfterClick('observation', { ok: true }, 'https://example.com')
     expect(result.busy).toBe(true)
+    expect(result.busyCleared).toBeUndefined()
     expect(result.hint).toContain('不要重复点击')
     expect(evaluate.mock.calls.length).toBeLessThan(44)
     rememberPageSnap('observation', page)
@@ -62,7 +81,11 @@ describe('动作回执的实际观测', () => {
   it('重新编号但内容相同，不能报告 DOM 已改变', async () => {
     prepare()
     read.mockResolvedValue({ url: 'https://example.com', snapshot: '- checkbox "A" [ref=e999] [checked=false]' })
-    expect((await observeAfterClick('observation', { ok: true }, 'https://example.com')).domChanged).toBe(false)
+    const result = await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(result.domChanged).toBe(false)
+    expect(result.busyCleared).toBeUndefined()
+    expect(result.hint).toContain('最新 ref')
+    expect(result.hint).not.toContain('已更新')
   })
   it('checked 的真实变化仍能被识别', async () => {
     prepare()

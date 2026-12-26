@@ -135,7 +135,13 @@ describe('browser page loop', () => {
     expect(slim).toContain('e3:button「登录」')
     expect(slim).not.toContain('heading')
     expect(slim).not.toContain('e5')
-    expect(slim).toMatch(/browser_find/)
+    expect(slim).not.toContain('browser_find')
+    const capped = formatSlimRefs([
+      { id: 'e1', role: 'button', name: '第一项' },
+      { id: 'e2', role: 'button', name: '第二项' },
+    ], 1)
+    expect(capped).toContain('browser_find')
+    expect(capped).not.toContain('第二项')
     const live = formatBrowserLiveContext({
       url: login,
       sessionId: 's',

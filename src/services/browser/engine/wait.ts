@@ -119,7 +119,9 @@ export const waitForNavigation = async (
       await waitMs(300)
       continue
     }
-    if (waitingForContent && ready.ready && ready.busy === false) return { ok: true, url }
+    if (waitingForContent && ready.ready && ready.busy === false) {
+      return { ok: true, url, busyCleared: bare === from }
+    }
     if (ready.ready === false) sawUnready = true
     const settled = ready.ready !== false && (sawUnready || Date.now() - started > 280)
     if (!settled) {
@@ -372,7 +374,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
       hint: [
         result.hint,
         clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
-        busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : clip.text ? '点下一动作用本次 snapshot 里的 ref。' : '',
+        busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : '',
       ].filter(Boolean).join(' ') || result.hint,
     }
   } catch {
@@ -408,6 +410,7 @@ export const observeAfterClick = async (
 ): Promise<ActResult> => {
   const previous = cachedPageSnap(id)
   const beforeSnap = previous?.snapshot || ''
+  let busyCleared = false
   let base: ActResult
   if (!result.ok) {
     base = {
@@ -422,6 +425,7 @@ export const observeAfterClick = async (
     try {
       const nav = await waitForNavigation(id, { from, timeout, settleBusy: !previous?.busy, signal })
       signal?.throwIfAborted()
+      busyCleared = nav.busyCleared === true
       const url = String(nav.url || from)
       const navigated = Boolean(url && from && url.split('#')[0] !== from)
       if (navigated) noteCourseNavigation(id, from, url)
@@ -459,6 +463,13 @@ export const observeAfterClick = async (
     const frameScope = (text: string) => (text.match(/^- iframe .*$/gm) || []).sort().join('\n')
     const comparable = frameScope(before) === frameScope(after)
     seen.domChanged = Boolean(seen.navigated) || (!seen.snapshotStale && comparable && snapshotContentChanged(before, after))
+    if (after.trim() && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh) {
+      // Describe what changed, independently of whether the user's goal is met.
+      if (busyCleared && !seen.navigated && landed && landed === from) seen.busyCleared = true
+      const state = seen.busyCleared ? '同页加载标记已消失。' : seen.domChanged && !seen.navigated ? '同页内容已变化。' : ''
+      const use = seen.snapshotTruncated ? '' : '先看点击后的 snapshot。只读目标已有答案就回复，仍需操作用最新 ref。'
+      seen.hint = [seen.hint, state, use].filter(Boolean).join(' ') || undefined
+    }
   }
   return seen
 }

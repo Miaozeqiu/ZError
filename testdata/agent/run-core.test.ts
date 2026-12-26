@@ -63,9 +63,10 @@ describe('durable task lifecycle', () => {
     controller.state('running')
     const receipt = await controller.execute(call('open', 'browser_click', { ref: 'e2' }), async () => {
       current = 'detail'
-      return JSON.stringify({ ok: true, snapshot: '未处理 4 份 [ref=e2]', refs: ['e2'], hint: '用旧 ref' })
+      return JSON.stringify({ ok: true, snapshot: '未处理 4 份 [ref=e2]', refs: ['e2'], busyCleared: true, hint: '用旧 ref' })
     })
     expect(JSON.parse(receipt)).toMatchObject({ ok: true, tabChanged: true })
+    expect(JSON.parse(receipt)).not.toHaveProperty('busyCleared')
     expect(receipt).not.toContain('未处理 4 份')
     expect(snapshot).toMatchObject({ browserId: 'detail', needsObservation: true })
     expect(snapshot.observation).toBeUndefined()

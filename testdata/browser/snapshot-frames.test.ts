@@ -94,7 +94,7 @@ describe('网页中的可见正文', () => {
   it('新标签只作为链接的页面提示，是否实际打开由宿主确认', () => {
     const { refs, text } = snapshot('<a target="_blank">第二份详情</a><a target="_self">返回</a>')
     expect(text).toContain('第二份详情" [ref=e1] [target=_blank]')
-    expect(formatSlimRefs(refs)).toBe('【页面控件】e1:link「第二份详情」[新标签] e2:link「返回」。更多用 browser_find。')
+    expect(formatSlimRefs(refs)).toBe('【页面控件】e1:link「第二份详情」[新标签] e2:link「返回」。')
     rememberPageRefs('link', refs)
     expect(listCachedPageRefs('link')[0].opensTab).toBe(true)
     expect(locatorFromCache('link', 'e1')).not.toHaveProperty('opensTab')
