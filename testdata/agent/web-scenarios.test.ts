@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest'
+import { describeTurn } from '../../scripts/agent-web/diagnostics.mjs'
 import { groups, scenario } from '../../scripts/agent-web/scenarios.mjs'
+
+describe('网页实测只汇总可核对的结构化信息', () => {
+  it('区分派发、未派发和没有明确证据，保留恢复类别', () => {
+    const step = (data: unknown, status = 'failed') => ({ name: 'browser_click', status, result: JSON.stringify(data) })
+    const turn = describeTurn({ run: { usage: { requests: 4, tools: 5 } }, steps: [
+      step({ reason: 'covered', dispatched: false, recovery: { code: 'stale_target' } }),
+      step({ reason: 'unstable', clickDispatched: true, resultUncertain: true }),
+      step({ reason: 'timeout', recovery: { code: 'network' } }),
+      step({ domChanged: true, busyCleared: true, navigated: false }, 'done'),
+      { name: 'browser_get_page', status: 'done', result: '{}' },
+    ] })
+    expect(turn.steps).toHaveLength(5)
+    expect(turn.usage).toEqual({ requests: 4, tools: 5 })
+    expect(turn.diagnostics).toEqual([
+      { step: 1, reason: 'covered', dispatch: 'not_sent', recovery: 'stale_target' },
+      { step: 2, reason: 'unstable', dispatch: 'sent', resultUncertain: true },
+      { step: 3, reason: 'timeout', dispatch: 'unknown', recovery: 'network' },
+      { step: 4, dispatch: 'unknown', domChanged: true, busyCleared: true, navigated: false },
+    ])
+  })
+
+  it('截断的回执、非枚举字符串、页面内容和自定义字段均不进入报告', () => {
+    const secret = 'private field 1234'
+    const turn = describeTurn({
+      content: secret, run: { usage: { inputTokens: secret, private: 1234, tools: 0 } },
+      steps: [null, 'false', 'null', '[1,2]', '{"snapshot":"' + secret, JSON.stringify({
+        reason: secret, hint: secret, recovery: { code: secret }, error: secret, snapshot: secret, resultUncertain: secret,
+        clickDispatched: 'true', dispatched: 'false', domChanged: 1,
+      })].map(result => ({ name: 'browser_click', id: secret, status: 'failed', result })),
+    })
+    expect(turn.usage).toEqual({ tools: 0 })
+    expect(turn.diagnostics).toEqual(Array.from({ length: 6 }, (_, i) => ({ step: i + 1, reason: 'unknown', dispatch: 'unknown' })))
+    expect(JSON.stringify(turn)).not.toContain(secret)
+    expect(describeTurn({ steps: [{ name: 'browser_click', status: 'running' }] }).diagnostics)
+      .toEqual([{ step: 1, dispatch: 'unknown' }])
+  })
+})
 
 describe('离线检查网页实测的判定规则', () => {
   it.each(groups)('%s 从独立页面开始，拒绝错误目标和意外写入', id => {

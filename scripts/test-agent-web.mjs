@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
+import { describeTurn } from './agent-web/diagnostics.mjs'
 import { groups, scenario } from './agent-web/scenarios.mjs'
 
 const { values } = parseArgs({ options: {
@@ -92,24 +93,26 @@ async function exercise(group) {
       do {
         await delay(turn.outcome === 'stopped' ? 100 : 650)
         state = await call('agent.status', task)
-        if (state.awaitingApproval || state.awaitingLogin || state.awaitingVerification) {
-          report.waiting = state.awaitingApproval ? 'approval' : state.awaitingLogin ? 'login' : 'verification'
-          report.lastSteps = state.messages?.[0]?.steps?.map(s => [s.name, s.status])
-          throw Error('测试遇到人工确认，停止')
+        const current = state.messages?.[0]
+        if (state.id !== id || current?.id !== job.messageId) throw Error('测试消息已切换')
+        const waiting = state.awaitingApproval ? 'approval' : state.awaitingLogin ? 'login' : state.awaitingVerification ? 'verification' : undefined
+        if (waiting || Date.now() - started > 100_000) {
+          const { steps, ...details } = describeTurn(current)
+          report.lastSteps = steps
+          report.partial = { status: state.status, ...details }
+          report.waiting = waiting
+          throw Error(waiting ? '测试遇到人工确认，停止' : '超过单轮时限')
         }
-        if (Date.now() - started > 100_000) throw Error('超过单轮时限')
-        if (turn.outcome === 'stopped' && state.busy && state.messages[0]?.run?.usage?.requests && !requestedStop) {
+        if (turn.outcome === 'stopped' && state.busy && current.run?.usage?.requests && !requestedStop) {
           await call('agent.stop', task)
           requestedStop = true
         }
       } while (state.busy)
       task = undefined
       const message = state.messages[0]
-      if (state.id !== id || !owned.has(message?.id)) throw Error('测试消息已切换')
       const run = message.run
-      const steps = message.steps.map(step => [step.name, step.status])
       const ok = scenarioRun.passes(index, message.content, state.status) && (turn.outcome !== 'stopped' || requestedStop)
-      report.turns.push({ ok, status: state.status, runMs: run?.updatedAt - run?.startedAt, usage: run?.usage, steps })
+      report.turns.push({ ok, status: state.status, runMs: run?.updatedAt - run?.startedAt, ...describeTurn(message) })
       if (!ok) break
     }
   } catch (error) { report.error = error.message }
