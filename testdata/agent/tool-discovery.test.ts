@@ -127,6 +127,19 @@ it('普通网页的现有同名候选交给用户消歧，不把安装经验当�
   expect(names()).toContain('read_agent_skill_file')
 })
 
+it('按控件或按文字点击时都能区分暂存、最终提交和协议确认', () => {
+  const tools = assembleAgentTools('')
+  for (const name of ['browser_click', 'browser_click_text']) {
+    const params = tools.find(t => t.function.name === name)!.function.parameters as any
+    const effect = params.properties.effect
+    expect(effect?.enum).toEqual(['interact', 'draft', 'submit', 'accept_terms'])
+    for (const key of effect.enum) expect(effect.description).toContain(key)
+    expect(effect.description).toMatch(/保存|暂存/)
+    expect(effect.description).toContain('提交')
+    expect(effect.description).toContain('协议')
+  }
+})
+
 it('保存普通网页表单时按需发现技能，要求记住入口时直接提供读法', () => {
   const available = assembleAgentTools('')
   const page = 'https://forms.example.org/card'

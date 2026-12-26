@@ -198,6 +198,26 @@ it.each([
   }))
   expect(JSON.parse(result!)).toMatchObject({ denied: true, dispatched: false })
 })
+it.each(['browser_click', 'browser_click_text'])('%s 普通卡片保存与提交分开核验，暂存标记不能覆盖真实提交信号', async name => {
+  io.document.url = 'https://academy.example/card'
+  const check = (label: string, effect: string, hint = label) => {
+    rememberPageRefs(browserId, [{ id: 'e1', role: 'button', name: label, locator: { by: 'text', value: hint } }])
+    const target = name === 'browser_click' ? { ref: 'e1' } : { text: label }
+    return checkSubmission(input(name, { ...target, effect }))
+  }
+  expect(await check('保存', 'draft')).toBeUndefined()
+  expect(io.approve).not.toHaveBeenCalled()
+  for (const [label, effect, hint] of [
+    ['保存', 'submit'], ['提交作业', 'draft'], ['保存', 'draft', 'submitExam'],
+  ]) {
+    expect(JSON.parse((await check(label, effect, hint))!)).toMatchObject({ denied: true, dispatched: false })
+  }
+  expect(io.approve).toHaveBeenCalledTimes(3)
+  io.policy.permissionMode = 'strict'
+  expect(JSON.parse((await check('提交', 'draft'))!)).toMatchObject({ denied: true, dispatched: false })
+  expect(io.approve).toHaveBeenCalledTimes(3)
+})
+
 it('作业列表只放行普通导航，作答页、提交提示和显式提交仍须确认', async () => {
   io.label = '去作业'
   io.document.url = 'https://academy.example/homework'

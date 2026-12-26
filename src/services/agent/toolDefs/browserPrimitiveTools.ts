@@ -11,6 +11,10 @@ import {
 } from '../skillTools'
 
 const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '协议勾选必填，宿主确认。' }
+const clickEffect = {
+  type: 'string', enum: ['interact', 'draft', 'submit', 'accept_terms'],
+  description: '普通交互 interact。仅保存可继续编辑的内容用 draft。最终提交、发布或可能不可撤销的操作用 submit。勾选协议必填 accept_terms。宿主独立核验。',
+}
 const target = {
   ref: { type: 'string' },
   selector: { type: 'string' },
@@ -228,7 +232,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
           frame: { type: 'string' },
           button: { type: 'string', enum: ['left', 'right'] },
           click_count: { type: 'integer', enum: [1, 2] },
-          effect: { ...agreementEffect, enum: ['interact', 'draft', 'submit', 'accept_terms'] },
+          effect: clickEffect,
         },
       },
     },
@@ -244,6 +248,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
           text: { type: 'string', description: '按钮或链接上的文字，尽量短且精确' },
           nth: { type: 'integer', description: '第几个匹配，从 1 开始。' },
           frame: { type: 'string', description: 'iframe 的 id / mid / src 子串。' },
+          effect: clickEffect,
         },
         required: ['text'],
       },
