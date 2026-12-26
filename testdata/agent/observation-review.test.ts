@@ -90,6 +90,33 @@ describe('read-only review completion', () => {
     expect(currentTaskFinish(snapshot([...steps, finish]))).toBe('done')
   })
 
+  it('详情页只返回所在文档的提示后，必须重新读取列表才可结束', () => {
+    const text = '这门课现在还有哪些作业没交？请重新只看作业列表，核对名称和状态，不打开作业，不填写、不暂存、不提交。'
+    const route = (patch = {}) => site('detail', {
+      observed:false, read_only:true, document_list_only:true, navigation_only:undefined,
+      observation_id:undefined, observed_browser_id:undefined, observed_at:undefined,
+      result:{ status:'homework_open' }, ...patch,
+    })
+    const current = site('current-list', { result:{ status:'listed', all_read:true } })
+    const select = { ...tool('browser_select_tab'), result:'{"ok":true,"browser_id":"b1"}' }
+    const courses = site('courses', { observed_browser_id:'elsewhere' })
+    expect(verify([route(), courses, current], text)).toBe(current.id)
+    expect(verify([route(), select, answers], text)).toBe(answers.id)
+    const compact = { ...route(), result:JSON.stringify(toolReceipt(JSON.parse(route().result!))) }
+    expect(verify([compact, current], text)).toBe(current.id)
+    expect(verify([route()], text)).toBeUndefined()
+    expect(verify([current, route()], text)).toBeUndefined()
+    expect(verify([route(), courses], text)).toBeUndefined()
+    for (const patch of [
+      { document_list_only:undefined, result:{ document_list_only:true } },
+      { read_only:false }, { observed:true }, { navigation_only:true }, { authentication_only:true },
+      { repository:{ ...repository, revision:'old' } }, { result:{ noProgress:true } },
+      { result:{ complete:false } }, { result:{ pageLoadTimedOut:true } }, { result:{ challenge:true } },
+      { result:{ loggedIn:false } }, { result:{ workflowPending:true } }, { workflowPending:true },
+      { result:{ status:'pending' } }, { observation_id:'bogus' }, { resultUncertain:true },
+    ]) expect(verify([route(patch), current], text), JSON.stringify(patch)).toBeUndefined()
+  })
+
   it('纯查询工具显式返回的版本与观察标记同样必须有效', () => {
     const passive = (patch = {}) => ({ ...site('inspect', { navigation_only: undefined, read_only: true, ...patch }),
       name: 'browser_site_academy__inspect' })

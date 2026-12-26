@@ -52,6 +52,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
     if (siteTools.length) {
+      if (session.browserIds?.some(id => id && id !== session.browserId)) selected.add('browser_select_tab')
       selected.add('browser_set_checked')
       selected.add('browser_verify_operation')
       selected.add('browser_finish')

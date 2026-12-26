@@ -9,6 +9,7 @@ import { activeChat, chatStoreReady, createChat, isChatBusy, liveSession, newCha
 import { listenBrowserControl, registerBrowserControl } from '../browser/control'
 import { agentWatchBusy } from '../platform/panelAccess'
 import { packageWaitFor } from './websiteRuntime/submissionWait'
+import { rememberSitePopup } from './websiteRuntime/popupReturn'
 
 export const agentBrowserTabs = ref<AppBrowser[]>(listAppBrowsers())
 export const agentBrowserExpanded = ref(false)
@@ -212,7 +213,10 @@ export const startAgentBrowserWorkspace = () => {
         wait.selectPopup ??= () => {
           const current = liveSession(owner.id)
           if (current && current.browserId === state.openerId && browserIdsForChat(current).includes(tab.id)
-            && !closing.has(tab.id) && opening.has(tab.id)) bindChatBrowser(owner.id, tab.id)
+            && !closing.has(tab.id) && opening.has(tab.id)) {
+            bindChatBrowser(owner.id, tab.id)
+            rememberSitePopup(current, state.openerId, listAppBrowsers().find(row => row.id === state.openerId)?.url)
+          }
         }
         void openChatBrowserView(owner.id, tab).catch(error => console.error('[agent browser popup]', error))
         return

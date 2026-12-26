@@ -227,9 +227,12 @@ describe('统一 Agent 浏览器工作区', () => {
   })
 
   it.each(['finish', 'manual', 'abort'])('网站点击先创建弹窗再按实际操作状态切换 %s', async mode => {
+    const { sitePopupHint } = await import('../../src/services/agent/websiteRuntime/popupReturn')
     const owner = createChat()
     const openerId = await ensureAgentBrowser(owner.id)
     await startAgentBrowserWorkspace()
+    const original = 'https://example.com/list?private=hidden'
+    native.state?.({ payload: { id:openerId, url:original, title:'list' } })
     const control = new AbortController()
     const clear = registerPackageWait(openerId, { signal: control.signal, clickPending: true, pause: vi.fn(), resume: vi.fn() })
     const id = 'site-popup-' + mode
@@ -241,6 +244,18 @@ describe('统一 Agent 浏览器工作区', () => {
     if (mode === 'abort') control.abort()
     clear()
     expect(activeChat.value?.browserId).toBe(mode === 'finish' ? id : mode === 'manual' ? 'manual-tab' : openerId)
+    const session = activeChat.value!
+    const peek = (tab: string) => tab === openerId ? original : 'https://example.com/course'
+    const hint = sitePopupHint(session, peek)
+    if (mode === 'finish') {
+      expect(hint).toContain(JSON.stringify({ browser_id:openerId }))
+      expect(hint).not.toContain('hidden')
+      expect(sitePopupHint({ ...session }, peek)).toBe('')
+      expect(sitePopupHint(session, () => 'https://example.com/other')).toBe('')
+      expect(sitePopupHint(session, tab => tab === id ? 'https://external.example' : peek(tab))).toBe('')
+      session.browserIds = [id]
+      expect(sitePopupHint(session, peek)).toBe('')
+    } else expect(hint).toBe('')
   })
 
   it('空白弹窗在原对话打开，后续导航更新同一个标签', async () => {

@@ -14,6 +14,7 @@ import { getActiveAgentProfile } from './agentProfiles'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { browserChapterContext } from './websiteRuntime/observations'
 import { formatBrowserLiveContext } from './browserLoop'
+import { sitePopupHint } from './websiteRuntime/popupReturn'
 import { rememberBrowserTaskIntent } from './browserTask'
 import { bindAllWatchAgents, flushAllWatchAfterTurn } from '../platform'
 import {
@@ -292,7 +293,7 @@ export const sendChatMessage = async (
         const workflow = browserWorkflowForTurn(currentTools(), steps)
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
-        return [extra, workflow, formatBrowserLiveContext({
+        return [extra, workflow, preferSiteTools && sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],

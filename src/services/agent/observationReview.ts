@@ -75,7 +75,8 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
         // Only host fields bound to this installation count. Ignore any
         // navigation/read-only claims inside the package's result. Legacy
         // receipts without these fields can only come from passive tools.
-        if (result.read_only === undefined && result.navigation_only === undefined && result.authentication_only === undefined && !result.repository) {
+        if (result.read_only === undefined && result.navigation_only === undefined && result.authentication_only === undefined
+          && result.document_list_only === undefined && !result.repository) {
           if (!binding.tool.commands.every(op => PASSIVE_WEBSITE_COMMANDS.has(op) && op !== 'state.write' && op !== 'service.request')) return
         } else {
           if (result.ok !== true || result.repository?.id !== binding.siteId || result.repository?.revision !== binding.revision ||
@@ -88,6 +89,16 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
             if (result.read_only !== true || result.navigation_only || result.authentication_only ||
               result.result.challenge || result.result.loggedIn === true || result.workflowPending) return
             awaitingLogin.add(site)
+            latest = undefined
+            continue
+          }
+          if (result.document_list_only === true) {
+            const data = result.result
+            if (login || result.read_only !== true || result.observed !== false || result.navigation_only
+              || result.authentication_only || result.observation_id || result.observed_browser_id || result.observed_at != null
+              || result.workflowPending || !data || data.workflowPending || data.challenge || data.loggedIn === false
+              || data.complete === false || data.status === 'pending' || data.watching) return
+            // Location alone cannot confirm the goal or reuse an earlier read.
             latest = undefined
             continue
           }

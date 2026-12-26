@@ -10,6 +10,30 @@ const host = (signal = new AbortController().signal): WebsiteHost => ({
 })
 const code = (body: string) => `var ZErrorSitePackage = { *create({args}) { ${body} } };`
 describe('网站运行包 API 2',()=>{
+  it('仅成功列出当前文档时，宿主可以标记为定位提示，不能当成页面观察', async () => {
+    const top = { frameId:'root', loaderId:'live', url:'https://academy.example/assignment' }
+    const list = { op:'document.list', args:{} } as const
+    const query = { op:'document.query', args:{ document:top, selector:'main', limit:1 } } as const
+    const wait = { op:'browser.wait', args:{ ms:200 } } as const
+    const invoke = async (ops: (typeof list | typeof query | typeof wait)[], mode = '') => {
+      const runtime = runtimeFixture(code(ops.map(op => 'yield ' + JSON.stringify(op) + ';').join('') +
+        'return {document_list_only:true};'))
+      runtime.tools[0].commands = ['document.list','document.query','browser.wait']
+      runtime.tools[0].result = objectSchema({ document_list_only:{ type:'boolean' } })
+      const io = host()
+      io.documents = () => [top]
+      io.scoped = async op => op === 'document.list'
+        ? { ok:mode !== 'failed', documents:mode === 'empty' ? [] : [{ ...top, loaderId:mode === 'old' ? 'old' : 'live' }] }
+        : { ok:true, nodes:[{visible:true}] }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    expect(await invoke([list])).toMatchObject({ observed:false, read_only:true, document_list_only:true })
+    for (const ops of [[], [query], [list, wait], [list, query], [query, list]]) {
+      expect((await invoke(ops)).document_list_only).toBeUndefined()
+    }
+    for (const mode of ['empty','failed','old']) expect((await invoke([list], mode)).document_list_only).toBeUndefined()
+  })
+
   it('只认可同一授权的账号与密码、一次宿主确认的登录点击及跳转后主文档的真实读取', async () => {
     const form = { frameId:'f', loaderId:'form', url:'https://academy.example/login' }
     const landing = { ...form, loaderId:'next', url:'https://academy.example/student' }

@@ -108,6 +108,7 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
     // mutation for permissions, checkpointing, recovery and login checks.
     let navigationOnly = !resume
     const login = !resume && pinned.tool.name === 'login' ? loginEvidence() : undefined
+    let identified: BrowserDocument | undefined
     let linkSource: Map<string, BrowserDocument> | undefined
     const checkLanding = () => {
       if (!linkSource) return
@@ -130,7 +131,11 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
         if (requiresResumeRead) throw new Error('流程恢复后必须先核对实际页面')
         validateWebsiteValue(step.value, pinned.tool.result, '网站工具结果')
         checkLanding()
+        // A single document.list can identify a detail tab and suggest
+        // returning to its opener. It is never evidence of the requested data.
+        const top = index === 1 && identified ? host.documents?.()[0] : undefined
         return { ok: true, observed, read_only: !mutated,
+          ...(top && identified && sameBrowserDocument(identified, top) ? { document_list_only: true } : {}),
           ...(mutated && navigationOnly && !linkSource ? { navigation_only: true } : {}),
           ...(observed && login?.confirmed(step.value, host.documents?.()[0]) ? { authentication_only: true } : {}),
           repository: { id: pinned.siteId, host: pinned.host, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
@@ -190,6 +195,10 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       }
       active()
       const receipt = response as Record<string, unknown> | null
+      if (!resume && index === 0 && command.op === 'document.list' && receipt?.ok === true
+        && !receipt.error && !receipt.denied && !receipt.resultUncertain && Array.isArray(receipt.documents)) {
+        identified = receipt.documents[0]
+      }
       login?.record(command.op, args, mutation, receipt)
       if (mutation && navigationOnly) {
         if (receipt?.ok !== true || receipt.error || receipt.denied || receipt.dispatched === false || receipt.resultUncertain ||
