@@ -475,7 +475,7 @@ export const executeChatTool = async (input: {
         if (call.name !== 'browser_wait' && call.name !== 'browser_get_state') {
           const { noteBrowserToolResult } = await import('./agentLessons')
           const { peekAppBrowserUrl } = await import('../browser/appBrowser')
-          noteBrowserToolResult(peekAppBrowserUrl(browserId), call.name, raw, args)
+          noteBrowserToolResult(peekAppBrowserUrl(browserId), call.name, raw)
         }
       } catch {
         // 教训记失败不影响工具结果

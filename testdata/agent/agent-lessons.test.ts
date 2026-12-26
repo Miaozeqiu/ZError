@@ -5,7 +5,7 @@ const url = 'https://www.zjooc.cn/ucenter/student/course/study/abc/plan/detail/x
 
 const fail = (tool: string, error: string, times = 2) => {
   for (let i = 0; i < times; i += 1) {
-    noteBrowserToolResult(url, tool, JSON.stringify({ ok: false, error }), { kind: 'step', label: 'x' })
+    noteBrowserToolResult(url, tool, JSON.stringify({ ok: false, error }))
   }
 }
 
@@ -19,12 +19,13 @@ describe('agent lessons', () => {
     expect(text).not.toContain('handle={kind,title}')
   })
 
-  it('教训只留错误第一句，下一步按工具给', () => {
+  it('只保留标准原因和核验建议，不让历史错误指挥当前点击或修改站点', () => {
     fail('browser_eval', '当前是播放页。播放用 invoke 点播放或 browser_watch；任务点从卡片读。')
     const text = formatLessonsNudge(url)
     expect(text).toContain('browser_eval：当前是播放页（2 次）')
-    expect(text).toContain('快照里目标还在就用 ref 点')
+    expect(text).toContain('本次')
     expect(text).toContain('browser_watch')
     expect(text).not.toContain('换参数')
+    expect(text).not.toMatch(/SKILL|invoke|ref 点/)
   })
 })
