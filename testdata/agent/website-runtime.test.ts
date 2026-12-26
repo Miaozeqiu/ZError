@@ -10,6 +10,61 @@ const host = (signal = new AbortController().signal): WebsiteHost => ({
 })
 const code = (body: string) => `var ZErrorSitePackage = { *create({args}) { ${body} } };`
 describe('网站运行包 API 2',()=>{
+  it('宿主逐步区分页面导航、真实读页与编辑，不允许未知点击或稍后的导航覆盖写入', async () => {
+    const first = { frameId:'f', loaderId:'start', url:'https://academy.example/list' }
+    const next = { ...first, loaderId:'next', url:'https://academy.example/work' }
+    const commands = {
+      read: { op:'document.query', args:{ document:next, selector:'body', limit:1 } },
+      navigate: { op:'document.navigate', args:{ document:first, url:next.url } },
+      link: { op:'document.click', args:{ document:first, selector:'a' } },
+      draft: { op:'document.click', args:{ document:first, selector:'a', effect:'draft' } },
+      submit: { op:'document.click', args:{ document:first, selector:'a', effect:'submit' } },
+      fill: { op:'document.fill', args:{ document:first, selector:'textarea', text:'draft' } },
+      edit: { op:'document.edit', args:{ document:first, edits:[{ action:'click', selector:'li' }] } },
+      play: { op:'media.play', args:{ document:first, selector:'video' } },
+      select: { op:'document.select', args:{ document:first, selector:'select', index:1 } },
+    } as const
+    const invoke = async (steps: (keyof typeof commands)[], target = '', landing = '', accepted = true) => {
+      const body = steps.map(key => 'yield ' + JSON.stringify(commands[key]) + ';').join('')
+      const runtime = runtimeFixture(code(body + "return {title:'done'};"))
+      runtime.tools[0].commands = [...new Set(steps.map(key => commands[key].op))]
+      const io = host()
+      let documents = [first], clicked = false
+      io.documents = () => documents
+      io.currentUrl = async () => {
+        if (clicked && landing === 'frame') documents = [first, { ...next, frameId:'child' }]
+        return first.url
+      }
+      io.popupPending = () => clicked && landing === 'popup'
+      io.scoped = async op => {
+        if (op !== 'document.click') return { ok:true }
+        clicked = true
+        if (landing === 'immediate') documents = [next]
+        if (landing === 'uncertain') return { ok:true, navigation_target:target, resultUncertain:true }
+        return { ok:accepted, navigation_target:target }
+      }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    expect(await invoke(['navigate','read'])).toMatchObject({ observed:true, navigation_only:true, read_only:false })
+    expect(await invoke(['link','read'], 'tab')).toMatchObject({ observed:true, navigation_only:true, read_only:false })
+    expect(await invoke(['link','read'], 'link', 'frame')).toMatchObject({ observed:true, navigation_only:true })
+    expect(await invoke(['link','read'], 'link', 'immediate')).toMatchObject({ observed:true, navigation_only:true })
+    expect((await invoke(['link','read'], 'tab', 'uncertain')).navigation_only).toBeUndefined()
+    for (const op of ['draft','submit'] as const) {
+      expect((await invoke([op,'read'], 'link', 'frame')).navigation_only).toBeUndefined()
+    }
+    expect(await invoke(['read','link'], 'link', 'popup')).toMatchObject({ observed:false, navigation_only:true })
+    expect((await invoke(['link','read'], 'link')).navigation_only).toBeUndefined()
+    expect((await invoke(['link','read'], '', 'frame')).navigation_only).toBeUndefined()
+    expect((await invoke(['link','read'], 'tab', '', false)).navigation_only).toBeUndefined()
+    expect((await invoke(['link','navigate','read'], 'link')).navigation_only).toBeUndefined()
+    for (const op of ['edit','fill','select','play'] as const) {
+      const result = await invoke([op,'navigate','read'])
+      expect(result).toMatchObject({ observed:true, read_only:false })
+      expect(result.navigation_only).toBeUndefined()
+    }
+  })
+
   it('只有实际网页读取才产生宿主观察证据，操作后需要重新读取', async () => {
     for (const [body, observed, readOnly] of [
       ["return {title:'done'};", false, true],

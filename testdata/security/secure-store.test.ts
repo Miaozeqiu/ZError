@@ -83,6 +83,33 @@ describe('encrypted document bridge', () => {
     await save([a, b])
     expect(bridge.mock.calls[2][1].value).toEqual({ chatBase: 'v2', rows: [1, 0] })
   })
+  it('增量过期时用入队时的原始快照和图片重发，同一历史行只能被引用一次', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const { writeSecureDocument } = await import('../../src/services/security/secureStore')
+    const history = { id:'history', messages:[{ content:'x'.repeat(20_000) }] }
+    const draft = { id:'draft', messages:[{ content:'before' }] }
+    const image = 'data:image/png;base64,YQ=='
+    const images = { img:image }
+    bridge.mockResolvedValueOnce({ chatRevision:'v1' }).mockRejectedValueOnce('CHAT_SNAPSHOT_STALE')
+      .mockResolvedValueOnce({ chatRevision:'v2' })
+    await writeSecureDocument('agent_chats', [history], { ackOnly:true })
+    const saving = writeSecureDocument('agent_chats', [history, history, draft], { ackOnly:true }, images)
+    draft.messages[0].content = 'after'
+    images.img = 'edited'
+    await saving
+    const original = { id:'draft', messages:[{ content:'before' }] }
+    expect(bridge.mock.calls[1][1].value).toEqual({ chatBase:'v1', rows:[0, history, original], images:{ img:image } })
+    expect(bridge.mock.calls[2][1].value).toEqual({ sessions:[history, history, original], images:{ img:image } })
+  })
+  it('非对象行不能作为增量引用，仍按原 JSON 数组语义交给原生端检验', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const { writeSecureDocument } = await import('../../src/services/security/secureStore')
+    bridge.mockResolvedValue({ chatRevision:'v1' })
+    const row = { id:'a' }
+    await writeSecureDocument('agent_chats', [row], { ackOnly:true })
+    await writeSecureDocument('agent_chats', [row, 0, undefined, null], { ackOnly:true })
+    expect(bridge.mock.calls[1][1].value).toEqual([row, 0, null, null])
+  })
   it('落盘失败不重试、不移动版本，只有已失效的快照才重发全量', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const store = await import('../../src/services/security/secureStore')

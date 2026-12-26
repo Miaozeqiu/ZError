@@ -1,15 +1,17 @@
 import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { PASSIVE_WEBSITE_COMMANDS } from './websiteRuntime/protocol'
+import { isReadOnlyBrowserScript } from './core/scriptEffect'
 import type { ImportTaskStep } from '../app/importTasks'
 
 /** 只识别用户当前明确提出的只读复核要求，不根据助手总结推断。 */
 export const isReadOnlyReviewGoal = (goal: string): boolean => {
   const quiz = /(?:章节|本节|本章|小节).{0,10}(?:测验|测试)/.test(goal)
-  if ((!/只读/.test(goal) && !quiz) || !/核对|复核|查看|读取|检查|分析|观察|看(?:一?下|看)|读题/.test(goal)) return false
-  const action = '(?:播放|刷课|刷完|看完|播完|答题|作答|提交|保存|修改|填写|补填|做题|做完|输入|点击|勾选|删除|进入|切换|打开|导航|上传|下载|登录)'
-  const active = goal.replace(new RegExp('(?:不要|不必|无需|不用|禁止|不能|不|别)(?:再|去|做|进行)?' + action, 'g'), '')
-    .replace(new RegExp('(?:已经|已)' + action, 'g'), '')
-    .replace(/(?:作答|答题|填写)(?:情况|状态|记录|结果|进度|详情)/g, '')
+  const explicit = /(?:只|仅)(?:读|核对|复核|查看|查询|检查|看)/.test(goal)
+  if ((!explicit && !quiz) || !/核对|复核|查看|查询|读取|检查|分析|观察|看(?:一?下|看)|只看|仅看|读题/.test(goal)) return false
+  const action = '(?:播放|刷课|刷完|看完|播完|答题|作答|提交|保存|暂存|修改|改动|填写|补填|做题|做完|输入|点击|勾选|删除|上传|下载|登录)'
+  const active = goal.replace(new RegExp('(?:不要|不必|无需|不用|禁止|不能|不|别)(?:再|去|做|进行)?' + action + '(?:(?:、|或|和|以及)' + action + ')*', 'g'), '')
+    .replace(new RegExp('(?:已经|已|尚未|未)' + action, 'g'), '')
+    .replace(/(?:作答|答题|填写|提交|暂存)(?:情况|状态|记录|结果|进度|详情)/g, '')
     .replace(/(?:已经|已)完成/g, '')
   return !new RegExp(action + '|完成(?:章节|课程|视频|作业|测验|任务|\\s*\\d)').test(active)
     && !(quiz && /(?:^|[^未不])(?:完成|做|参加)(?:一下|下)?[^，。！？；]{0,14}(?:测验|测试)/.test(active))
@@ -19,7 +21,7 @@ export const isReadOnlyReviewGoal = (goal: string): boolean => {
 export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string) {
   const requested = Boolean(goal && isReadOnlyReviewGoal(goal)
     && (/(?:浏览器|网页|页面|站点|网站|章节|本章|小节|本节)/.test(goal)
-      || (browserId && !/(?:附件|本地|文件|题库)/.test(goal))))
+      || (browserId && !/(?:附件|本地|文件|题库)/.test(goal) && (/只读/.test(goal) || steps.some(step => step.name?.startsWith('browser_'))))))
   return {
     reviewRequested: requested,
     reviewObservationId: requested ? reviewObservationId(goal, steps, browserId, url) : undefined,
@@ -30,32 +32,65 @@ export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[]
 export const reviewObservationId = (goal: string | undefined, steps: ImportTaskStep[], browserId: string, url: string,
   now = Date.now()): string | undefined => {
   if (!goal || !isReadOnlyReviewGoal(goal) || !browserId || !url) return
-  const allowed = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_page|browser_screenshot|browser_get_state|browser_find|browser_eval|browser_scroll)$/
-  const tools = steps.filter(step => step.kind === 'tool' && step.name !== 'browser_finish')
-  const packageRead = (step: ImportTaskStep) => {
-    const binding = installedWebsiteRuntimeTool(step.name || '')
-    if (!binding) return false
-    if (binding.tool.commands.every(op => PASSIVE_WEBSITE_COMMANDS.has(op) && op !== 'state.write' && op !== 'service.request')) return true
-    // 多用途工具也能纯读取。只采信宿主外层回执，并绑定当前安装版本；仓库 result 中的声明无效。
+  const auxiliary = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_state|browser_find|browser_run_status)$/
+  const stay = /(?:不(?:要|得|能|许|用)?|别|禁止)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开新标签)|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
+  let latest: string | undefined
+  for (const step of steps) {
+    if (step.kind !== 'tool' || step.name === 'browser_finish') continue
+    if (step.status !== 'done') return
+    const name = step.name || ''
+    if (auxiliary.test(name)) continue
     try {
-      const receipt = JSON.parse(step.result || '{}')
-      return receipt.ok === true && receipt.observed === true && receipt.read_only === true
-        && receipt.repository?.id === binding.siteId && receipt.repository?.revision === binding.revision
-        && receipt.repository?.sha256 === binding.runtime.bundle.sha256
-    } catch { return false }
+      const result = JSON.parse(step.result || '{}')
+      if (!result || result.ok === false || result.error || result.denied || result.resultUncertain) return
+      // Waiting on a slow page is legitimate, but its pre-wait contents
+      // cannot attest to the state of the page after loading.
+      if (name === 'browser_wait' || name === 'browser_scroll') {
+        if (name === 'browser_wait') {
+          const { fn } = JSON.parse(step.arguments || '{}')
+          if (fn && !isReadOnlyBrowserScript(fn)) return
+        }
+        latest = undefined
+        continue
+      }
+      if (name === 'browser_eval') {
+        if (step.arguments && !isReadOnlyBrowserScript(JSON.parse(step.arguments).script || '')) return
+        continue
+      }
+      if (name === 'browser_site_graph' && ['get', 'list'].includes(JSON.parse(step.arguments || '{}').action)) continue
+      if (name === 'browser_todo' && result.ok === true) continue
+      // Navigating does not prove the goal. Only a later observation of the
+      // selected tab can do so. Never reuse a previous tab's proof.
+      if (/^browser_(navigate|open_tab|select_tab)$/.test(name)
+        || (name === 'browser_home_shortcuts' && JSON.parse(step.arguments || '{}').action === 'list')) {
+        if (stay || result.ok !== true || (name === 'browser_navigate' && !/^https?:\/\//i.test(result.url))) return
+        latest = undefined
+        continue
+      }
+      if (name !== 'browser_get_page' && name !== 'browser_screenshot') {
+        const binding = installedWebsiteRuntimeTool(name)
+        if (!binding) return
+        if (result.result?.ok === false || result.result?.noProgress || result.result?.pageLoadTimedOut) return
+        // Only host fields bound to this installation count. Ignore any
+        // navigation/read-only claims inside the package's result. Legacy
+        // receipts without these fields can only come from passive tools.
+        if (result.read_only === undefined && result.navigation_only === undefined && !result.repository) {
+          if (!binding.tool.commands.every(op => PASSIVE_WEBSITE_COMMANDS.has(op) && op !== 'state.write' && op !== 'service.request')) return
+        } else {
+          if (result.ok !== true || result.repository?.id !== binding.siteId || result.repository?.revision !== binding.revision ||
+            result.repository?.sha256 !== binding.runtime.bundle.sha256) return
+          if (!stay && result.navigation_only === true && result.read_only === false) {
+            latest = undefined
+            if (result.observed === false) continue
+          } else if (result.read_only !== true || result.navigation_only === true) return
+          if (result.observed !== true) return
+        }
+      }
+      latest = !result.snapshotStale && !result.empty && result.observation_id === step.id
+        && result.observed_browser_id === browserId && Number.isFinite(result.observed_at)
+        && now - result.observed_at <= 120_000 && result.observed_at <= now
+        && (!result.url || String(result.url).split('#')[0] === url.split('#')[0]) ? step.id : undefined
+    } catch { return }
   }
-  if (tools.some(step => !(allowed.test(step.name || '') || packageRead(step)) || step.status !== 'done')) return
-  // 滚动后须重新读取视口；其余只读工具可继续检查已经确认的文档。
-  let lastScroll = -1
-  tools.forEach((step, index) => { if (step.name === 'browser_scroll') lastScroll = index })
-  const latest = tools.slice(lastScroll + 1).filter(step => ['browser_get_page', 'browser_screenshot'].includes(step.name || '') || packageRead(step)).at(-1)
-  if (!latest) return
-  try {
-    const result = JSON.parse(latest.result || '{}')
-    if (result.ok === false || result.error || result.snapshotStale || result.empty
-      || result.observation_id !== latest.id || result.observed_browser_id !== browserId
-      || !Number.isFinite(result.observed_at) || now - result.observed_at > 120_000 || result.observed_at > now
-      || (result.url && String(result.url).split('#')[0] !== url.split('#')[0])) return
-    return latest.id
-  } catch { return }
+  return latest
 }

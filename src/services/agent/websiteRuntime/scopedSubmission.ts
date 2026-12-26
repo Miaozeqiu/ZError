@@ -16,12 +16,14 @@ type Interaction = {
   signal: AbortSignal
   epoch?: { expectedEpoch: number }
   url: string
+  onNavigationTarget?: (kind: 'link' | 'tab') => void
 }
 type Target = {
   label: string
   hint?: string
   role?: string
   identity?: string
+  navigation?: 'link' | 'tab'
 }
 
 const refused = (error: string) => JSON.stringify({ ok: false, denied: true, dispatched: false, error })
@@ -56,6 +58,23 @@ export function needsSubmissionConfirmation(target: Target, homework: boolean, u
   )
 }
 
+// Only a control inspected by the host can nominate a navigation. A link
+// additionally needs a document transition or popup after the click.
+function navigationTarget(node: { tag: string; visible?: boolean; disabled?: boolean },
+  attrs: Record<string, string>, role: string, label: string): Target['navigation'] {
+  if (node.visible !== true || node.disabled || attrs['aria-disabled'] === 'true' || attrs['aria-checked']
+    || /^(?:input|textarea|select|option|label|button)$/i.test(node.tag)
+    || /^(?:submit|reset|checkbox|radio|option|switch|textbox|button)$/i.test(role)) return
+  const tab = role === 'tab' || /(?:^|\s)tab-item(?:\s|$)/.test(attrs.class || '')
+  if (!tab && !/^(?:a|link|menuitem)$/i.test(role)) return
+  // Assignment links often contain an inline submission status.
+  const action = /提交|暂存|保存|交卷|删除|退出|登录|同意|勾选|播放|发布|上传|下载|报名|加入|退课|退选|确认|^(?:[A-Z][.、．:：]|[A-Z]$|save|submit|delete|login|logout|agree|play|download|upload)/i
+  if ([label, attrs['aria-label'], attrs.title].some(value => value && action.test(value.replace(/\s/g, '').replace(/[已未]提交/g, '')))) return
+  if (/submit|save|delete|remove|logout|signout|login|agree|answer|checkbox|radio|upload|download|enroll|play(?:er)?\b/i
+    .test([attrs.id, attrs.class, attrs.name].join(' '))) return
+  return tab ? 'tab' : 'link'
+}
+
 async function inspectTarget({ args, browserId, epoch }: Interaction): Promise<Target> {
   const host = String(args.host)
   const current = args.document as BrowserDocument
@@ -66,16 +85,17 @@ async function inspectTarget({ args, browserId, epoch }: Interaction): Promise<T
     document: current,
     action: 'query',
     selector,
-    attributes: ['aria-label', 'title', 'id', 'class', 'role', 'type', 'name', 'aria-checked'],
+    attributes: ['aria-label', 'title', 'id', 'class', 'role', 'type', 'name', 'aria-checked', 'aria-disabled'],
     limit: 1,
     offset: Math.max(0, Number(args.nth || 1) - 1),
   }, epoch).catch(() => null)
   const node = query?.ok && Array.isArray(query.nodes) && query.nodes[0]
   if (!node) return { label: '', hint: selector }
   const attrs = node.attributes || {}
+  const label = String(node.text || attrs['aria-label'] || attrs.title || '').trim()
+  const role = String(attrs.role || attrs.type || node.tag || '')
   return {
-    label: String(node.text || attrs['aria-label'] || attrs.title || '').trim(),
-    role: String(attrs.role || attrs.type || node.tag || ''),
+    label, role, navigation: navigationTarget(node, attrs, role, label),
     hint: [selector, attrs.id, attrs.class, attrs.type, attrs.name, attrs['aria-label']].join(' '),
     identity: JSON.stringify([current, node.selector, node.index, node.visible, node.disabled, attrs['aria-checked']]),
   }
@@ -109,6 +129,9 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     if (!target.identity) return refused('批量填写目标已变化，请重新读取页面')
     if (agreement || submission) return refused('请单独核对并执行提交或协议确认')
     return
+  }
+  if (!agreement && !submission && target.navigation && (args.effect === undefined || args.effect === 'interact')) {
+    input.onNavigationTarget?.(target.navigation)
   }
   if (!agreement && (!submission || policy.submit === 'allow')) return
   const grant = wait?.submissions

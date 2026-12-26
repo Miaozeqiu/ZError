@@ -65,17 +65,18 @@ export async function executeWebsiteHostTool(name: string, args: Record<string, 
   if (args.action === 'click') {
     const { checkSubmission } = await import('./scopedSubmission')
     const url = String((args.document as {url?: string})?.url || '')
+    let navigationTarget: 'link' | 'tab' | undefined
     const rejected = await checkSubmission({ args, browserId, epoch, sessionId: ctx.parentSessionId || ctx.sessionId,
-      currentBrowser: ctx.browserId, signal:ctx.abort, url })
+      currentBrowser: ctx.browserId, signal:ctx.abort, url, onNavigationTarget: kind => { navigationTarget = kind } })
     if (rejected) return rejected
     ctx.abort.throwIfAborted()
     const wait = packageWaitFor(browserId)
-    if (wait) {
-      wait.signal.throwIfAborted()
-      wait.clickPending = true
-      try { return JSON.stringify(await callProtocol(browserId, 'website_document', args, epoch)) }
-      finally { wait.clickPending = false }
-    }
+    wait?.signal.throwIfAborted()
+    if (wait) wait.clickPending = true
+    try {
+      const result = await callProtocol(browserId, 'website_document', args, epoch)
+      return JSON.stringify({ ...result, navigation_target: navigationTarget })
+    } finally { if (wait) wait.clickPending = false }
   }
   const result = await callProtocol(browserId, 'website_document', args, epoch)
   return JSON.stringify(result)

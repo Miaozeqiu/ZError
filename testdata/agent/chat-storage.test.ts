@@ -45,6 +45,21 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
 describe('会话保留与运行检查点', () => {
+  it('发现新的凭据后会再次脱敏历史回执中的嵌套 JSON，不复用上次未脱敏的行', async () => {
+    const store = await load()
+    const session = store.createChat()
+    const content = JSON.stringify({ result: JSON.stringify({ text: 'example-sensitive-value' }) })
+    session.messages.push({ ...reply(), content })
+    await store.flushChatCheckpoint()
+    expect(lastSnapshot()[0].messages[0].content).toBe(content)
+    const { rememberRedaction } = await import('../../src/services/security/secretRedaction')
+    rememberRedaction('example-sensitive-value', '{{secret:test/field}}')
+    await store.flushChatCheckpoint()
+    expect(lastSnapshot()[0].messages[0].content).toContain('{{secret:test/field}}')
+    expect(JSON.stringify(lastSnapshot())).not.toContain('example-sensitive-value')
+    expect(session.messages[0].content).toBe(content)
+  })
+
   it('第 41 个会话不会停止或清理较早运行的任务，结束的历史按最后活动时间回收', async () => {
     const store = await load()
     const old = store.createChat({ browserId: 'active-tab' })

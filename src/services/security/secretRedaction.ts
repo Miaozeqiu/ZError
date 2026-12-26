@@ -44,3 +44,7 @@ export const redactObject = <T>(value: T): T => {
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, ['id', 'name', 'role', 'tool_call_id', 'source_message_id'].includes(key) ? item : redactObject(item)])) as T
   return value
 }
+
+// 仅供紧接着同步复制的存储快照使用。没有本地待替换值时无需逐个
+// 解析历史工具的 JSON 字符串，原生存储始终执行自己的脱敏。
+export const redactBeforeSnapshot = <T>(value: T): T => known.size ? redactObject(value) : value

@@ -1,6 +1,7 @@
 import { serviceMutation } from './serviceBroker'
 import { withWebsiteSandbox } from './sandbox'
 import { websiteHostAwait } from './abortable'
+import { sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
 import { validateWebsiteValue, verifyWebsiteRuntime, websiteUrlInScope, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
 
 export type WebsiteHost = {
@@ -9,6 +10,7 @@ export type WebsiteHost = {
   readOnly: () => boolean
   isActive: () => boolean
   popupPending?: () => boolean
+  documents?: () => readonly BrowserDocument[]
   currentUrl: (scopedDocument?: boolean) => Promise<string>
   invoke: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
   waitForPage: (timeoutMs: number) => Promise<Record<string, unknown>>
@@ -101,6 +103,21 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
   const source = `${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${payload}); (json => JSON.stringify(__websiteTask.next(JSON.parse(json))))`
   return withWebsiteSandbox(source, async next => {
     let requiresResumeRead = Boolean(resume), observed = false, mutated = false
+    // This is evidence for the completion check only. Navigation remains a
+    // mutation for permissions, checkpointing, recovery and login checks.
+    let navigationOnly = !resume
+    let linkSource: Map<string, BrowserDocument> | undefined
+    const checkLanding = () => {
+      if (!linkSource) return
+      const before = linkSource
+      if (host.popupPending?.() || host.documents?.().some(doc => {
+        const old = before.get(doc.frameId)
+        return !old || !sameBrowserDocument(doc, old)
+      })) {
+        linkSource = undefined
+        observed = false
+      }
+    }
     let receiptJson = 'null'
     for (let index = 0; index < 512; index++) {
       active()
@@ -110,7 +127,10 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       if (step.done) {
         if (requiresResumeRead) throw new Error('流程恢复后必须先核对实际页面')
         validateWebsiteValue(step.value, pinned.tool.result, '网站工具结果')
-        return { ok: true, observed, read_only: !mutated, repository: { id: pinned.siteId, host: pinned.host, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
+        checkLanding()
+        return { ok: true, observed, read_only: !mutated,
+          ...(mutated && navigationOnly && !linkSource ? { navigation_only: true } : {}),
+          repository: { id: pinned.siteId, host: pinned.host, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
       }
       if (host.popupPending?.()) throw new Error('点击已打开新标签，请先核对新页面，不要重复点击')
       const command = step.value as { op?: unknown; args?: unknown } | null
@@ -119,8 +139,9 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       const spec = commands[command.op as WebsiteCommandName]
       validateWebsiteValue(command.args, spec.schema, '宿主命令参数')
       const args = command.args as Record<string, unknown>
-      if ((spec.mutates || serviceMutation(command.op, args)) && host.readOnly()) throw new Error('当前权限只允许网站工具读取页面')
-      if ((spec.mutates || serviceMutation(command.op, args)) && requiresResumeRead) throw new Error('流程恢复后先读取实际页面，不得直接重放操作')
+      const mutation = spec.mutates || serviceMutation(command.op, args)
+      if (mutation && host.readOnly()) throw new Error('当前权限只允许网站工具读取页面')
+      if (mutation && requiresResumeRead) throw new Error('流程恢复后先读取实际页面，不得直接重放操作')
       if (command.op === 'workflow.checkpoint' && requiresResumeRead) throw new Error('恢复核对前不能覆盖检查点')
       const localResource = command.op === 'resource.read'
       // Public, hash-pinned package assets do not access a tab. Avoid a native
@@ -132,7 +153,15 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       }
       active()
       // 依据实际发出的宿主命令记录本次调用，不能由仓库自行声明只读。
-      if (spec.mutates || serviceMutation(command.op, args)) mutated = true
+      checkLanding()
+      if (command.op === 'workflow.checkpoint' || (mutation && linkSource)) {
+        navigationOnly = false
+        linkSource = undefined
+      }
+      // A synchronous redirect can already have replaced the frame by the
+      // time click returns. Use the scoped list from before dispatch.
+      const beforeClick = navigationOnly && command.op === 'document.click' ? host.documents?.() : undefined
+      if (mutation) mutated = true
       if (spec.mutates && /^(?:browser\.|document\.|media\.|credentials\.)/.test(command.op)) observed = false
       if (command.op === 'resource.read') {
         const resource = pinned.runtime.resources?.find(row => row.id === args.id)
@@ -158,6 +187,15 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       }
       active()
       const receipt = response as Record<string, unknown> | null
+      if (mutation && navigationOnly) {
+        if (receipt?.ok !== true || receipt.error || receipt.denied || receipt.dispatched === false || receipt.resultUncertain ||
+          (args.effect !== undefined && args.effect !== 'interact')) navigationOnly = false
+        else if (command.op === 'document.click' && receipt.navigation_target === 'link') {
+          if (beforeClick?.length) linkSource = new Map(beforeClick.map(doc => [doc.frameId, doc]))
+          else navigationOnly = false
+        } else if (command.op === 'document.click') navigationOnly = receipt.navigation_target === 'tab'
+        else navigationOnly = command.op === 'document.navigate' || command.op === 'browser.navigate'
+      }
       const actualRead = command.op === 'browser.observe'
         ? typeof receipt?.snapshot === 'string' && Boolean(receipt.snapshot.trim())
         : (command.op === 'document.query' || command.op === 'media.read') && receipt?.ok === true

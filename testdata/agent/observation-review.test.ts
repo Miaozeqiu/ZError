@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { runtimeBinding, runtimeFixture } from './fixtures/websiteRuntime'
-import { isReadOnlyReviewGoal, reviewObservationId } from '../../src/services/agent/observationReview'
+import { isReadOnlyReviewGoal, reviewEvidence, reviewObservationId } from '../../src/services/agent/observationReview'
+import { projectToolResult } from '../../src/services/model/toolResultProjection'
+import { canReviewFinalReply, currentTaskFinish } from '../../src/services/agent/taskCompletion'
 import type { ImportTaskStep } from '../../src/services/app/importTasks'
 
 vi.mock('../../src/services/agent/websiteRepository', () => ({
   installedWebsiteRuntimeTool: (name: string) => name === 'browser_site_academy__read_catalog'
-    ? { ...runtimeBinding(), tool: { ...runtimeFixture().tools[0], commands: ['document.query', 'document.click'] } } : undefined,
+    ? { ...runtimeBinding(), tool: { ...runtimeFixture().tools[0], commands: ['document.query', 'document.click'] } }
+    : name === 'browser_site_academy__inspect' ? { ...runtimeBinding(), tool: { commands: ['document.query'] } } : undefined,
 }))
 
 const goal = '本次只做只读复核，不答题、不点击选项、不提交，不进入其他章节。读取当前已提交结果页，核对题号与 ID。'
@@ -16,6 +19,106 @@ const read = (patch = {}): ImportTaskStep => ({ id: 'page', name: 'browser_get_p
 const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTaskStep => ({ id: name, name, kind: 'tool', label: name, status })
 
 describe('read-only review completion', () => {
+  const request = '帮我看下课程里那份作业，四道题之前填的答案还在吗？只读核对，不改动、不暂存、不提交。'
+  const nav = { ...tool('browser_navigate'), result: JSON.stringify({ ok: true, url: 'https://academy.example/' }) }
+  const name = 'browser_site_academy__read_catalog'
+  const binding = runtimeBinding()
+  const repository = { id: binding.siteId, revision: binding.revision, sha256: binding.runtime.bundle.sha256 }
+  const site = (id: string, override = {}): ImportTaskStep => ({ ...tool(name), id,
+    result: JSON.stringify({ ok: true, repository, observed: true, read_only: false, navigation_only: true,
+      observation_id: id, observed_browser_id: 'b1', observed_at: now, ...override }) })
+  const list = site('list', { observed_browser_id: 'original' })
+  const opened = site('open', { observed: false, observation_id: undefined, observed_browser_id: undefined, observed_at: undefined })
+  const answers = site('answers', { navigation_only: undefined, read_only: true })
+  const verify = (steps: ImportTaskStep[], text = request) => reviewObservationId(text, steps, 'b1', url, now)
+
+  it('核对作业可以先在原标签选课、再到新标签读题，收尾不依赖特定用词', () => {
+    for (const text of [request, request.replace('只读核对', '只核对'), '从列表打开作业，只读核对，不填写、保存或提交。']) {
+      expect(isReadOnlyReviewGoal(text)).toBe(true)
+      expect(verify([tool('read_agent_skill'), nav, list, opened, answers], text)).toBe('answers')
+      expect(verify([nav, site('read-in-place')], text)).toBe('read-in-place')
+    }
+    expect(reviewEvidence('只核对这段话的数字', [], 'b1', url).reviewRequested).toBe(false)
+    expect(isReadOnlyReviewGoal('只看已提交和未提交的作业，核对提交状态')).toBe(true)
+  })
+
+  it('真实收尾路径需要最后一页的作业证据，旧页或写操作不能被后续回答覆盖', () => {
+    const finish = { ...tool('browser_finish'), result: '{"ok":true,"finished":true,"status":"done"}' }
+    const completed = site('answers', { navigation_only: undefined, read_only: true, observed_at: Date.now() })
+    const snapshot = (steps: ImportTaskStep[]) => ({
+      goalText: request, todos: [], browserId: 'b1', url, ...reviewEvidence(request, steps, 'b1', url),
+      steps: steps.map(row => ({ ...row, name: row.name! })),
+    })
+    for (const steps of [[nav, list, opened], [nav, opened, tool('browser_type'), completed]]) {
+      expect(canReviewFinalReply(snapshot(steps))).toBe(false)
+      expect(currentTaskFinish(snapshot([...steps, finish]))).toBeUndefined()
+    }
+    const steps = [nav, list, opened, completed]
+    expect(canReviewFinalReply(snapshot(steps))).toBe(true)
+    expect(currentTaskFinish(snapshot([...steps, finish]))).toBe('done')
+  })
+
+  it('纯查询工具显式返回的版本与观察标记同样必须有效', () => {
+    const passive = (patch = {}) => ({ ...site('inspect', { navigation_only: undefined, read_only: true, ...patch }),
+      name: 'browser_site_academy__inspect' })
+    expect(verify([passive()])).toBe('inspect')
+    expect(verify([passive({ repository: { ...repository, revision: 'stale' } }), answers])).toBeUndefined()
+    expect(verify([passive({ observed: false })])).toBeUndefined()
+    expect(verify([site('failed-link', { observed: false, result: { noProgress: true } }), answers])).toBeUndefined()
+  })
+
+  it('慢网等待和查询标签可用于到达目标，等候结束后仍需新证据', () => {
+    const call = (name: string, args = {}) => ({ ...tool(name), arguments: JSON.stringify(args), result: '{"ok":true}' })
+    const wait = call('browser_wait', { until: 'selector', selector: 'main' })
+    const home = call('browser_home_shortcuts', { action: 'list' })
+    const select = call('browser_select_tab', { browser_id: 'b1' })
+    const info = [call('browser_run_status'), call('browser_site_graph', { action: 'get' }), call('browser_todo', { action: 'check' })]
+    expect(verify([home, nav, ...info, select, wait, answers])).toBe('answers')
+    expect(verify([read(), ...info, wait])).toBeUndefined()
+    expect(verify([read(), home])).toBeUndefined()
+    expect(verify([home, answers], goal)).toBeUndefined()
+    expect(verify([call('browser_wait', { fn:'document.body.click()' }), answers])).toBeUndefined()
+    expect(verify([call('browser_site_graph', { action:'upsert_site' }), answers])).toBeUndefined()
+    expect(verify([call('browser_home_shortcuts', { action:'add' }), answers])).toBeUndefined()
+  })
+
+  it('跳转、切换标签、打开弹窗都不能沿用旧证据，禁止跳转的请求保留原限制', () => {
+    for (const change of [nav, opened, { ...tool('browser_select_tab'), result: '{"ok":true,"browser_id":"b1"}' },
+      { ...tool('browser_open_tab'), result: '{"ok":true}' }]) {
+      expect(verify([read(), change])).toBeUndefined()
+      expect(verify([change, read()])).toBe('page')
+      expect(verify([change, read()], goal)).toBeUndefined()
+      expect(verify([change, read()], '只读核对当前页面，不切换标签。')).toBeUndefined()
+    }
+    expect(verify([nav, list])).toBeUndefined()
+    expect(verify([nav, list, opened, site('old', { observed_at: now - 120001 })])).toBeUndefined()
+    expect(verify([nav, list, opened, site('other', { observed_browser_id: 'other' })])).toBeUndefined()
+    expect(verify([nav, site('other-id', { observation_id: 'forged' })])).toBeUndefined()
+    expect(verify([nav, site('loaded')], '只看当前页面的结果')).toBeUndefined()
+  })
+
+  it('包内声明、失败或未确认的操作、写入和过期仓库不能被最后一次读取掩盖', () => {
+    for (const invalid of [
+      { ...nav, result: '{"ok":false}' }, { ...nav, result: '{"ok":true,"url":"javascript:noop"}' },
+      { ...tool('browser_eval'), arguments: '{"script":"document.body.click()"}' },
+      site('write', { navigation_only: undefined, result: { navigation_only: true, read_only: true } }),
+      site('unknown', { navigation_only: undefined }), site('mixed', { read_only: true }),
+      site('stale', { repository: { ...repository, revision: 'old' } }),
+      site('forged', { repository: { ...repository, sha256: 'other' } }),
+      site('denied', { denied: true }), site('error', { resultUncertain: true }),
+      site('blocked', { result: { noProgress: true } }), site('missing', { observed: undefined }),
+      tool('browser_click'), tool('browser_set_checked'), tool('browser_type'), tool('browser_watch'),
+    ]) expect(verify([nav, invalid, answers]), invalid.id).toBeUndefined()
+  })
+
+  it('长列表只保留宿主签发的导航标记，正文不能冒充导航', () => {
+    const compact = (navigation_only?: boolean) => {
+      const step = site('long', { navigation_only, result: { navigation_only: true, body: 'a'.repeat(18000) } })
+      return { ...step, result: projectToolResult(step.result, 4096) }
+    }
+    expect(verify([nav, compact(true)])).toBe('long')
+    expect(verify([nav, compact(), answers])).toBeUndefined()
+  })
   it('多用途仓库工具按宿主实际调用判定只读，加载工具不影响收尾', () => {
     const binding = runtimeBinding(), name = 'browser_site_academy__read_catalog'
     const receipt = { ok: true, observed: true, read_only: true,

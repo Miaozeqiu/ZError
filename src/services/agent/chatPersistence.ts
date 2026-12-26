@@ -3,7 +3,7 @@ import { pendingTurns } from './turnInbox'
 import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
 import type { ImportStepPreview } from '../app/importTasks'
 import type { RunTrace } from './core/run'
-import { redactObject } from '../security/secretRedaction'
+import { redactBeforeSnapshot } from '../security/secretRedaction'
 import { writeSecureDocument } from '../security/secureStore'
 
 /** 只限制可以淘汰的普通历史。未结束、待恢复及前台会话允许暂时超出上限。 */
@@ -104,7 +104,7 @@ export function createChatPersistence() {
         }
       })
 
-      const payload = redactObject(rows)
+      const payload = redactBeforeSnapshot(rows)
       if (Object.keys(images).length) await writeSecureDocument('agent_chats', payload, { ackOnly: true }, images)
       else await writeSecureDocument('agent_chats', payload, { ackOnly: true })
       saved = current

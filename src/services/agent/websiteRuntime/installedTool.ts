@@ -4,7 +4,7 @@ import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
 import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
-import { browserDocuments } from '../../browser/documents'
+import { browserDocuments, type BrowserDocument } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
 import { executeWebsitePackage, type WebsiteHost } from './execute'
@@ -94,6 +94,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     let state = saved?.state
     let writes = 0
     let initialDocument = true
+    let currentDocuments: BrowserDocument[] = []
     // WebView2 can time out during the scope check *after* a successful navigation.
     // Spend one retry per invocation on the failed read only, within the original deadline.
     let retriedRead = false
@@ -117,6 +118,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
       readOnly: () => ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict',
       isActive: active,
       popupPending: () => Boolean(packageWaitFor(browserId)?.selectPopup),
+      documents: () => currentDocuments,
       currentUrl: async allowFrames => {
         // Only the initial scope check may wait for a restored about:blank tab.
         let state
@@ -135,6 +137,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
           }
         }
         initialDocument = false
+        currentDocuments = state.documents
         if (!allowFrames && (state.documents.length > 1 || state.blockedFrames > 0)) throw new Error('包含 iframe 的页面请使用绑定文档身份的 document 命令')
         return state.documents[0].url
       },

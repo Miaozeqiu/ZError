@@ -11,6 +11,7 @@ const io = vi.hoisted(() => ({
   account: 1,
   browser: 'tab',
   label: '提交作业',
+  target: {} as Record<string, unknown>,
   dispatch: vi.fn(),
   document: { frameId: 'frame', loaderId: 'loader', url: 'https://academy.example/homework/1' },
 }))
@@ -24,7 +25,7 @@ vi.mock('../../src/services/browser/protocol', () => ({
   callProtocol: async (_id: string, _op: string, args: Record<string, unknown>) => {
     if (args.action === 'list') return { ok: true, documents: [{ ...io.document }] }
     if (args.action === 'query')
-      return { ok: true, nodes: [{ text: io.label, tag: 'button', attributes: {}, selector: '#final', visible: true }] }
+      return { ok: true, nodes: [{ text: io.label, tag: 'button', attributes: {}, selector: '#final', visible: true, ...io.target }] }
     io.dispatch(args)
     return { ok: true }
   },
@@ -55,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   io.account = 1
   io.label = '提交作业'
+  io.target = {}
   io.browser = 'tab'
   io.document.loaderId = 'loader'
   io.document.url = 'https://academy.example/homework/1'
@@ -62,6 +64,48 @@ beforeEach(() => {
   io.policy.submit = 'ask'
   rememberPageRefs(browserId, [])
 })
+it('只由点击前的真实控件识别链接和页签，提交、保存、答题及未知控件不能冒充导航', async () => {
+  io.document.url = 'https://academy.example/courses'
+  for (const [tag, attributes, label, expected] of [
+    ['a', {}, '作业', 'link'],
+    ['li', { role:'link' }, '测试作业 未交', 'link'],
+    ['li', { role:'link' }, '第 3 次作业\n未提交', 'link'],
+    ['li', { role:'link' }, '第 2 次作业 已提交', 'link'],
+    ['div', { role:'menuitem' }, '课程', 'link'],
+    ['div', { class:'tab-item current' }, '我学的课', 'tab'],
+    ['span', { role:'tab' }, '目录', 'tab'],
+    ['span', {}, '作业', undefined],
+    ['div', { role:'option', class:'tab-item' }, '作业', undefined],
+    ['a', { role:'checkbox' }, '作业', undefined],
+    ['a', { class:'answerBg' }, '正确', undefined],
+    ['a', {}, 'A、选项', undefined],
+    ['a', {}, '暂时保存', undefined],
+    ['a', {}, 'Save draft', undefined],
+    ['a', { 'aria-label':'保存答案' }, '作业', undefined],
+    ['a', { 'aria-disabled':'true' }, '课程', undefined],
+    ['a', {}, '登录', undefined],
+    ['a', {}, '退出课程', undefined],
+  ] as const) {
+    io.label = label
+    io.target = { tag, attributes }
+    expect((await documentClick({ effect:'interact' })).navigation_target, label).toBe(expected)
+  }
+  io.label = '章节'
+  io.target = { tag:'a' }
+  expect((await documentClick({ effect:'draft' })).navigation_target).toBeUndefined()
+  io.policy.submit = 'allow'
+  expect((await documentClick({ effect:'submit' })).navigation_target).toBeUndefined()
+  io.label = '提交作业'
+  expect((await documentClick()).navigation_target).toBeUndefined()
+  io.label = '作业'
+  for (const target of [{ tag:'a', disabled:true }, { tag:'a', visible:false }, { tag:'input', attributes:{role:'link'} }]) {
+    io.target = target
+    expect((await documentClick()).navigation_target).toBeUndefined()
+  }
+  io.policy.permissionMode = 'strict'
+  expect(await documentClick()).toMatchObject({ denied:true })
+})
+
 it('普通导航、输入、选择选项和只读脚本不打扰用户', async () => {
   for (const text of ['下一题', '上一页', '返回', '登录', 'A', '暂存', '保存草稿']) {
     expect(await checkSubmission(input('browser_click_text', { text }))).toBeUndefined()
