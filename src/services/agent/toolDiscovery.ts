@@ -3,6 +3,7 @@ import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 import { knownWebsite } from './websiteIdentity'
+import { cachedPageSnap } from '../browser/engine/pageSnap'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
@@ -53,6 +54,10 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
+    const snap = cachedPageSnap(session.browserId)
+    if (pageUrl && snap?.url === pageUrl && snap.refs.some(ref => ref.nativeSelect && !ref.disabled)) {
+      selected.add('browser_select_option')
+    }
     if (session.browserIds?.some(id => id && id !== session.browserId)) selected.add('browser_select_tab')
     if (siteTools.length) {
       selected.add('browser_set_checked')

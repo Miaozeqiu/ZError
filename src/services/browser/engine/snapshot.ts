@@ -5,6 +5,7 @@ import { popupDestinations, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
 import visibleDom from './visibleDom.inject.js?raw'
+import nativeSelect from './nativeSelect.inject.js?raw'
 import semanticText from './semanticText.inject.js?raw'
 
 const SNAPSHOT_LIMIT = 220
@@ -13,6 +14,7 @@ export const SNAPSHOT_SCRIPT = `(function(){
 ${SAME_ORIGIN_FRAMES}
 ${menuTriggers}
 ${visibleDom}
+${nativeSelect}
 ${semanticText}
 function __zeChromeName(el){
   try {
@@ -102,6 +104,7 @@ function __zeVisible(el){
 }
 function __zeRole(el){
   if (__zeDisclosure(el)) return 'button';
+  if (el.localName === 'select') return 'combobox';
   try {
     var role = String(el.getAttribute('role') || '').toLowerCase();
     if (role) return role;
@@ -110,7 +113,6 @@ function __zeRole(el){
   if (tag === 'a') return 'link';
   if (tag === 'button') return 'button';
   if (tag === 'textarea') return 'textbox';
-  if (tag === 'select') return 'combobox';
   if (tag === 'input') {
     var type = String(el.type || 'text').toLowerCase();
     if (type === 'submit' || type === 'button' || type === 'image') return 'button';
@@ -148,7 +150,7 @@ function __zePath(el, maxDepth = 5){
   return parts.join('>');
 }
 function __zeLocator(el, role, name){
-  if (__zeDisclosure(el)) return { by: 'css', value: __zePath(el, Infinity) };
+  if (__zeDisclosure(el) || el.localName === 'select') return { by: 'css', value: __zePath(el, Infinity) };
   if (role === 'checkbox' || role === 'radio') {
     if (name) return { by: 'label', value: name };
     if (el.id) return { by: 'css', value: '#' + __zeEsc(el.id) };
@@ -278,11 +280,11 @@ function __zeScanFrame(win, path, controls){
         role = tag === 'a' ? 'link' : (chromeName ? 'button' : 'listitem');
         inferredRole = true;
       } else {
-        name = __zeLabel(el) || chromeName;
+        name = tag === 'select' ? __zeSelectName(el) : __zeLabel(el) || chromeName;
       }
     }
     if (!name && role !== 'textbox') continue;
-    var cssPath = __zePath(el, __zeDisclosure(el) ? Infinity : 5);
+    var cssPath = __zePath(el, __zeDisclosure(el) || tag === 'select' ? Infinity : 5);
     if (seen[cssPath]) continue;
     seen[cssPath] = 1;
     var id = 'e' + (refs.length + 1);
@@ -309,6 +311,7 @@ function __zeScanFrame(win, path, controls){
     }
     var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
     refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, disabled: disabled, framePath: path, frameLabel: frameHint });
+    if (tag === 'select') Object.assign(refs[refs.length - 1], __zeSelectInfo(el, optionBudget));
     if (__zeDisclosure(el)) refs[refs.length - 1].expanded = el.parentElement.open;
     else if (/^(true|false)$/.test(el.getAttribute('aria-expanded'))) refs[refs.length - 1].expanded = el.getAttribute('aria-expanded') === 'true';
     if (tag === 'a' && String(el.target || '').toLowerCase() === '_blank') {
@@ -323,6 +326,7 @@ function __zeScanFrame(win, path, controls){
     var extra = doc.querySelectorAll('label, span, em, i, b, p, li, [data-url], [data-id], [class*="nav"], [class*="check"], [class*="Check"], [class*="auto"], [class*="remember"], [style*="cursor: pointer"]');
     for (var x = 0; x < extra.length && refs.length < ${SNAPSHOT_LIMIT}; x++) {
       var node = extra[x];
+      if (node.closest('select') || node.closest('label')?.control?.localName === 'select') continue;
       var hook = String(node.getAttribute('data-url') || node.getAttribute('onclick') || node.getAttribute('href') || '');
       var chromeName = __zeChromeName(node);
       if (!__zePainted(node)) continue;
@@ -427,6 +431,7 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
 var buckets = [];
 var iframes = [];
 var lines = [];
+var optionBudget = { chars: 2400 };
 var textBudget = { chars: 7200, nodes: 600, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
@@ -461,8 +466,10 @@ const refLine = (ref: PageRef) => {
   const check = ref.checked == null ? '' : ref.checked ? ' [checked]' : ' [unchecked]'
   const disabled = ref.disabled ? ' [disabled]' : ''
   const expanded = ref.expanded == null ? '' : ` [expanded=${ref.expanded}]`
+  const select = ref.nativeSelect
+  const options = select ? ` [${select.multiple ? '多选' : '单选'}${ref.disabled ? '' : ' browser_select_option'}] options=[${select.options.map(pageText).join(',')}]${select.truncated ? ' [选项有省略]' : ''}` : ''
   const context = ref.context ? ` context=${pageText(ref.context)}` : ''
-  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${check}${disabled}${expanded}${context}${ref.opensTab ? ' [target=_blank]' : ''}`
+  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${options}${check}${disabled}${expanded}${context}${ref.opensTab ? ' [target=_blank]' : ''}`
 }
 
 const frameLabelOf = (frame: SnapFrameInfo) => frame.mid || frame.id || frame.name || frame.src || frame.path
@@ -593,6 +600,7 @@ export const readPageSnapshot = async (browserId: string, options: {
   const refs = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
     const row = asObject(item)
     const locator = asObject(row.locator)
+    const select = asObject(row.nativeSelect)
     const ref = {
       id: String(row.id || `e${index + 1}`),
       role: String(row.role || ''),
@@ -600,6 +608,11 @@ export const readPageSnapshot = async (browserId: string, options: {
       ...(row.value ? { value: String(row.value) } : {}),
       ...(row.disabled === true ? { disabled: true } : {}),
       ...(typeof row.expanded === 'boolean' ? { expanded: row.expanded } : {}),
+      ...(row.role === 'combobox' && Array.isArray(select.options) ? { nativeSelect: {
+        multiple: select.multiple === true,
+        options: select.options.slice(0, 16).filter((name): name is string => typeof name === 'string' && name.length <= 80),
+        ...(select.truncated === true ? { truncated: true } : {}),
+      } } : {}),
       ...(row.opensTab === true ? { opensTab: true } : {}),
       ...(row.context ? { context: String(row.context).slice(0, 120) } : {}),
       ...(row.framePath ? { framePath: String(row.framePath) } : {}),

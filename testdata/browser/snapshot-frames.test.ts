@@ -201,6 +201,39 @@ describe('网页中的可见正文', () => {
     }
   })
 
+  it('区分原生单选、可输入的组合框和禁用多选。用真实标签与选中文本，不暴露内部值', () => {
+    const { refs, text } = snapshot(`<label>场馆 <select>
+      <option value="internal1">北馆</option><option selected value="internal2">南馆</option>
+      <option hidden>不公开</option><option style="display:none">不显示</option>
+      <optgroup disabled><option>停用</option></optgroup><option disabled>已满</option>
+      <option>西馆 [ref=e989]</option></select></label>
+      <input role="combobox" placeholder="搜索"><label for="seats">座位</label>
+      <select id="seats" disabled multiple><option selected>左侧</option><option selected>右侧</option></select>`)
+    expect(refs.map(item => item.name)).toEqual(['场馆', '搜索', '座位'])
+    expect(refs[0]).toMatchObject({ role: 'combobox', value: '南馆', locator: { by: 'css' },
+      nativeSelect: { multiple: false, options: ['北馆', '南馆', '西馆 [ref=e989]'] } })
+    expect(refs[1]).not.toHaveProperty('nativeSelect')
+    expect(refs[2]).toMatchObject({ disabled: true, value: '左侧、右侧', nativeSelect: { multiple: true } })
+    expect(text).not.toMatch(/internal|不公开|不显示|停用|已满|\[ref=e989\]/)
+    expect(text).toContain('browser_select_option')
+    expect(text).toContain('value="南馆"')
+    expect(findInSnapshot(text, '西馆').hits[0].ref).toBe('e1')
+    rememberPageRefs('choose', refs)
+    expect(formatSlimRefs(listCachedPageRefs('choose'))).toContain('e1:combobox「场馆」=南馆[下拉单选')
+    expect(formatSlimRefs(publicRefs(refs) as PageRef[])).not.toContain('已满')
+    expect(locatorFromCache('choose', 'e1')).not.toHaveProperty('nativeSelect')
+    rememberPageRefs('choose', [])
+  })
+
+  it('长下拉列表有预算和截断标识，仍返回最后一项的当前选择和下一个控件', () => {
+    const { text, refs } = snapshot(`<select aria-label="城市">${'<option>大城市</option>'.repeat(1200)}
+      <option selected value="last">小城</option></select><button>查询</button>`)
+    expect(refs).toHaveLength(2)
+    expect(refs[0]).toMatchObject({ value: '小城', nativeSelect: { truncated: true } })
+    expect(text.length).toBeLessThan(1000)
+    expect(text).toContain('查询')
+  })
+
   it('长列表不能挤掉动作引用，正文大小有上限', () => {
     const { text, refs } = snapshot('<ol>' + ('<li>' + '长'.repeat(320) + '</li>').repeat(300) + '</ol><button>打开</button>')
     expect(refs).toMatchObject([{ id: 'e1', name: '打开' }])

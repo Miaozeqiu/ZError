@@ -17,6 +17,30 @@ const base = () => ({
 })
 
 describe('Agent frame 动作', () => {
+  it('原生下拉框拒绝输入和凭据填充且明确没有派发，可编辑组合框仍可输入', async () => {
+    const fill = vi.fn(async () => ({ ok: true }))
+    const protocol = vi.fn()
+    const browserId = 'choose-frame'
+    const common = { ...base(), browserId, name: 'browser_type', fillByLocator: fill, callProtocol: protocol,
+      resolveRefLocator: locatorFromCache, typedResult: () => '{"ok":true}' }
+    rememberPageRefs(browserId, [
+      { id: 'e1', role: 'combobox', name: '校区', nativeSelect: { options: ['南'], multiple: false },
+        locator: { by: 'css', value: '#area', framePath: '1' } },
+      { id: 'e2', role: 'combobox', name: '输入', locator: { by: 'css', value: '#filter' } },
+    ])
+    try {
+      for (const args of [{ ref: 'e1', text: '南' }, { ref: 'e1', secret_ref: '{{secret:site/demo/password}}' }]) {
+        const result = JSON.parse((await handleActTools({ ...common, args }))!)
+        expect(result).toMatchObject({ ok: false, dispatched: false, reason: 'invalid' })
+        expect(result.hint).toContain('browser_select_option')
+      }
+      expect(fill).not.toHaveBeenCalled()
+      expect(protocol).not.toHaveBeenCalled()
+      await handleActTools({ ...common, args: { ref: 'e2', text: '南' } })
+      expect(fill).toHaveBeenCalledOnce()
+    } finally { rememberPageRefs(browserId, []) }
+  })
+
   it('拒绝跨框脚本后，允许用正确的 frame 参数再次执行，无需核对未发出的操作', async () => {
     let run = newRun('frame-retry')
     const controller = createRunController({

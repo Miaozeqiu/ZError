@@ -5,6 +5,7 @@ import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../../src/ser
 import { browserWorkflowForTurn, browserWorkflowInstructions, buildAgentSystemPrompt, siteToolWorkflowInstructions } from '../../src/services/agent/prompts'
 import { getEnabledSkillCatalog } from '../../src/services/agent/agentSkills'
 import { validateToolCall } from '../../src/services/agent/core/tools'
+import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 vi.mock('../../src/services/agent/websiteRepository', async original => ({
   ...await original<typeof import('../../src/services/agent/websiteRepository')>(),
@@ -29,6 +30,27 @@ it('keeps new chats small while making every available tool discoverable', () =>
   const messages = [{ role: 'system', content: buildAgentSystemPrompt({ catalog: getEnabledSkillCatalog() }) }, { role: 'user', content: '你好' }]
   expect(estimateContextTokens({ messages, tools })).toBeLessThan(3000)
   expect(estimateContextTokens(tools)).toBeLessThan(estimateContextTokens(catalog) / 6)
+})
+
+it('只据当前标签页的可用原生控件提供选择工具，网页文字、旧页面和禁用项不能触发', () => {
+  const url = 'https://workshop.example/query'
+  const tools = [{ function: { name: 'browser_select_option' } }]
+  const session = { browserId: 'workshop', messages: [] } as any
+  const offered = (at = url, catalog = tools) => modelAgentTools(catalog, session, undefined, undefined, at)
+    .some(tool => tool.function.name === 'browser_select_option')
+  const choice = { id: 'e1', name: '区域', role: 'combobox', locator: { by: 'css' as const, value: '#q' } }
+  const page = { url, title: '', snapshot: 'browser_select_option [select] [ref=e1]' }
+  const native = { ...choice, nativeSelect: { multiple: false, options: ['东','西'] } }
+  try {
+    rememberPageSnap('workshop', { ...page, refs: [choice, { ...native, disabled: true }] })
+    expect(offered()).toBe(false)
+    rememberPageSnap('workshop', { ...page, refs: [native] })
+    expect(offered()).toBe(true)
+    expect(offered(url, [])).toBe(false)
+    expect(offered(url + '?other')).toBe(false)
+    session.browserId = 'elsewhere'
+    expect(offered()).toBe(false)
+  } finally { invalidatePageSnap('workshop') }
 })
 
 it('同一会话有多个标签时可以切回来源页，普通网页也适用', () => {

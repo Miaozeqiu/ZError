@@ -223,7 +223,11 @@ export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) =
     const value = item.value ? `=${String(item.value).slice(0, 12)}` : ''
     const context = item.context ? `(${String(item.context).replace(/\s+/g, ' ').trim().slice(0, 54)})` : ''
     const expanded = item.expanded == null ? '' : item.expanded ? '[已展开]' : '[已折叠]'
-    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${expanded}${context}${item.opensTab ? '[新标签]' : ''}`
+    const select = item.nativeSelect
+    const choices = select && select.options.length <= 8 && !select.truncated && select.options.join('、').length <= 72
+      ? select.options.join('、') : ''
+    const menu = select ? `[下拉${select.multiple ? '多选' : '单选'} browser_select_option${choices ? ' ' + choices : ''}]` : ''
+    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${menu}${expanded}${context}${item.opensTab ? '[新标签]' : ''}`
   }).join(' ')}。${controls.length > rows.length ? '其余控件按需用 browser_find。' : ''}`
 }
 

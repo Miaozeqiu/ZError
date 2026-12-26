@@ -6,7 +6,7 @@ import { resultOrderHint } from './resultOrderHint'
 import { observedJson } from '../../browser/engine'
 import { explainEvalError, videoSnapshotNote } from '../../browser/eval'
 import { cachedPageSnap, invalidatePageSnap } from '../../browser/engine/pageSnap'
-import { rememberPageRefs } from '../../browser/engine/refs'
+import { isNativeSelectRef, rememberPageRefs } from '../../browser/engine/refs'
 import { BROWSER_KEY_MODIFIERS, BROWSER_PRESS_KEYS } from '../toolDefs/browserPrimitiveTools'
 import { attachActionSnapshot } from '../../browser/engine/wait'
 import { hoverScreenshotPoint } from '../../browser/engine/pointer'
@@ -240,6 +240,13 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     if (ref && !looksLikeCssSelector(ref)) {
       const locator = await resolveRefLocator(browserId, ref)
       if (locator) {
+        if (isNativeSelectRef(browserId, ref)) {
+          return JSON.stringify({
+            ok: false, dispatched: false, reason: 'invalid',
+            error: `${ref} 是原生下拉框，不能输入文字或凭据。`,
+            hint: '如需选择，使用 browser_select_option 和当前 ref，单选传 value，多选传 values，按完整选项名选择。',
+          })
+        }
         const role = String(locator.role || '').toLowerCase()
         if (role && !/^(textbox|searchbox|combobox|spinbutton)$/.test(role)) {
           return observedJson(browserId, {
