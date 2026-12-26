@@ -1,9 +1,18 @@
 // Read non-interactive evidence separately. It must never consume a ref, change
 // nth matching, or turn a piece of page text into a clickable target.
 function __zeSemanticText(doc, path, controls, budget) {
-  const rows = 'tr, [role="row"], li, [role="listitem"]';
+  const rows = 'tr, [role="row"], li, [role="listitem"], article, [role="article"]';
+  // A short article can be one result card. A full article must keep its
+  // paragraphs, headings and nested lists in their own reading order.
+  const cards = new WeakMap();
+  function isRow(el) {
+    if (!el) return false;
+    if (!el.matches('article, [role="article"]')) return true;
+    if (!cards.has(el)) cards.set(el, !el.querySelector('h1,h2,h3,h4,article,section,table,ul,ol,p ~ p,[role="article"],[role="list"]'));
+    return cards.get(el);
+  }
   const status = '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"]), [aria-busy="true"]';
-  const blocks = rows + ', ' + status + ', p, dt, dd, figcaption, output, main, [role="main"]';
+  const blocks = rows + ', ' + status + ', p, dt, dd, figcaption, output, main, section, [role="main"], [role="region"]';
   const skip = 'script, style, template, noscript, input, select, option, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [hidden], [inert], [aria-hidden="true"]';
   const visible = new WeakMap();
   function shown(el) {
@@ -18,7 +27,7 @@ function __zeSemanticText(doc, path, controls, budget) {
   const targets = new Map();
   for (const [el, ref] of controls) {
     const row = el.closest(rows);
-    if (!row || row === el) continue;
+    if (!isRow(row) || row === el) continue;
     if (!targets.has(row)) targets.set(row, []);
     targets.get(row).push(ref);
   }
@@ -51,14 +60,14 @@ function __zeSemanticText(doc, path, controls, budget) {
       budget.truncated = true;
       break;
     }
-    const row = el.matches(rows);
+    const row = el.matches(rows) && isRow(el);
     const busy = el.getAttribute('aria-busy') === 'true';
-    if (!busy && (controls.has(el) || (!row && el.closest(rows)))) continue;
+    if (!busy && (controls.has(el) || (!row && isRow(el.closest(rows))))) continue;
     if (!__zePainted(el) || !shown(el)) continue;
     const text = read(el, row);
     if (!text && !busy) continue;
     const linked = targets.get(el);
-    if (linked && !busy) {
+    if (linked && !busy && text.length <= 120) {
       for (const ref of linked) {
         if (remaining <= 0) break;
         if (text === ref.name) continue;

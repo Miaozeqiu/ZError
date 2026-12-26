@@ -70,6 +70,27 @@ describe('网页中的可见正文', () => {
     rememberPageRefs('classes', [])
   })
 
+  it('独立卡片、不同嵌套层级和静态区域各保留一份正文，卡片内的同名链接可区分', () => {
+    const { refs, text } = snapshot(`<section><h1>本周</h1><div>时刻表以实际发车为准</div>
+      <article><div>乘车点 东门六号</div><div>发车 17:42</div><span hidden>秘密</span></article>
+      <article><div><a href="/a">详情</a></div><div>校区 东区</div></article>
+      <article><div><a href="/b">详情</a></div><p>校区 西区</p></article>
+      <article><ul><li>停运提示</li></ul></article></section>`)
+    expect(refs.map(ref => ref.name)).toEqual(['本周', '详情', '详情'])
+    expect(refs[1].context).toContain('东区')
+    expect(refs[2].context).toContain('西区')
+    for (const label of ['停运提示', '时刻表以实际发车为准', '东门六号', '17:42', '西区']) {
+      expect(text.split(label)).toHaveLength(2)
+    }
+    expect(text).not.toContain('秘密')
+  })
+
+  it('长文章保留分段顺序和段落尾部，不把整篇正文复制给文章中的每个链接', () => {
+    const { refs, text } = snapshot(`<article><h1>详细介绍</h1>
+      <p>${'内容'.repeat(100)}</p><p>${'说明'.repeat(100)}</p><p>末段证据</p><a href="/more">更多内容</a></article>`)
+    expect(text).toContain('末段证据')
+    expect(refs.at(-1)?.context || '').not.toContain('内容内容')
+  })
   it('新标签只作为链接的页面提示，是否实际打开由宿主确认', () => {
     const { refs, text } = snapshot('<a target="_blank">第二份详情</a><a target="_self">返回</a>')
     expect(text).toContain('第二份详情" [ref=e1] [target=_blank]')
