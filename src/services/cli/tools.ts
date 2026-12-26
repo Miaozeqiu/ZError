@@ -7,6 +7,7 @@ import { validateToolCall } from '../agent/core/tools'
 import { executeChatTool } from '../agent/executeChatTool'
 import { createHostToolRunner } from '../agent/hostToolRunner'
 import { createBrowserControlGate } from '../agent/browserControlGate'
+import { capturePopupNavigation } from '../agent/websiteRuntime/popupReturn'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
 import { hostCommandCatalog } from '../agent/websiteRuntime/hostTools'
 import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat, retainCliBrowser } from '../agent/agentBrowser'
@@ -71,6 +72,7 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
   const commandTools = hostCommandCatalog(() => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : ''))
   const run = createRunController({
     run: message()!.run!, signal: abort.signal, browserId,
+    popupNavigation: (opener, ref) => capturePopupNavigation(session(), opener, ref, peekAppBrowserUrl),
     changed: run => store.patchMessage(sessionId, assistantId, { run }), checkpoint: store.flushChatCheckpoint,
     validateTool: async tool => validateToolCall(await commandTools(tool.name), tool),
     prepareBrowser: () => ensureAgentBrowser(sessionId), browserTabs: () => browserIdsForChat(session()),

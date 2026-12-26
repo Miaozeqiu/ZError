@@ -12,6 +12,7 @@ export const createRunController = (input: {
   run: RunCheckpoint; changed: (run: RunCheckpoint) => void; checkpoint: () => Promise<unknown>
   validateTool?: (call: Readonly<CoreToolCall>) => string | undefined | Promise<string | undefined>
   browserReadScope?: (browserId: string) => string
+  popupNavigation?: (opener: string, ref: string) => ((child: string) => boolean) | undefined
   browserId: () => string; prepareBrowser?: () => Promise<string>; browserTabs?: () => string[]; selectBrowser?: (id: string) => Promise<boolean>; signal: AbortSignal; limits?: RunLimits; middleware?: ToolMiddleware[]
 }) => {
   let run: RunCheckpoint = JSON.parse(JSON.stringify(input.run))
@@ -192,11 +193,16 @@ export const createRunController = (input: {
       }
       let raw: string
       let dispatched = false
+      let popup: ((child: string) => boolean) | undefined
       const hookCall = Object.freeze({ ...call })
       try {
         for (const hook of input.middleware || []) await hook.before?.(hookCall)
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
         if (op && browserId !== input.browserId()) throw new Error('网页操作未执行：当前标签页已改变，请重新读取页面。')
+        if (call.name === 'browser_click' && input.popupNavigation) {
+          const args = object(call.arguments)
+          if (typeof args.ref === 'string' && Object.keys(args).length === 1) popup = input.popupNavigation(browserId, args.ref)
+        }
         dispatched = true
         raw = await execute(op ? browserId : undefined)
       } catch (error) {
@@ -212,6 +218,26 @@ export const createRunController = (input: {
       if (input.signal.aborted) { stop(); await input.checkpoint(); throw new DOMException('已停止', 'AbortError') }
       const result = object(raw)
       const failed = failedToolReceipt(call.name, result)
+      const activeTab = input.browserId()
+      if (call.name === 'browser_click') {
+        delete result.popupNavigation
+        if (popup && !failed && result.ok === true && activeTab !== browserId && popup(activeTab)) {
+          result.popupNavigation = { from: browserId, to: activeTab, call: call.id }
+        }
+      }
+      if (!failed && activeTab && browserId && activeTab !== browserId && /^browser_click(_text)?$/.test(call.name)) {
+        // The click receipt was captured on the opener. Its refs cannot be
+        // used on the selected child, even when both tabs have the same URL.
+        run.needsObservation = true
+        run.observation = undefined
+        delete result.snapshot
+        delete result.refs
+        delete result.url
+        delete result.title
+        result.tabChanged = true
+        result.hint = '点击后当前标签已切换，先用 browser_get_page 核对新标签，勿在新页重复点击。'
+        raw = JSON.stringify(result)
+      }
       const siteTool = receiptToolName(call.name, result)
       if (candidate) {
         if (failed || !browserId || browserId !== input.browserId() || run.needsObservation

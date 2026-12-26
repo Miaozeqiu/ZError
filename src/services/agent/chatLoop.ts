@@ -293,7 +293,7 @@ export const sendChatMessage = async (
         const workflow = browserWorkflowForTurn(currentTools(), steps)
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
-        return [extra, workflow, preferSiteTools && sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
+        return [extra, workflow, sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],

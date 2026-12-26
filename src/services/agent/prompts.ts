@@ -16,6 +16,7 @@ const SITE_FILES = '按需 read_agent_skill_file，skill_id="site-learn"。本�
 
 export const browserWorkflowInstructions = [
   WEB_SAFETY, WEB_PROGRESS,
+  '普通网页直接按最新 ref 操作，链接标注新标签时用 browser_click 保留来源页。只读查询用 browser_get_page 核对正文、表格和 iframe，证据充分就回答，无需另查技能、安装经验或用脚本复查。',
   '怎么做：优先本站工具。只用最新 ref，找不到用 browser_find，导航、失效或登录 pending 时用 browser_get_page 核对。视频未命中重新定位，不能改播当前条。确认播放后 browser_watch，已有监控不重复登记。',
   SITE_FILES,
 ].join('\n')

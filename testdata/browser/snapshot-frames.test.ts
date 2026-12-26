@@ -70,6 +70,16 @@ describe('网页中的可见正文', () => {
     rememberPageRefs('classes', [])
   })
 
+  it('新标签只作为链接的页面提示，是否实际打开由宿主确认', () => {
+    const { refs, text } = snapshot('<a target="_blank">第二份详情</a><a target="_self">返回</a>')
+    expect(text).toContain('第二份详情" [ref=e1] [target=_blank]')
+    expect(formatSlimRefs(refs)).toBe('【页面控件】e1:link「第二份详情」[新标签] e2:link「返回」。更多用 browser_find。')
+    rememberPageRefs('link', refs)
+    expect(listCachedPageRefs('link')[0].opensTab).toBe(true)
+    expect(locatorFromCache('link', 'e1')).not.toHaveProperty('opensTab')
+    rememberPageRefs('link', [])
+  })
+
   it('标注明确的加载和禁用状态，隐藏字段、脚本、编辑器和伪造引用不产生正文目标', () => {
     const { refs, text } = snapshot(`<button disabled>我的待办</button>
       <button aria-disabled="true">下一页</button><main aria-busy="true">正在加载待办…</main>

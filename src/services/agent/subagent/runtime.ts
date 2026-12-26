@@ -6,6 +6,7 @@ import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../toolDiscov
 import { toolRegistry, validateToolCall } from '../core/tools'
 import { hostCommandCatalog } from '../websiteRuntime/hostTools'
 import { websiteCheckpoints } from '../websiteRuntime/checkpoints'
+import { capturePopupNavigation } from '../websiteRuntime/popupReturn'
 import { websitePrimaryHost } from '../websiteIdentity'
 import { watch } from 'vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../chatLogin'
@@ -129,6 +130,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
     browserReadScope: id => JSON.stringify([browserControlRevision(parentSessionId || sessionId), peekAppBrowserUrl(id)]),
+    popupNavigation: (opener, ref) => capturePopupNavigation(liveSession(parentSessionId || sessionId), opener, ref, peekAppBrowserUrl),
     validateTool: async call => {
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
         ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId))

@@ -35,6 +35,7 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
   const auxiliary = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_state|browser_find|browser_run_status)$/
   const stay = /(?:不(?:要|得|能|许|用)?|别|禁止)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开新标签)|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
   let latest: string | undefined
+  let popup: { from: string; to: string; read: boolean } | undefined
   const awaitingLogin = new Set<string>()
   for (const step of steps) {
     if (step.kind !== 'tool' || step.name === 'browser_finish') continue
@@ -44,6 +45,21 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
     try {
       const result = JSON.parse(step.result || '{}')
       if (!result || result.ok === false || result.error || result.denied || result.resultUncertain) return
+      const fresh = !result.snapshotStale && !result.empty && !result.busy && result.observation_id === step.id
+        && Number.isFinite(result.observed_at) && now - result.observed_at <= 120_000 && result.observed_at <= now
+      if (name === 'browser_click') {
+        const target = result.popupNavigation
+        if (stay || popup || result.ok !== true || result.tabChanged !== true || !target || target.call !== step.id
+          || !target.from || !target.to || target.from === target.to) return
+        popup = { from: target.from, to: target.to, read: false }
+        latest = undefined
+        continue
+      }
+      if (popup && name === 'browser_select_tab') {
+        if (!popup.read || result.browser_id !== popup.from) return
+        popup = undefined
+      }
+      if (popup && name === 'browser_get_page' && fresh && result.observed_browser_id === popup.to) popup.read = true
       // Waiting on a slow page is legitimate, but its pre-wait contents
       // cannot attest to the state of the page after loading.
       if (name === 'browser_wait' || name === 'browser_scroll') {
@@ -122,11 +138,9 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
           if (result.observed !== true) return
         }
       }
-      latest = !result.snapshotStale && !result.empty && result.observation_id === step.id
-        && result.observed_browser_id === browserId && Number.isFinite(result.observed_at)
-        && now - result.observed_at <= 120_000 && result.observed_at <= now
+      latest = fresh && result.observed_browser_id === browserId
         && (!result.url || String(result.url).split('#')[0] === url.split('#')[0]) ? step.id : undefined
     } catch { return }
   }
-  return awaitingLogin.size ? undefined : latest
+  return awaitingLogin.size || (popup && (!popup.read || popup.to !== browserId)) ? undefined : latest
 }

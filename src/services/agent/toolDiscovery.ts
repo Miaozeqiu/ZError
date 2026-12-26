@@ -51,8 +51,8 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
+    if (session.browserIds?.some(id => id && id !== session.browserId)) selected.add('browser_select_tab')
     if (siteTools.length) {
-      if (session.browserIds?.some(id => id && id !== session.browserId)) selected.add('browser_select_tab')
       selected.add('browser_set_checked')
       selected.add('browser_verify_operation')
       selected.add('browser_finish')
@@ -109,7 +109,8 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     if (active?.run?.operations?.some(op => op.state === 'uncertain' || op.state === 'pending')) {
       selected.add('browser_verify_operation')
     }
-    if (selected.has('browser_watch') || selected.has('browser_course_plan') || active?.awaitingVideo) {
+    if (selected.has('browser_watch') || selected.has('browser_course_plan') || active?.awaitingVideo
+      || active?.steps?.some(step => step.status === 'done' && /^browser_(click|click_text|select_tab|navigate|type)$/.test(step.name))) {
       selected.add('browser_finish')
     }
   }

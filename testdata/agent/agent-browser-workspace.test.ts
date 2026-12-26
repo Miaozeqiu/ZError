@@ -219,11 +219,19 @@ describe('统一 Agent 浏览器工作区', () => {
     const openerId = await ensureAgentBrowser(owner.id)
     const front = createChat()
     await startAgentBrowserWorkspace()
+    const source = 'https://example.com/list?private=hidden'
+    native.state?.({ payload: { id: openerId, url: source, title: '列表' } })
     native.opened?.({ payload: { id: 'popup-background', url: 'https://example.com/popup', openerId } })
     await Promise.resolve()
     expect(activeChat.value?.id).toBe(front.id)
     expect(sessions.value.find(chat => chat.id === owner.id)?.browserId).toBe('popup-background')
     expect(browserIdsForChat(sessions.value.find(chat => chat.id === owner.id))).toEqual([openerId, 'popup-background'])
+    const { sitePopupHint } = await import('../../src/services/agent/websiteRuntime/popupReturn')
+    const peek = (id: string) => id === openerId ? source : 'https://example.com/popup'
+    const hint = sitePopupHint(sessions.value.find(chat => chat.id === owner.id), peek)
+    expect(hint).toContain(JSON.stringify({ browser_id: openerId }))
+    expect(hint).not.toContain('hidden')
+    expect(sitePopupHint(activeChat.value!, peek)).toBe('')
   })
 
   it.each(['finish', 'manual', 'abort'])('网站点击先创建弹窗再按实际操作状态切换 %s', async mode => {

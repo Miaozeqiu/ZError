@@ -221,7 +221,10 @@ export const startAgentBrowserWorkspace = () => {
         void openChatBrowserView(owner.id, tab).catch(error => console.error('[agent browser popup]', error))
         return
       }
+      const source = state.openerId && owner.browserId === state.openerId
+        ? listAppBrowsers().find(row => row.id === state.openerId)?.url : undefined
       createChatBrowserTab(owner.id, { id: state.id, url: state.url, title: state.title })
+      if (source) rememberSitePopup(owner, state.openerId, source)
       void ensureAgentBrowser(owner.id).catch(error => console.error('[agent browser popup]', error))
     }))
   })().catch(error => {

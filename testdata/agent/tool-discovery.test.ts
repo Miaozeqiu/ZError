@@ -31,13 +31,13 @@ it('keeps new chats small while making every available tool discoverable', () =>
   expect(estimateContextTokens(tools)).toBeLessThan(estimateContextTokens(catalog) / 6)
 })
 
-it('只有多个站点标签可用时才主动提供切回原标签的工具', () => {
+it('同一会话有多个标签时可以切回来源页，普通网页也适用', () => {
   const available = ['browser_site_demo__catalog', 'browser_select_tab'].map(name => ({ function:{ name } }))
   const includes = (browserIds: string[], tools = available) => modelAgentTools(tools, { browserId:'detail', browserIds, messages:[] } as any)
     .some(tool => tool.function.name === 'browser_select_tab')
   expect(includes(['detail', 'list'])).toBe(true)
   expect(includes(['detail'])).toBe(false)
-  expect(includes(['detail','list'], available.slice(1))).toBe(false)
+  expect(includes(['detail','list'], available.slice(1))).toBe(true)
   expect(includes(['detail','list'], available.slice(0,1))).toBe(false)
 })
 

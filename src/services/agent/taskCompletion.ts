@@ -236,11 +236,14 @@ export function canReviewFinalReply(state: TaskSnapshot) {
   const actions = steps.filter(step => needsReceipt(step) && step.name !== 'browser_todo')
   const action = actions.at(-1)
   if (!action || action.name === 'browser_finish') return false
-  // A failed follow-up observation (or a tab switch) cannot confirm an older receipt.
+  // A verified popup round trip has fresh evidence in both tabs. A bare
+  // tab switch or a failed follow-up still cannot confirm an older action.
   const subsequent = steps.slice(steps.lastIndexOf(action))
+  const popupRead = action.name === 'browser_click' && object(action.result).popupNavigation
+    && state.reviewRequested && state.reviewObservationId && subsequent.at(-1)?.id === state.reviewObservationId
   if (subsequent.some(step => {
     const result = object(step.result)
-    return step.status === 'failed' || result.ok === false || result.error || result.denied || step.name === 'browser_select_tab'
+    return step.status === 'failed' || result.ok === false || result.error || result.denied || (step.name === 'browser_select_tab' && !popupRead)
   })) return false
   const result = object(action.result)
   const siteResult = stepReceipt(action).result

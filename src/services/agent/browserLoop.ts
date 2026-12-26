@@ -222,7 +222,7 @@ export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) =
     const name = String(item.name || '').replace(/\s+/g, ' ').trim().slice(0, 28)
     const value = item.value ? `=${String(item.value).slice(0, 12)}` : ''
     const context = item.context ? `(${String(item.context).replace(/\s+/g, ' ').trim().slice(0, 54)})` : ''
-    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${context}`
+    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${context}${item.opensTab ? '[新标签]' : ''}`
   }).join(' ')}。更多用 browser_find。`
 }
 

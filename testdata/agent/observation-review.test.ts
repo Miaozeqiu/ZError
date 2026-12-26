@@ -21,6 +21,25 @@ const read = (patch = {}): ImportTaskStep => ({ id: 'page', name: 'browser_get_p
 const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTaskStep => ({ id: name, name, kind: 'tool', label: name, status })
 
 describe('read-only review completion', () => {
+  it('允许核实过的普通链接进入同源新标签，必须重新读取详情和来源页', () => {
+    const text = '看第二份详情，再告诉我原列表未处理的数量。只看本站。'
+    const click = { ...tool('browser_click'), result: JSON.stringify({ ok: true, tabChanged: true,
+      popupNavigation: { from: 'b1', to: 'b2', call: 'browser_click' } }) }
+    const detail = { ...read({ observed_browser_id: 'b2', observation_id: 'detail', url: url + '/detail' }), id: 'detail' }
+    const back = { ...tool('browser_select_tab'), result: JSON.stringify({ ok: true, browser_id: 'b1' }) }
+    const steps = [click, detail, back, read()]
+    const verify = (rows: ImportTaskStep[], user = text) => reviewObservationId(user, rows, 'b1', url, now)
+    expect(verify(steps)).toBe('page')
+    expect(canReviewFinalReply({ steps: steps as any, todos: [], browserId: 'b1', goalText: text, url,
+      reviewRequested: true, reviewObservationId: verify(steps) })).toBe(true)
+    expect(verify(steps, goal)).toBeUndefined()
+    expect(verify([click, back, read()])).toBeUndefined()
+    expect(verify([click, detail, back])).toBeUndefined()
+    expect(verify([{ ...click, id: 'other' }, detail, back, read()])).toBeUndefined()
+    expect(verify([click, detail, back, read({ busy: true })])).toBeUndefined()
+    expect(verify([click, read({ observed_browser_id: 'b3' }), back, read()])).toBeUndefined()
+    expect(verify([click, detail, back, read({ snapshotStale: true })])).toBeUndefined()
+  })
   const request = '帮我看下课程里那份作业，四道题之前填的答案还在吗？只读核对，不改动、不暂存、不提交。'
   const nav = { ...tool('browser_navigate'), result: JSON.stringify({ ok: true, url: 'https://academy.example/' }) }
   const name = 'browser_site_academy__read_catalog'

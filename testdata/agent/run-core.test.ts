@@ -13,6 +13,27 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('点击弹出新标签时，旧标签回执不能变成新标签的操作依据', async () => {
+    let current = 'list'
+    let snapshot = newRun('list-popup')
+    const controller = createRunController({ run: snapshot, browserId: () => current, changed: value => { snapshot = value },
+      signal: new AbortController().signal, checkpoint: async () => undefined })
+    controller.state('running')
+    const receipt = await controller.execute(call('open', 'browser_click', { ref: 'e2' }), async () => {
+      current = 'detail'
+      return JSON.stringify({ ok: true, snapshot: '未处理 4 份 [ref=e2]', refs: ['e2'], hint: '用旧 ref' })
+    })
+    expect(JSON.parse(receipt)).toMatchObject({ ok: true, tabChanged: true })
+    expect(receipt).not.toContain('未处理 4 份')
+    expect(snapshot).toMatchObject({ browserId: 'detail', needsObservation: true })
+    expect(snapshot.observation).toBeUndefined()
+    const click = vi.fn(async () => '{"ok":true}')
+    await controller.execute(call('stale', 'browser_click', { ref: 'e2' }), click)
+    expect(click).not.toHaveBeenCalled()
+    await controller.execute(call('verify', 'browser_get_page'), async () => '{"snapshot":"编号"}')
+    expect(snapshot.observation?.browserId).toBe('detail')
+    expect(snapshot.needsObservation).toBe(false)
+  })
   it('counts successful tab and status tools once and enforces the same budget as ordinary tools', async () => {
     let snapshot = newRun('tabs')
     let current = 'detail'

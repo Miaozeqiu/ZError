@@ -1,7 +1,7 @@
 import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
 import { documentRecord } from '../documents'
 import { callProtocol } from '../protocol'
-import { rememberPageRefs, type PageRef } from './refs'
+import { popupDestinations, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
 import semanticText from './semanticText.inject.js?raw'
@@ -312,6 +312,12 @@ function __zeScanFrame(win, path, controls){
     }
     var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
     refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, disabled: disabled, framePath: path, frameLabel: frameHint });
+    if (tag === 'a' && String(el.target || '').toLowerCase() === '_blank') {
+      refs[refs.length - 1].opensTab = true;
+      if (!path && !disabled && el.hasAttribute('href') && !el.hasAttribute('download') && !el.onclick
+          && !el.hasAttribute('onclick') && el.origin === location.origin && /^https?:$/.test(el.protocol)
+          && !el.username && !el.password && el.href.length <= 2048) refs[refs.length - 1].popupUrl = el.href;
+    }
     controls.set(el, refs[refs.length - 1]);
   }
   try {
@@ -456,7 +462,7 @@ const refLine = (ref: PageRef) => {
   const check = ref.checked == null ? '' : ref.checked ? ' [checked]' : ' [unchecked]'
   const disabled = ref.disabled ? ' [disabled]' : ''
   const context = ref.context ? ` context=${pageText(ref.context)}` : ''
-  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${check}${disabled}${context}`
+  return `- ${ref.role || 'generic'}${name} [ref=${ref.id}]${value}${check}${disabled}${context}${ref.opensTab ? ' [target=_blank]' : ''}`
 }
 
 const frameLabelOf = (frame: SnapFrameInfo) => frame.mid || frame.id || frame.name || frame.src || frame.path
@@ -587,12 +593,13 @@ export const readPageSnapshot = async (browserId: string, options: {
   const refs = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
     const row = asObject(item)
     const locator = asObject(row.locator)
-    return {
+    const ref = {
       id: String(row.id || `e${index + 1}`),
       role: String(row.role || ''),
       name: String(row.name || ''),
       ...(row.value ? { value: String(row.value) } : {}),
       ...(row.disabled === true ? { disabled: true } : {}),
+      ...(row.opensTab === true ? { opensTab: true } : {}),
       ...(row.context ? { context: String(row.context).slice(0, 120) } : {}),
       ...(row.framePath ? { framePath: String(row.framePath) } : {}),
       ...(row.role === 'checkbox' || row.role === 'radio' ? { checked: Boolean(row.checked) } : {}),
@@ -607,6 +614,10 @@ export const readPageSnapshot = async (browserId: string, options: {
         role: String(row.role || ''),
       },
     } satisfies PageRef
+    if (ref.role === 'link' && ref.opensTab && !ref.disabled && !ref.framePath && typeof row.popupUrl === 'string') {
+      popupDestinations.set(ref, row.popupUrl)
+    }
+    return ref
   }).filter((item) => item.locator.value)
   const iframes = (Array.isArray(raw.iframes) ? raw.iframes : []).map((item) => {
     const row = asObject(item)
