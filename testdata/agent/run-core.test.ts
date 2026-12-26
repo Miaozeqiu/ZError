@@ -63,6 +63,75 @@ describe('durable task lifecycle', () => {
     expect(read().usage.noProgress).toBe(0)
     controller.dispose()
   })
+  it.each([1, 2, 3])('按实际证据识别周期为 %i 的只读循环，不把提醒记成工具失败或完成', async period => {
+    const { controller, read } = setup()
+    const names = ['browser_site_demo__catalog', 'browser_get_page', 'browser_site_demo__list_homework']
+    const signals: number[] = []
+    for (let i = 0; i < 12; i++) {
+      const name = names[i % period]!
+      const data = name === 'browser_get_page'
+        ? { ok: true, snapshot: '[ref=e' + i + '] same row' }
+        : { ok: true, read_only: true, observed: true, observed_at: i, observation_id: 'old-' + i,
+            result: { status: 'listed', items: [{ id: 1, title: 'private-title' }] } }
+      const args = i % 2 ? { kind: 'all', offset: 0 } : { offset: 0, kind: 'all' }
+      const out = JSON.parse(await controller.execute(call('op-' + i, name, args), async () => JSON.stringify(data)))
+      if (out.recovery) {
+        signals.push(i + 1)
+        expect(out).toMatchObject({ ok: true, recovery: { code: 'repeated_observation', period } })
+        expect(out.observation_id).toBe('op-' + i)
+      }
+    }
+    expect(signals[0]).toBe(period * 3)
+    expect(read().usage).toMatchObject({ tools: 12, failures: 0, repeatedObservations: signals.length })
+    expect(read().status).toBe('running')
+    expect(JSON.stringify(read())).not.toContain('private-title')
+    controller.dispose()
+  })
+
+  it.each(['pages', 'changed', 'status', 'revision', 'waiting', 'pending', 'media', 'refresh', 'unknown', 'verification', 'switched'])(
+    '只读提示不影响有进展、等待或证据不足的场景 %s', async mode => {
+      const { controller, read } = setup()
+      if (mode === 'verification') {
+        await controller.execute(call('uncertain', 'browser_click'), async () => { throw Error('timeout') }).catch(() => {})
+      }
+      for (let i = 0; i < 10; i++) {
+        if (mode === 'switched' && i % 2 === 0) {
+          await controller.execute(call('nav' + i, 'browser_navigate'), async () => '{"ok":true}')
+        }
+        const result = {
+          items: [{ id: mode === 'changed' ? i : 1, status: mode === 'status' ? String(i) : 'unsubmitted' }],
+          next_offset: mode === 'pages' ? i : 0,
+          ...(mode === 'waiting' && { waiting: true }),
+          ...(mode === 'pending' && { status: 'pending' }),
+          ...(mode === 'media' && { watching: true }),
+        }
+        const out = JSON.parse(await controller.execute(call('r' + i, 'browser_site_demo__catalog', { refresh: mode === 'refresh' }),
+          async () => JSON.stringify({ ok: true, read_only: mode !== 'unknown', observed: true,
+            repository: { id: 'demo', revision: mode === 'revision' ? 'r' + Math.floor(i / 2) : 'x' }, result })))
+        expect(out.recovery).toBeUndefined()
+      }
+      expect(read().usage.repeatedObservations || 0).toBe(0)
+      controller.dispose()
+    })
+
+  it('同一地址重新加载、用户接管以及过期快照都要中断重复序列', async () => {
+    let revision = 0
+    const controller = createRunController({ run: newRun('scope'), changed: () => {}, checkpoint: async () => {},
+      browserId: () => 'tab', browserReadScope: () => 'scope-' + revision, signal: new AbortController().signal })
+    controller.state('running')
+    const query = async (loaderId: string, snapshotStale = false) => JSON.parse(await controller.execute(
+      call('read', 'browser_get_page'), async () => JSON.stringify({ ok: true, snapshot: 'row A', loaderId, snapshotStale })))
+    await query('first'); await query('first')
+    expect((await query('second')).recovery).toBeUndefined()
+    await query('second')
+    revision++
+    expect((await query('second')).recovery).toBeUndefined()
+    await query('second')
+    expect((await query('second', true)).recovery).toBeUndefined()
+    expect((await query('second')).recovery).toBeUndefined()
+    controller.dispose()
+  })
+
   it('常规回合不发送运行计数，接近上限或恢复未核验操作时才提示', () => {
     const { controller } = setup()
     expect(controller.context()).toBe('')

@@ -43,6 +43,7 @@ import { projectToolResult } from '../../model/toolResultProjection'
 import { isModelStopped, runTextModel, type ModelToolCall, type RunTextModelOptions } from '../../model/runner'
 import { parseToolArgs } from '../toolArgs'
 import { createBrowserControlGate } from '../browserControlGate'
+import { browserControlRevision } from '../../browser/control'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
 import { reviewEvidence } from '../observationReview'
@@ -127,6 +128,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     run: liveMessage()?.run || newRun(assistantId),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
+    browserReadScope: id => JSON.stringify([browserControlRevision(parentSessionId || sessionId), peekAppBrowserUrl(id)]),
     validateTool: async call => {
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
         ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId))

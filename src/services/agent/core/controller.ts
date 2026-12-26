@@ -1,6 +1,7 @@
 import { assertBudget, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
+import { createReadProgress } from './readProgress'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -10,11 +11,13 @@ const object = (raw: string): Record<string, any> => { try { const value = JSON.
 export const createRunController = (input: {
   run: RunCheckpoint; changed: (run: RunCheckpoint) => void; checkpoint: () => Promise<unknown>
   validateTool?: (call: Readonly<CoreToolCall>) => string | undefined | Promise<string | undefined>
+  browserReadScope?: (browserId: string) => string
   browserId: () => string; prepareBrowser?: () => Promise<string>; browserTabs?: () => string[]; selectBrowser?: (id: string) => Promise<boolean>; signal: AbortSignal; limits?: RunLimits; middleware?: ToolMiddleware[]
 }) => {
   let run: RunCheckpoint = JSON.parse(JSON.stringify(input.run))
   const limits = input.limits || DEFAULT_RUN_LIMITS
   let recentSnapshot = ''
+  const progress = createReadProgress()
   let recoveryReminders = 0
   const publish = () => { run.browserId = input.browserId() || run.browserId; input.changed(JSON.parse(JSON.stringify(run))) }
   // 未通过校验的请求不计作工具执行，也不能绕过连续失败预算。
@@ -108,6 +111,10 @@ export const createRunController = (input: {
       }
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
       const internal = isWebsiteHostCommand(call.name)
+      // Nested package reads and checklist edits don't change the model's observation sequence.
+      const candidate = observationTool(call.name) && !internal
+      if (call.name.startsWith('browser_') && !candidate && !internal
+        && call.name !== 'browser_todo' && call.name !== 'browser_run_status') progress.reset()
       if (call.name.startsWith('browser_')) run.usedBrowser = true
       // Deterministic package commands have their own invocation limit; one model tool
       // must not consume hundreds of model-tool slots merely by reading a paper.
@@ -143,6 +150,7 @@ export const createRunController = (input: {
       const mutates = resolvesDialog || browserMutation(call.name)
         || (call.name === 'browser_speech_input' && object(call.arguments).action === 'arm')
         || (call.name === 'browser_eval' && !isReadOnlyBrowserScript(String(object(call.arguments).script || '')))
+      if (mutates || run.needsObservation) progress.reset()
       if (!resolvesDialog && (mutates || call.name === 'browser_watch' || call.name === 'browser_course_plan' || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && run.needsObservation) return blocked('任务恢复后先读取当前页面、截图或仓库只读工具。')
       if (!resolvesDialog && (mutates || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && run.operations.some(op => op.state === 'uncertain' || op.state === 'pending')) return blocked('存在结果不确定的网页操作。先观察原标签中的页面回执，再 browser_verify_operation；不可直接重试或声明完成。')
       if (mutates) {
@@ -200,6 +208,22 @@ export const createRunController = (input: {
       const result = object(raw)
       const failed = failedToolReceipt(call.name, result)
       const siteTool = receiptToolName(call.name, result)
+      if (candidate) {
+        if (failed || !browserId || browserId !== input.browserId() || run.needsObservation
+          || run.operations.some(op => op.state === 'pending' || op.state === 'uncertain')) {
+          progress.reset()
+        } else {
+          const period = progress.observe(call.name, object(call.arguments), result,
+            JSON.stringify([browserId, input.browserReadScope?.(browserId)]))
+          if (period && !result.result?.noProgress && !result.recovery) {
+            run.usage.repeatedObservations = (run.usage.repeatedObservations || 0) + 1
+            traceRun(run, 'observation', { tool: call.name, code: 'repeated_observation' })
+            result.recovery = { code: 'repeated_observation', period,
+              hint: '连续三次得到相同结果。已有足够信息就直接回答，未读完则检查范围和翻页位置。仍需等待时使用页面事件，不要原样重复查询。' }
+            raw = JSON.stringify(result)
+          }
+        }
+      }
       // Successful reads do not erase a failing action loop. Only successful work resets it.
       if (failed) run.usage.failures++
       else if (mutates || !call.name.startsWith('browser_') || (siteTool && result.read_only === false)) run.usage.failures = 0

@@ -838,6 +838,20 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     expect(turn.message.content).toContain('1024 字节')
   })
 
+  it('重复站点列表经长结果裁剪后仍带进展提醒，允许根据最新观察汇报', async () => {
+    const listing = receipt({ items: [{ id: 'A', title: 'Course A. '.repeat(1900) }] })
+    api.execute.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing).mockResolvedValueOnce(listing)
+      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对列表。"}')
+    const turn = await sendTurn('查一下测试课列表', [
+      tool(study, 'first'), tool(study, 'second'), tool(study, 'third'),
+      tool('browser_finish', 'finish', { status: 'done', summary: '已核对列表。' }), { content: '已核对列表。' },
+    ])
+    const messages = JSON.parse(api.fetch.mock.calls[3][1].body).messages
+    const row = messages.find((m: any) => m.tool_call_id === 'third')
+    expect(JSON.parse(row.content)).toMatchObject({ truncated: true, recovery: { code: 'repeated_observation', period: 1 } })
+    expect(turn.message).toMatchObject({ taskOutcome: 'completed', run: { usage: { repeatedObservations: 1, failures: 0 } } })
+  })
+
   it('站点等待超时后不执行同批排队的网页操作，也不请求模型重试，下一轮可以重新观察', async () => {
     api.execute.mockResolvedValueOnce(receipt({ pageLoadTimedOut: true, noProgress: true, complete: false }))
     const batch = tool(study, 'chapter')

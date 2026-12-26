@@ -9,6 +9,9 @@ export const projectToolResult = (raw: unknown, max: number, reference?: string)
   const retained = data && typeof data === 'object' && !Array.isArray(data)
     ? Object.fromEntries(['ok', 'error', 'reason', 'denied', 'resultUncertain', 'operation_id', 'observation_id', 'pendingOperations', 'requiresRefresh', 'status', 'finished', 'summary', 'url', 'title', 'score', 'frameId', 'loaderId'].filter(key => data[key] !== undefined).map(key => [key, data[key]])) : {}
   // Error and summary strings themselves can be large. Opaque IDs are never cut.
+  if (data?.recovery?.code === 'repeated_observation' && typeof data.recovery.hint === 'string') {
+    retained.recovery = { code: 'repeated_observation', period: Number(data.recovery.period), hint: data.recovery.hint.slice(0, 200) }
+  }
   for (const key of ['error', 'reason', 'summary', 'url', 'title']) {
     const value = typeof retained[key] === 'object' ? JSON.stringify(retained[key]) : retained[key]
     if (typeof value === 'string') retained[key] = value.length > 800 ? value.slice(0, 800) + '…' : value
