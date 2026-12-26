@@ -203,3 +203,17 @@ it('字形读取拒绝登录文档和无效光栅，只输出所选字体的有�
   Object.defineProperty(document,'fonts',{configurable:true,value:{load:async()=>[]}})
   expect(await run(args)).toMatchObject({ok:true,webFont:false})
 })
+
+it('reports page initialization until DOMContentLoaded, without waiting for media', () => {
+  const args = { action:'query', selector:'#next', limit:1 }
+  const state = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+  expect(run(args).loading).toBe(true)
+  state.mockReturnValue('interactive')
+  const navigation = { domContentLoadedEventEnd: 0 }
+  vi.spyOn(window, 'performance', 'get').mockReturnValue({ getEntriesByType: () => [navigation] } as unknown as Performance)
+  expect(run(args).loading).toBe(true)
+  navigation.domContentLoadedEventEnd = 128
+  expect(run(args).loading).toBeUndefined()
+  state.mockReturnValue('complete')
+  expect(run(args).loading).toBeUndefined()
+})

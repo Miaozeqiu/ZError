@@ -8,6 +8,7 @@ import { executeChatTool } from '../agent/executeChatTool'
 import { createHostToolRunner } from '../agent/hostToolRunner'
 import { createBrowserControlGate } from '../agent/browserControlGate'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
+import { hostCommandCatalog } from '../agent/websiteRuntime/hostTools'
 import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat, retainCliBrowser } from '../agent/agentBrowser'
 import { listAppBrowsers, peekAppBrowserUrl } from '../browser/appBrowser'
 import { pendingAgentApproval } from '../agent/agentApproval'
@@ -67,10 +68,11 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
   const message = () => session()?.messages.find(item => item.id === assistantId)
   const activityArgs = JSON.parse(message()?.steps[0]?.arguments || '{}')
   const gate = createBrowserControlGate(sessionId, abort.signal)
+  const commandTools = hostCommandCatalog(() => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : ''))
   const run = createRunController({
     run: message()!.run!, signal: abort.signal, browserId,
     changed: run => store.patchMessage(sessionId, assistantId, { run }), checkpoint: store.flushChatCheckpoint,
-    validateTool: async tool => validateToolCall(await cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : ''), tool),
+    validateTool: async tool => validateToolCall(await commandTools(tool.name), tool),
     prepareBrowser: () => ensureAgentBrowser(sessionId), browserTabs: () => browserIdsForChat(session()),
     selectBrowser: async id => {
       if (!session() || !browserIdsForChat(session()).includes(id) || !listAppBrowsers().some(tab => tab.id === id)) return false
@@ -90,7 +92,7 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
       return executeChatTool({ call: tool, ctx })
     }))
   }
-  const host = createHostToolRunner({ executeTool: execute, liveTools: () => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : '') }, call.id)
+  const host = createHostToolRunner({ executeTool: execute, liveTools: commandTools }, call.id)
   let savedFinal = false
   try {
     // 复用浏览器接管、策略、运行包授权、操作回执和持久检查点校验。

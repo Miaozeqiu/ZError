@@ -50,7 +50,11 @@
     const extra = args.allowFlags === true ? (args.attributes || []).filter(name => /^[a-z_][a-z0-9_-]{0,63}$/.test(name) && !['value','style','srcdoc','password','content','nonce'].includes(name)) : [];
     const offset = args.offset || 0;
     const textLimit = args.textLimit || 2048;
-    return { ok: true, nodes: Array.from(candidates).slice(offset, offset + args.limit).map((node, index) => ({
+    // A menu can be visible before its deferred scripts have attached handlers.
+    // Do not wait for images or media once DOMContentLoaded has finished.
+    const navigation = document.readyState === 'interactive' && window.performance?.getEntriesByType?.('navigation')?.[0];
+    const loading = document.readyState === 'loading' || navigation?.domContentLoadedEventEnd === 0;
+    return { ok: true, ...(loading && { loading: true }), nodes: Array.from(candidates).slice(offset, offset + args.limit).map((node, index) => ({
       fontFamily: privateNode(node) ? '' : String(getComputedStyle(node).fontFamily || '').slice(0, 256), textTruncated: String(node.textContent || '').length > textLimit,
       index: offset + index + 1, selector: locator(node), tag: node.tagName.toLowerCase(),
       text: privateNode(node) || node instanceof HTMLTextAreaElement ? '' : String(node.textContent || '').slice(0, textLimit),

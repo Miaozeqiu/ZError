@@ -35,6 +35,7 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
   const auxiliary = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_state|browser_find|browser_run_status)$/
   const stay = /(?:不(?:要|得|能|许|用)?|别|禁止)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开新标签)|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
   let latest: string | undefined
+  const awaitingLogin = new Set<string>()
   for (const step of steps) {
     if (step.kind !== 'tool' || step.name === 'browser_finish') continue
     if (step.status !== 'done') return
@@ -74,11 +75,35 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
         // Only host fields bound to this installation count. Ignore any
         // navigation/read-only claims inside the package's result. Legacy
         // receipts without these fields can only come from passive tools.
-        if (result.read_only === undefined && result.navigation_only === undefined && !result.repository) {
+        if (result.read_only === undefined && result.navigation_only === undefined && result.authentication_only === undefined && !result.repository) {
           if (!binding.tool.commands.every(op => PASSIVE_WEBSITE_COMMANDS.has(op) && op !== 'state.write' && op !== 'service.request')) return
         } else {
           if (result.ok !== true || result.repository?.id !== binding.siteId || result.repository?.revision !== binding.revision ||
             result.repository?.sha256 !== binding.runtime.bundle.sha256) return
+          const site = binding.siteId + '@' + binding.revision
+          const login = name.endsWith('__login') && binding.tool.name === 'login'
+          if (result.result?.loginRequired || result.result?.status === 'login_required') {
+            // Reading a list can encounter the sign-in page before any data.
+            // It neither proves task progress nor taints a later verified login.
+            if (result.read_only !== true || result.navigation_only || result.authentication_only ||
+              result.result.challenge || result.result.loggedIn === true || result.workflowPending) return
+            awaitingLogin.add(site)
+            latest = undefined
+            continue
+          }
+          if (result.authentication_only === true || (login && result.result?.loggedIn === true)) {
+            // A scoped login may precede a review. It can never be its proof.
+            const passive = result.read_only === true && !result.navigation_only && !result.authentication_only
+            const navigation = result.read_only === false && result.navigation_only === true && !result.authentication_only
+            const authenticated = result.read_only === false && !result.navigation_only && result.authentication_only === true
+            if (!login || !(passive || navigation || authenticated) || (stay && !passive)
+              || (authenticated && /(?:不(?:要|许|用|能|得)?|无需|禁止|别)(?:再|自动|重新|使用|输入|填写|提交|点击)*(?:登[录陆]|密码|凭据|账号|表单)/.test(goal))
+              || result.observed !== true || result.observation_id !== step.id || !result.observed_browser_id || !Number.isFinite(result.observed_at)
+              || result.result?.loggedIn !== true || result.result.challenge || result.result.loginRequired || result.workflowPending) return
+            awaitingLogin.delete(site)
+            latest = undefined
+            continue
+          }
           if (!stay && result.navigation_only === true && result.read_only === false) {
             latest = undefined
             if (result.observed === false) continue
@@ -92,5 +117,5 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
         && (!result.url || String(result.url).split('#')[0] === url.split('#')[0]) ? step.id : undefined
     } catch { return }
   }
-  return latest
+  return awaitingLogin.size ? undefined : latest
 }

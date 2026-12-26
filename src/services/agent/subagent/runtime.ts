@@ -4,7 +4,7 @@ import { createHostToolRunner } from '../hostToolRunner'
 import { isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
 import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../toolDiscovery'
 import { toolRegistry, validateToolCall } from '../core/tools'
-import { WEBSITE_HOST_TOOLS } from '../websiteRuntime/hostTools'
+import { hostCommandCatalog } from '../websiteRuntime/hostTools'
 import { websiteCheckpoints } from '../websiteRuntime/checkpoints'
 import { websitePrimaryHost } from '../websiteIdentity'
 import { watch } from 'vue'
@@ -60,6 +60,7 @@ export type RunAgentTurnLoopInput = {
   systemPrompt: string
   tools: unknown[]
   deferTools?: boolean
+  hasWebsiteEntry?: () => boolean
   liveTools?: () => unknown[] | Promise<unknown[]>
   liveContext?: () => string | Promise<string>
   maxRounds: number
@@ -121,15 +122,15 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     sessions.value.find((item) => item.id === sessionId)
       ?.messages.find((message) => message.id === assistantId)
   const currentCatalog = async () => await liveTools?.() ?? tools
+  const commandTools = hostCommandCatalog(currentCatalog)
   const run = createRunController({
     run: liveMessage()?.run || newRun(assistantId),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
     validateTool: async call => {
-      const catalog = [...toolRegistry(await currentCatalog()).values()]
       const available = input.deferTools && call.name === LOAD_AGENT_TOOLS
-        ? modelAgentTools(catalog, liveSession(sessionId))
-        : [...new Map([...toolRegistry(catalog), ...toolRegistry(WEBSITE_HOST_TOOLS)]).values()]
+        ? modelAgentTools([...toolRegistry(await currentCatalog()).values()], liveSession(sessionId))
+        : await commandTools(call.name)
       return validateToolCall(available, call, { includeArgumentHint: true })
     },
     prepareBrowser: async () => {
@@ -288,7 +289,16 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     await flushChatCheckpoint()
     let startupContext = ''
 
-    const projectTools = (available: unknown[]) => modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId))
+    const projectTools = (available: unknown[]) => {
+      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId))
+      // A unique installed entry is already in the live prompt. Defer discovery
+      // on the first turn only. Keep every tool in the actual registry.
+      if (!startupContext && input.hasWebsiteEntry?.() && !liveMessage()?.steps?.some(step => step.kind === 'tool')
+        && selected.some(tool => tool.function.name === 'browser_navigate')) {
+        return selected.filter(tool => ![LOAD_AGENT_TOOLS, 'read_agent_skill', 'browser_home_shortcuts', 'web_search'].includes(tool.function.name))
+      }
+      return selected
+    }
     const currentModelTools = async () => {
       const catalog = [...toolRegistry(await currentCatalog()).values()]
       return input.deferTools ? projectTools(catalog) : catalog
@@ -539,7 +549,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         }
       },
     }
-    const hostTool = createHostToolRunner({ ...modelOptions, tools, liveTools: async () => [...await currentCatalog(), ...WEBSITE_HOST_TOOLS] }, assistantId)
+    const hostTool = createHostToolRunner({ ...modelOptions, tools, liveTools: commandTools }, assistantId)
     const pendingWorkflows = await websiteCheckpoints.list(sessionId).catch(() => {
       startupContext = '【网站检查点暂不可读】普通对话可继续。本轮关闭网站快捷启动，不自动恢复或覆盖未读状态；网站流程需先解决安全存储错误。'
       return []

@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { runtimeBinding, runtimeFixture } from './fixtures/websiteRuntime'
 import { isReadOnlyReviewGoal, reviewEvidence, reviewObservationId } from '../../src/services/agent/observationReview'
 import { projectToolResult } from '../../src/services/model/toolResultProjection'
+import { toolReceipt } from '../../src/services/agent/core/receipt'
 import { canReviewFinalReply, currentTaskFinish } from '../../src/services/agent/taskCompletion'
 import type { ImportTaskStep } from '../../src/services/app/importTasks'
 
 vi.mock('../../src/services/agent/websiteRepository', () => ({
   installedWebsiteRuntimeTool: (name: string) => name === 'browser_site_academy__read_catalog'
     ? { ...runtimeBinding(), tool: { ...runtimeFixture().tools[0], commands: ['document.query', 'document.click'] } }
+    : name === 'browser_site_academy__login' ? { ...runtimeBinding(), tool: { name:'login', commands:['credentials.fill','document.click'] } }
     : name === 'browser_site_academy__inspect' ? { ...runtimeBinding(), tool: { commands: ['document.query'] } } : undefined,
 }))
 
@@ -40,6 +42,36 @@ describe('read-only review completion', () => {
     }
     expect(reviewEvidence('只核对这段话的数字', [], 'b1', url).reviewRequested).toBe(false)
     expect(isReadOnlyReviewGoal('只看已提交和未提交的作业，核对提交状态')).toBe(true)
+  })
+
+  it('受控登录不代替最后的复核，也不能掩盖其它写入、挑战或明确禁止登录的指令', () => {
+    const login = (patch = {}) => ({ ...site('sign-in', { navigation_only:undefined, authentication_only:true,
+      observed_browser_id:'original', result:{ loggedIn:true }, ...patch }), name:'browser_site_academy__login' })
+    expect(verify([nav, login(), list, opened, answers])).toBe('answers')
+    const prompt = { result:{ status:'login_required' } }
+    expect(toolReceipt(prompt).result?.loginRequired).toBe(true)
+    for (const result of [prompt.result, { loginRequired:true }]) {
+      const needsLogin = site('first-list', { navigation_only:undefined, read_only:true, observed:false, result,
+        observation_id:undefined, observed_browser_id:undefined, observed_at:undefined })
+      expect(verify([nav, needsLogin, login(), list, opened, answers])).toBe('answers')
+      expect(verify([nav, needsLogin, login({ authentication_only:undefined, read_only:true }), list, opened, answers])).toBe('answers')
+      expect(verify([nav, needsLogin, login()])).toBeUndefined()
+      expect(verify([nav, needsLogin, answers])).toBeUndefined()
+      expect(verify([nav, needsLogin, list, opened, answers])).toBeUndefined()
+      expect(verify([login(), needsLogin, answers])).toBeUndefined()
+      expect(verify([site('write', { navigation_only:undefined, result }), login(), answers])).toBeUndefined()
+    }
+    expect(verify([answers, login()])).toBeUndefined()
+    expect(verify([login(), answers], request + ' 不要登录。')).toBeUndefined()
+    expect(verify([login(), answers], request + ' 禁止使用凭据。')).toBeUndefined()
+    expect(verify([login(), tool('browser_type'), answers])).toBeUndefined()
+    expect(verify([{ ...login(), name }, answers])).toBeUndefined()
+    for (const patch of [
+      { authentication_only:undefined, result:{ authentication_only:true, loggedIn:true } },
+      { result:{ loggedIn:false } }, { result:{ loggedIn:true, challenge:true } },
+      { repository:{ ...repository, revision:'old' } }, { observed:false }, { observation_id:'wrong' },
+      { workflowPending:true }, { navigation_only:true }, { read_only:true },
+    ]) expect(verify([login(patch), answers])).toBeUndefined()
   })
 
   it('真实收尾路径需要最后一页的作业证据，旧页或写操作不能被后续回答覆盖', () => {

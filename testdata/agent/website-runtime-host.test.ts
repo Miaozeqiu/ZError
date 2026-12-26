@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHostToolRunner } from '../../src/services/agent/hostToolRunner'
 import { createRunController } from '../../src/services/agent/core/controller'
 import { DEFAULT_RUN_LIMITS, newRun, type RunCheckpoint } from '../../src/services/agent/core/run'
-import { WEBSITE_HOST_TOOLS } from '../../src/services/agent/websiteRuntime/hostTools'
+import { hostCommandCatalog, WEBSITE_HOST_TOOLS } from '../../src/services/agent/websiteRuntime/hostTools'
 import { executeWebsitePackage, type WebsiteHost } from '../../src/services/agent/websiteRuntime/execute'
 import { runtimeBinding, runtimeFixture } from './fixtures/websiteRuntime'
 
@@ -16,6 +16,22 @@ const makeRuntime = () => {
 }
 
 describe('网站包经过正式宿主操作路径', () => {
+  it('内部命令校验固定参数且不刷新仓库，普通工具仍逐次检查当前页面', async () => {
+    const live = vi.fn().mockResolvedValueOnce([primitive]).mockResolvedValue([])
+    const executeTool = vi.fn(async () => '{"ok":true}')
+    const invoke = createHostToolRunner({ liveTools: hostCommandCatalog(live), executeTool }, 'schemas')
+    for (let index = 0; index < 58; index++) {
+      expect(await invoke('browser_package_read', { host:'academy.example', action:'list' })).toMatchObject({ ok:true })
+    }
+    expect(await invoke('browser_package_act', { action:'click' })).toMatchObject({ ok:false })
+    expect(await invoke('browser_package_read', { host:'academy.example', action:'list', unsafe:true })).toMatchObject({ ok:false })
+    expect(live).not.toHaveBeenCalled()
+    expect(executeTool).toHaveBeenCalledTimes(58)
+    expect(await invoke('browser_click', { ref:'e1' })).toMatchObject({ ok:true })
+    expect(await invoke('browser_click', { ref:'e1' })).toMatchObject({ ok:false })
+    expect(live).toHaveBeenCalledTimes(2)
+    expect(executeTool).toHaveBeenCalledTimes(59)
+  })
   it('原生查询回执直接建立观察，服务分页不能冒充页面观察', async () => {
     let state = newRun('native-observation')
     const controller = createRunController({ run: state, changed: value => { state = value }, checkpoint: async () => {}, browserId: () => 'tab', signal: new AbortController().signal })

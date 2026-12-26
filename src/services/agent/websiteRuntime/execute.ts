@@ -1,6 +1,7 @@
 import { serviceMutation } from './serviceBroker'
 import { withWebsiteSandbox } from './sandbox'
 import { websiteHostAwait } from './abortable'
+import { loginEvidence } from './loginEvidence'
 import { sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
 import { validateWebsiteValue, verifyWebsiteRuntime, websiteUrlInScope, type InstalledWebsiteTool, type WebsiteCommandName } from './protocol'
 
@@ -106,6 +107,7 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
     // This is evidence for the completion check only. Navigation remains a
     // mutation for permissions, checkpointing, recovery and login checks.
     let navigationOnly = !resume
+    const login = !resume && pinned.tool.name === 'login' ? loginEvidence() : undefined
     let linkSource: Map<string, BrowserDocument> | undefined
     const checkLanding = () => {
       if (!linkSource) return
@@ -130,6 +132,7 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
         checkLanding()
         return { ok: true, observed, read_only: !mutated,
           ...(mutated && navigationOnly && !linkSource ? { navigation_only: true } : {}),
+          ...(observed && login?.confirmed(step.value, host.documents?.()[0]) ? { authentication_only: true } : {}),
           repository: { id: pinned.siteId, host: pinned.host, revision: pinned.revision, sha256: pinned.runtime.bundle.sha256 }, result: step.value }
       }
       if (host.popupPending?.()) throw new Error('点击已打开新标签，请先核对新页面，不要重复点击')
@@ -187,6 +190,7 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
       }
       active()
       const receipt = response as Record<string, unknown> | null
+      login?.record(command.op, args, mutation, receipt)
       if (mutation && navigationOnly) {
         if (receipt?.ok !== true || receipt.error || receipt.denied || receipt.dispatched === false || receipt.resultUncertain ||
           (args.effect !== undefined && args.effect !== 'interact')) navigationOnly = false

@@ -7,6 +7,7 @@ import { browserDocuments, type BrowserDocument } from '../../browser/documents'
 import { callProtocol } from '../../browser/protocol'
 import { listCachedPageRefs } from '../../browser/engine/refs'
 import { packageWaitFor } from './submissionWait'
+import { waitForWebsitePage } from './pageEvents'
 
 type Interaction = {
   args: Record<string, unknown>
@@ -17,6 +18,7 @@ type Interaction = {
   epoch?: { expectedEpoch: number }
   url: string
   onNavigationTarget?: (kind: 'link' | 'tab') => void
+  onLoginTarget?: () => void
 }
 type Target = {
   label: string
@@ -24,6 +26,8 @@ type Target = {
   role?: string
   identity?: string
   navigation?: 'link' | 'tab'
+  login?: boolean
+  loading?: boolean
 }
 
 const refused = (error: string) => JSON.stringify({ ok: false, denied: true, dispatched: false, error })
@@ -94,10 +98,14 @@ async function inspectTarget({ args, browserId, epoch }: Interaction): Promise<T
   const attrs = node.attributes || {}
   const label = String(node.text || attrs['aria-label'] || attrs.title || '').trim()
   const role = String(attrs.role || attrs.type || node.tag || '')
+  const navigation = navigationTarget(node, attrs, role, label)
   return {
-    label, role, navigation: navigationTarget(node, attrs, role, label),
+    label, role, navigation, loading: Boolean(navigation && query.loading),
+    login: node.visible === true && !node.disabled && !node.textTruncated && attrs['aria-disabled'] !== 'true'
+      && /^(?:a|button|input)$/i.test(node.tag) && /^(?:a|button|link|submit)$/i.test(role)
+      && /^(?:登录|登陆|signin|login)$/i.test(label.replace(/\s+/g, '')),
     hint: [selector, attrs.id, attrs.class, attrs.type, attrs.name, attrs['aria-label']].join(' '),
-    identity: JSON.stringify([current, node.selector, node.index, node.visible, node.disabled, attrs['aria-checked']]),
+    identity: JSON.stringify([current, node.selector, node.index, node.visible, node.disabled, attrs['aria-checked'], attrs.href]),
   }
 }
 
@@ -113,13 +121,39 @@ async function scopeIdentity({ browserId, args }: Interaction) {
   return JSON.stringify([snapshot.documents, siteAccountOf(host)?.updatedAt, choices])
 }
 
+// Newly rendered links can precede the page's DOMContentLoaded handlers.
+// Poll only the original scoped element, never replay a dispatched click.
+async function waitForNavigationTarget(input: Interaction, original: Target, wait: ReturnType<typeof packageWaitFor>) {
+  const signal = wait ? AbortSignal.any([input.signal, wait.signal]) : input.signal
+  const current = () => input.currentBrowser() === input.browserId && packageWaitFor(input.browserId) === wait
+  const stale = JSON.stringify({ ok: false, reason: 'stale', dispatched: false, error: '导航控件已变化，请重新读取当前文档' })
+  for (const delay of [100, 200, 400, 800, 1200, 1600, 2000]) {
+    await waitForWebsitePage(input.browserId, signal, delay)
+    signal.throwIfAborted()
+    if (!current()) return stale
+    const next = await inspectTarget(input)
+    signal.throwIfAborted()
+    if (!current() || next.identity !== original.identity || next.label !== original.label || next.role !== original.role
+      || next.hint !== original.hint || next.navigation !== original.navigation || next.login !== original.login) return stale
+    if (getAgentPolicy().permissionMode === 'strict') return refused('权限已变化，未执行导航')
+    if (!next.loading) return next
+  }
+  return JSON.stringify({ ok: false, reason: 'loading', dispatched: false, error: '网页仍在初始化，尚未点击，请等待页面加载' })
+}
+
 export async function checkSubmission(input: Interaction, draftOnly = false): Promise<string | undefined> {
   const { args, url, sessionId, signal, browserId, currentBrowser } = input
-  const policy = getAgentPolicy()
   const wait = packageWaitFor(browserId)
-  const target = await inspectTarget(input)
+  let target = await inspectTarget(input)
   signal.throwIfAborted()
   wait?.signal.throwIfAborted()
+  const interact = args.effect === undefined || args.effect === 'interact'
+  if (!draftOnly && args.action === 'click' && target.loading && interact) {
+    const ready = await waitForNavigationTarget(input, target, wait)
+    if (typeof ready === 'string') return ready
+    target = ready
+  }
+  const policy = getAgentPolicy()
   if (!draftOnly && args.action === 'click' && !target.identity) {
     return JSON.stringify({ ok: false, reason: 'not_found', dispatched: false, error: '点击前未确认目标控件，请重新读取当前文档' })
   }
@@ -130,8 +164,9 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     if (agreement || submission) return refused('请单独核对并执行提交或协议确认')
     return
   }
-  if (!agreement && !submission && target.navigation && (args.effect === undefined || args.effect === 'interact')) {
-    input.onNavigationTarget?.(target.navigation)
+  if (!agreement && !submission && interact) {
+    if (target.login) input.onLoginTarget?.()
+    else if (target.navigation) input.onNavigationTarget?.(target.navigation)
   }
   if (!agreement && (!submission || policy.submit === 'allow')) return
   const grant = wait?.submissions

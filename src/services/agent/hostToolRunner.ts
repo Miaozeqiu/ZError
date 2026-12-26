@@ -6,13 +6,15 @@ import { isWebsiteHostCommand } from './websiteRuntime/protocol'
 const object = (raw: string) => { try { return JSON.parse(raw) || {} } catch { return {} } }
 
 export function createHostToolRunner(
-  options: Pick<RunTextModelOptions, 'tools' | 'liveTools' | 'executeTool' | 'onEvent' | 'onTurnTranscript'>,
+  options: Pick<RunTextModelOptions, 'tools' | 'executeTool' | 'onEvent' | 'onTurnTranscript'> & {
+    liveTools?: (name: string) => unknown[] | Promise<unknown[]>
+  },
   turnId: string,
 ) {
   let sequence = 0
   return async (name: string, args: Record<string, unknown>) => {
     const call = { id: `${turnId}-host-${++sequence}`, name, arguments: JSON.stringify(args) }
-    const invalid = validateToolCall(await options.liveTools?.() ?? options.tools ?? [], call)
+    const invalid = validateToolCall(await options.liveTools?.(name) ?? options.tools ?? [], call)
     if (invalid) return { ok: false, error: invalid }
     if (!options.executeTool) return { ok: false, error: '当前没有可执行的工具。' }
     // The executor still applies control, policy, durable action receipts and run audit.

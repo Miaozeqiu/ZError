@@ -259,6 +259,7 @@ export const sendChatMessage = async (
       ? await prepareTurn(abort.signal, async () => requestsLogin(promptBody)
         ? installedLoginEntry(promptBody).catch(() => undefined)
         : installedBrowseEntry(content).catch(() => undefined)) : undefined
+    const entryAvailable = () => Boolean(entry && isBrowserHome(peekAppBrowserUrl(liveBrowserId())))
     const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
     const loop = await runAgentTurnLoop({
       sessionId,
@@ -272,6 +273,7 @@ export const sendChatMessage = async (
       systemPrompt: turnSystemPrompt,
       tools: currentTools(),
       deferTools: true,
+      hasWebsiteEntry: entry && !attachments?.length ? entryAvailable : undefined,
       liveTools: currentTools,
       liveContext: async () => {
         const current = sessions.value.find(item => item.id === sessionId)
@@ -279,7 +281,7 @@ export const sendChatMessage = async (
         const assistant = current?.messages.find(message => message.id === assistantId)
         const steps = assistant?.steps || []
         const extra = topicInstructions(additionalTopics(topics, steps, !!id))
-        if (entry && !steps.some(step => step.name.startsWith('browser_')) && (!id || isBrowserHome(peekAppBrowserUrl(id)))) {
+        if (entry && entryAvailable() && !steps.some(step => step.name.startsWith('browser_'))) {
           const hint = 'tool' in entry
             ? '【已安装网站的登录入口】' + entry.url + '。直接用 browser_navigate 打开。到站后用实时目录中的 ' + entry.tool + '，它会核对登录状态及处理安全填写。无需预加载、重复安装或提前读文件。'
             : '【已安装网站的浏览入口】' + entry.url + '。第一步直接用 browser_navigate 打开。到站后按用户目标直接调用实时目录里的站点工具。无需提前读文件、加载工具、安装或搜索。'

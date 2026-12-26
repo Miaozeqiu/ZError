@@ -10,6 +10,51 @@ const host = (signal = new AbortController().signal): WebsiteHost => ({
 })
 const code = (body: string) => `var ZErrorSitePackage = { *create({args}) { ${body} } };`
 describe('网站运行包 API 2',()=>{
+  it('只认可同一授权的账号与密码、一次宿主确认的登录点击及跳转后主文档的真实读取', async () => {
+    const form = { frameId:'f', loaderId:'form', url:'https://academy.example/login' }
+    const landing = { ...form, loaderId:'next', url:'https://academy.example/student' }
+    const field = (field:string) => ({ op:'credentials.fill', args:{ document:form, selector:'#'+field, credential_id:'grant', field } } as const)
+    const commands = {
+      request:{ op:'credentials.request', args:{ document:form } },
+      account:field('account'), password:field('password'),
+      login:{ op:'document.click', args:{ document:form, selector:'button' } },
+      draft:{ op:'document.fill', args:{ document:form, selector:'textarea', text:'draft' } },
+      read:{ op:'document.query', args:{ document:landing, selector:'body', limit:1 } },
+    } as const
+    const standard = ['request','account','password','login','read'] as const
+    const invoke = async (steps: readonly (keyof typeof commands)[] = standard, mode = '') => {
+      const body = steps.map(key => 'yield ' + JSON.stringify(commands[key]) + ';').join('')
+      const runtime = runtimeFixture(code(body + "return {loggedIn:true};"))
+      const tool = runtime.tools[0]
+      tool.name = mode === 'not_login' ? 'other' : 'login'
+      tool.commands = [...new Set(steps.map(key => commands[key].op))]
+      tool.result = objectSchema({ loggedIn:{ type:'boolean' } })
+      const io = host()
+      let current = form
+      io.documents = () => [current]
+      io.scoped = async op => {
+        if (op === 'credentials.request') return { ok:true, credential_id: mode === 'other_grant' ? 'other' : 'grant' }
+        if (op === 'credentials.fill') return { ok:true, filled:mode !== 'failed_fill' }
+        if (op === 'document.click') {
+          if (mode !== 'wrong_landing') current = landing
+          return { ok:true, login_target:mode !== 'other_button', dispatched:true, resultUncertain:mode === 'uncertain' }
+        }
+        return { ok:true, nodes:[{ visible:mode !== 'hidden' }] }
+      }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    const confirmed = await invoke()
+    expect(confirmed).toMatchObject({ authentication_only:true, read_only:false, observed:true })
+    expect(confirmed.navigation_only).toBeUndefined()
+    expect(JSON.stringify(confirmed)).not.toContain('grant')
+    for (const mode of ['not_login','other_grant','failed_fill','wrong_landing','other_button','uncertain','hidden']) {
+      expect((await invoke(standard, mode)).authentication_only, mode).toBeUndefined()
+    }
+    for (const steps of [
+      ['request','account','login','read'], ['request','account','password','login'],
+      ['request','account','password','login','login','read'], ['draft', ...standard], [...standard, 'draft','read'],
+    ] as const) expect((await invoke(steps)).authentication_only).toBeUndefined()
+  })
   it('宿主逐步区分页面导航、真实读页与编辑，不允许未知点击或稍后的导航覆盖写入', async () => {
     const first = { frameId:'f', loaderId:'start', url:'https://academy.example/list' }
     const next = { ...first, loaderId:'next', url:'https://academy.example/work' }

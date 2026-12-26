@@ -18,6 +18,7 @@ export type ToolReceipt = SiteResult & {
   observed?: boolean
   read_only?: boolean
   navigation_only?: boolean
+  authentication_only?: boolean
   observed_browser_id?: string
   observation_id?: string
   workflow_id?: string
@@ -45,6 +46,7 @@ const flags = (value: Fields) => {
     if (typeof value[key] === 'boolean') output[key] = value[key]
   }
   if (value.status === 'pending') output.status = 'pending'
+  if (value.status === 'login_required') output.loginRequired = true
   if (value.challenge) output.challenge = true
   return output
 }
@@ -53,7 +55,7 @@ export function toolReceipt(input: unknown): ToolReceipt {
   const value = fields(input)
   if (!value) return {}
   const receipt: ToolReceipt = flags(value)
-  for (const key of ['observed', 'read_only', 'navigation_only', 'denied'] as const) {
+  for (const key of ['observed', 'read_only', 'navigation_only', 'authentication_only', 'denied'] as const) {
     if (typeof value[key] === 'boolean') receipt[key] = value[key]
   }
   for (const key of ['observed_browser_id', 'observation_id', 'workflow_id', 'result_id'] as const) {

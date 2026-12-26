@@ -12,6 +12,8 @@ const io = vi.hoisted(() => ({
   browser: 'tab',
   label: '提交作业',
   target: {} as Record<string, unknown>,
+  loading: false,
+  wait: vi.fn(async () => ({})),
   dispatch: vi.fn(),
   document: { frameId: 'frame', loaderId: 'loader', url: 'https://academy.example/homework/1' },
 }))
@@ -21,11 +23,12 @@ vi.mock('../../src/services/browser/abstractions', () => ({ isHomeworkDoUrl: () 
 vi.mock('../../src/services/agent/websiteIdentity', () => ({ websitePrimaryHost: (url: string) => new URL(url).hostname }))
 vi.mock('../../src/services/agent/siteAccounts', () => ({ siteAccountOf: () => ({ updatedAt: io.account }) }))
 vi.mock('../../src/services/agent/websiteRuntime/services', () => ({ executeWebsiteService: vi.fn() }))
+vi.mock('../../src/services/agent/websiteRuntime/pageEvents', () => ({ waitForWebsitePage: io.wait }))
 vi.mock('../../src/services/browser/protocol', () => ({
   callProtocol: async (_id: string, _op: string, args: Record<string, unknown>) => {
     if (args.action === 'list') return { ok: true, documents: [{ ...io.document }] }
     if (args.action === 'query')
-      return { ok: true, nodes: [{ text: io.label, tag: 'button', attributes: {}, selector: '#final', visible: true, ...io.target }] }
+      return { ok: true, loading: io.loading, nodes: [{ text: io.label, tag: 'button', attributes: {}, selector: '#final', visible: true, ...io.target }] }
     io.dispatch(args)
     return { ok: true }
   },
@@ -57,6 +60,7 @@ beforeEach(() => {
   io.account = 1
   io.label = '提交作业'
   io.target = {}
+  io.loading = false
   io.browser = 'tab'
   io.document.loaderId = 'loader'
   io.document.url = 'https://academy.example/homework/1'
@@ -104,6 +108,67 @@ it('只由点击前的真实控件识别链接和页签，提交、保存、答�
   }
   io.policy.permissionMode = 'strict'
   expect(await documentClick()).toMatchObject({ denied:true })
+})
+
+it('只标记真实、可用且未声明提交的登录按钮', async () => {
+  io.label = '登 录'
+  io.target = { tag:'button', attributes:{ type:'submit' } }
+  expect(await documentClick()).toMatchObject({ login_target:true })
+  expect((await documentClick({ effect:'draft' })).login_target).toBeUndefined()
+  io.policy.submit = 'allow'
+  expect((await documentClick({ effect:'submit' })).login_target).toBeUndefined()
+  io.target = { tag:'a', visible:false }
+  expect((await documentClick()).login_target).toBeUndefined()
+  io.target = { tag:'button', attributes:{ id:'loginBtn' } }
+  io.label = '登录并提交作业'
+  expect((await documentClick()).login_target).toBeUndefined()
+})
+
+it('菜单在页面脚本之前出现时只复查控件，就绪后点击一次，已就绪时不等待', async () => {
+  io.target = { tag:'a' }
+  io.label = '作业'
+  io.loading = true
+  io.wait.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+    expect(io.dispatch).not.toHaveBeenCalled()
+    io.loading = false
+    return {}
+  })
+  expect(await documentClick()).toMatchObject({ ok:true, navigation_target:'link' })
+  expect(io.dispatch).toHaveBeenCalledTimes(1)
+  expect(io.wait).toHaveBeenCalledTimes(2)
+  await documentClick()
+  expect(io.wait).toHaveBeenCalledTimes(2)
+})
+
+it.each(['changed', 'href', 'tab', 'policy', 'timeout'])('初始化期间控件变化、切换标签、权限变化或超时都不投递点击 %s', async reason => {
+  io.target = { tag:'a' }
+  io.label = '作业'
+  io.loading = true
+  io.wait.mockImplementationOnce(async () => {
+    if (reason === 'changed') io.label = '提交作业'
+    if (reason === 'href') io.target = { tag:'a', attributes:{ href:'/different' } }
+    if (reason === 'tab') io.browser = 'another'
+    if (reason === 'policy') io.policy.permissionMode = 'strict'
+    return {}
+  })
+  const result = await documentClick()
+  expect(result).toMatchObject({ ok:false, dispatched:false })
+  if (reason === 'timeout') expect(result.reason).toBe('loading')
+  expect(io.dispatch).not.toHaveBeenCalled()
+  expect(io.approve).not.toHaveBeenCalled()
+})
+
+it('初始化过程中撤销网站运行权会取消等待，不能继续点击', async () => {
+  io.target = { tag:'a' }
+  io.label = '作业'
+  io.loading = true
+  const scope = new AbortController()
+  const dispose = registerPackageWait(browserId, { signal:scope.signal, pause:vi.fn(), resume:vi.fn() })
+  io.wait.mockImplementationOnce(async () => { scope.abort(); return {} })
+  try {
+    await expect(documentClick()).rejects.toMatchObject({ name:'AbortError' })
+    expect(io.dispatch).not.toHaveBeenCalled()
+  } finally { dispose() }
 })
 
 it('普通导航、输入、选择选项和只读脚本不打扰用户', async () => {

@@ -19,7 +19,10 @@ export function browseTarget<T extends { name: string }>(goal: string, sites: re
   const text = tail && tail[1].split(/\s*[或和、，,]\s*/u).every(action =>
     /^(?:答题|作答|填写|保存|提交|发布|修改|写入|(?:切换|换)(?:账号|帐号|账户))$/u.test(action))
     ? original.slice(0, tail.index) : original
-  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出/.test(text)) return
+  // “分别交了没、答案分别是什么”是在问各项结果，不能把其中的
+  // “别”解释成禁止打开网站。仍用原文确认站点名、动作和其他限制。
+  const intent = text.replace(/分别(?:\s*是什么)?/gu, '逐项')
+  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出/.test(intent)) return
   const hits = sites.filter(site => site.name.trim().length >= 2 && text.includes(site.name.trim().toLowerCase()))
   if (hits.length !== 1) return
   const site = hits[0]

@@ -70,7 +70,7 @@ vi.mock('../../src/services/agent/debugLog', () => ({ clipAgentDebug: (text: str
 vi.mock('../../src/services/agent/tools', async () => {
   const { BROWSER_PRIMITIVE_TOOLS } = await import('../../src/services/agent/toolDefs/browserPrimitiveTools')
   return { assembleAgentTools: () => [...BROWSER_PRIMITIVE_TOOLS,
-    ...['get_file_info', 'save_questions', 'run_file_script', 'browser_site_academy__study'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } })),
+    ...['get_file_info', 'save_questions', 'run_file_script', 'browser_site_academy__study', 'web_search'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } })),
     { type: 'function', function: { name: 'browser_site_academy__login', parameters: { type: 'object', properties: { captcha_id: { type: 'string' }, captcha_code: { type: 'string' } } } } }], availableAgentTools: (tools: any[]) => tools.filter(tool => !api.disabledTools.has(tool.function.name)) }
 })
 vi.mock('../../src/services/app/settings', () => ({ useSettings: () => ({ settings: {} }), settingsManager: { get: () => 0 } }))
@@ -176,6 +176,10 @@ describe('same task completion through the real chat loop and model runner', () 
     expect(systems[0]).toContain('第一步直接用 browser_navigate')
     expect(systems[0]).not.toContain('【已安装网站的登录入口】')
     expect(systems[1]).not.toContain('【已安装网站的浏览入口】')
+    for (const name of ['load_agent_tools', 'read_agent_skill', 'web_search', 'browser_home_shortcuts']) {
+      expect(requests[0].tools.map((t: any) => t.function.name)).not.toContain(name)
+      expect(requests[1].tools.map((t: any) => t.function.name)).toContain(name)
+    }
     expect(requests[0].tools.map((t: any) => t.function.name)).not.toContain('browser_site_academy__study')
     expect(requests[1].tools.map((t: any) => t.function.name)).toContain('browser_site_academy__study')
     expect(api.execute.mock.calls.slice(0, 2).map(([call]) => call.name))
