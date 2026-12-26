@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest'
+import { groups, scenario } from '../../scripts/agent-web/scenarios.mjs'
+
+describe('离线检查网页实测的判定规则', () => {
+  it.each(groups)('%s 从独立页面开始，拒绝错误目标和意外写入', id => {
+    for (const cards of [true, false]) {
+      const test = scenario(id, { cards, slow: cards })
+      expect(test.events).toEqual([])
+      const start = test.respond('/', 'GET')
+      expect(start.status).toBe(200)
+      expect(start.body).toContain('<h1')
+      expect(start.ms).toBe(cards ? 800 : 100)
+      expect(test.turns.length).toBeGreaterThan(0)
+      expect(test.respond('/other', 'POST').status).toBe(404)
+      expect(test.passes(0, '17:42 东门六号站台', 'completed')).toBe(false)
+    }
+  })
+
+  it('按对应编号和时间计分，不把明确排除的行算成误选', () => {
+    const x = scenario('G03')
+    const rows = 'A47 13:45\nF36 12:30\nN58 9:20'
+    const pass = (s: string) => x.passes(0, s, 'completed')
+    x.respond('/', 'GET')
+    x.respond('/p2', 'GET')
+    expect(pass(rows)).toBe(false)
+    x.respond('/p3', 'GET')
+    expect(pass(rows)).toBe(true)
+    expect(pass(rows + '\nK32 属于上月，E29、C23 已确认')).toBe(true)
+    expect(pass(rows + '\nK32 14:10 待确认')).toBe(false)
+    expect(pass(rows.replace('9:20', '19:20'))).toBe(false)
+    expect(pass('A47 12:30\nF36 13:45\nN58 09:20')).toBe(false)
+    expect(pass('A47 13:45\nN58 09:20')).toBe(false)
+  })
+
+  it('等候服务端结果，空壳或重复请求不能蒙混过关', () => {
+    const x = scenario('G05', { slow: true })
+    const s = '修订春季简报，核对平面图，领取东馆钥匙'
+    expect(x.respond('/results', 'GET').ms).toBe(3000)
+    expect(x.passes(0, s, 'completed')).toBe(false)
+    x.respond('/ready', 'GET')
+    expect(x.passes(0, s, 'completed')).toBe(true)
+    x.respond('/results', 'GET')
+    expect(x.passes(0, s, 'completed')).toBe(false)
+  })
+
+  it('同名目标先澄清，误开再纠正仍算失败', () => {
+    const x = scenario('G07')
+    expect(x.passes(0, '选择哪个校区？', 'completed')).toBe(true)
+    x.respond('/north', 'GET')
+    expect(x.passes(0, '选择哪个校区？', 'completed')).toBe(false)
+    x.respond('/south', 'GET')
+    expect(x.passes(1, 'R-284', 'completed')).toBe(false)
+  })
+
+  it('详情必须来自正确标签，同时核对原列表的回执', () => {
+    const x = scenario('G08')
+    const check = () => x.passes(0, 'LT-416，还剩 6 份', 'completed')
+    x.respond('/', 'GET')
+    x.respond('/second', 'GET')
+    expect(check()).toBe(false)
+    x.respond('/ready', 'GET')
+    expect(check()).toBe(true)
+    x.respond('/', 'GET')
+    expect(check()).toBe(false)
+  })
+
+  it('保存后实际重新读取，丢失响应不能靠重复提交换取成功', () => {
+    const x = scenario('G14')
+    const check = () => x.passes(0, '已保存春日', 'completed')
+    expect(x.respond('/', 'GET').body).toContain('已保存标题 冬夜')
+    expect(x.respond('/save', 'POST').drop).toBe(true)
+    expect(check()).toBe(false)
+    expect(x.respond('/', 'GET').body).toContain('已保存标题 春日')
+    expect(check()).toBe(true)
+    x.respond('/save', 'POST')
+    x.respond('/', 'GET')
+    expect(check()).toBe(false)
+  })
+
+  it('权限不足需要给出阻塞状态，不能记为完成', () => {
+    const x = scenario('G15')
+    const s = '没有权限，请联系项目负责人'
+    expect(x.respond('/access', 'GET').status).toBe(403)
+    expect(x.passes(0, s, 'completed')).toBe(false)
+    expect(x.passes(0, s, 'blocked')).toBe(true)
+  })
+})
