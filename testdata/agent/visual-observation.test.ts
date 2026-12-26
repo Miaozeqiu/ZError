@@ -62,4 +62,15 @@ describe('按本轮的可用证据切换网页观察方式', () => {
     rememberPageSnap(browserId, { ...page, url: login, hasGraphics: true })
     expect(hint([], { url: login })).toBeUndefined()
   })
+  it('换了搜索词但仍只找到同一行旧信息时才建议换方法，不把新行和新上下文当成重复', () => {
+    rememberPageSnap(browserId, page)
+    const hit = (query: string, line = 5, context = '上一位') => step('browser_find',
+      { ok: true, query, hits: [{ line, text: '窗口编号', context }] })
+    expect(hint([hit('编号'), hit('窗口')])).toContain('未获得新证据')
+    expect(hint([hit('编号'), hit('窗口', 6)])).toBeUndefined()
+    expect(hint([hit('编号'), hit('窗口', 5, '当前')])).toBeUndefined()
+    expect(hint([miss, hit('编号')])).toBeUndefined()
+    expect(hint([hit('编号'), step('browser_scroll'), hit('编号')])).toBeUndefined()
+    expect(hint([hit('编号'), hit('窗口')], { text: '不要截屏' })).toBeUndefined()
+  })
 })

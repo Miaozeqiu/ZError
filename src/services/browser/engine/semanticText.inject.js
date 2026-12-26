@@ -6,10 +6,24 @@ function __zeGraphicLabel(el) {
   if (el.localName !== 'canvas' && !/图表|统计|曲线|柱状|饼图|折线|趋势|走势图|看板|示意图|chart|plot|graph|diagram/i.test(label)) return '';
   if (!__zePainted(el)) return '';
   const box = el.getBoundingClientRect();
-  const win = el.ownerDocument.defaultView;
-  const width = Math.min(box.right, win.innerWidth) - Math.max(box.left, 0);
-  const height = Math.min(box.bottom, win.innerHeight) - Math.max(box.top, 0);
-  return width >= 120 && height >= 72 && width * height >= 16000 ? label || '画布' : '';
+  let win = el.ownerDocument.defaultView;
+  let left = Math.max(box.left, 0), top = Math.max(box.top, 0);
+  let right = Math.min(box.right, win.innerWidth), bottom = Math.min(box.bottom, win.innerHeight);
+  // A same-origin frame may be visible in its own viewport but off screen
+  // in the actual screenshot. Intersect with every parent viewport.
+  while (win.frameElement) {
+    const frame = win.frameElement;
+    const rect = frame.getBoundingClientRect();
+    const x = rect.left + frame.clientLeft, y = rect.top + frame.clientTop;
+    win = frame.ownerDocument.defaultView;
+    left = Math.max(x + left, 0);
+    top = Math.max(y + top, 0);
+    right = Math.min(x + right, rect.right, win.innerWidth);
+    bottom = Math.min(y + bottom, rect.bottom, win.innerHeight);
+  }
+  const width = right - left, height = bottom - top;
+  const singleLine = el.localName === 'canvas' && height >= 40 && height >= box.height * 0.9;
+  return width >= 120 && (height >= 72 || singleLine) && width * height >= 16000 ? label || '画布' : '';
 }
 
 // A generated label may be the only visible content of an otherwise empty

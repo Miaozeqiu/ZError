@@ -264,6 +264,16 @@ describe('网页中的可见正文', () => {
     expect(findInSnapshot(text, '本周统计').hits[0].ref).toBeUndefined()
     expect(snapshot(`<canvas ${size}></canvas>`).text).toContain('graphic "画布"')
   })
+  it('识别单行看板，排除图标、细分隔条、仅露出边缘的图形和离屏子框', () => {
+    const { text } = snapshot(`<canvas data-width="360" data-height="52"></canvas>
+      <canvas data-width="940" data-height="22" title="横线"></canvas>
+      <canvas data-width="160" data-height="56" title="图标"></canvas>
+      <canvas data-width="460" data-height="300" data-y="721" title="不可读"></canvas>
+      <iframe data-y="2200" data-width="720" data-height="340"></iframe>`,
+      '<canvas data-width="440" data-height="156" title="子框图表"></canvas>')
+    expect(text).toContain('graphic "画布"')
+    expect(text).not.toMatch(/图标|横线|不可读|子框图表/)
+  })
   it('敏感字段在同源子框时也阻止主动推荐截图', () => {
     expect(snapshot('<iframe></iframe>', '<input type="password">').sensitive).toBe(true)
     expect(snapshot('<input autocomplete="one-time-code">').sensitive).toBe(true)

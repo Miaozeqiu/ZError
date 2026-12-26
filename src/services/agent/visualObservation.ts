@@ -12,7 +12,7 @@ export function visualObservationHint(browserId: string, url: string, task: stri
       page.protectedSnapshot || page.sensitive || privatePage.test(url) || noScreenshots.test(task) ||
       active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')) return ''
 
-  let misses = 0
+  let lastMatches: string | undefined
   let snapshot = ''
   let stalled = false
   const steps = active.steps || []
@@ -29,8 +29,13 @@ export function visualObservationHint(browserId: string, url: string, task: stri
         result.loading || result.busy || result.jumping || result.loginRequired || result.captcha || result.protectedSnapshot ||
         result.resultUncertain || result.pendingOperations?.length) return ''
     if (step.name === 'browser_find') {
-      if (result.ok !== true || !Array.isArray(result.hits) || result.hits.length || result.domHits?.length) break
-      if (++misses >= 2) stalled = true
+      if (result.ok !== true || !Array.isArray(result.hits) || result.domHits?.length) break
+      // Different queries can keep finding the same historical line. New
+      // context or another row is progress, even if the label is unchanged.
+      const matches = JSON.stringify(result.hits)
+      if (lastMatches != null && matches !== lastMatches) break
+      if (lastMatches === matches) stalled = true
+      lastMatches = matches
     } else {
       if (typeof result.snapshot !== 'string' || !result.snapshot.trim()) break
       const current = result.snapshot.replace(/\[ref=e\d+\]/g, '[ref]')
