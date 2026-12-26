@@ -12,14 +12,21 @@ export function loginTarget<T extends { name: string; host: string }>(goal: stri
 /** 只识别直接点名网站的浏览指令。提问、否定、明确地址和歧义目标仍走普通导航。 */
 export function browseTarget<T extends { name: string }>(goal: string, sites: readonly T[]) {
   if (goal.length > 240 || /:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|[\r\n]/i.test(goal)) return
-  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出/.test(goal)) return
-  const text = goal.trim().toLowerCase()
+  // “别提交”“不要换账号”限制后续操作。仅匹配入口时忽略明确列出的限制，
+  // 不修改提供给模型的原始目标。指向导航、登录或站点的否定仍不推荐入口。
+  const original = goal.trim().toLowerCase()
+  const tail = /[，,。；;！？?!]\s*(?:不用|不要|不必|无需|别|禁止)\s*(.+?)[。！!]?$/u.exec(original)
+  const text = tail && tail[1].split(/\s*[或和、，,]\s*/u).every(action =>
+    /^(?:答题|作答|填写|保存|提交|发布|修改|写入|(?:切换|换)(?:账号|帐号|账户))$/u.test(action))
+    ? original.slice(0, tail.index) : original
+  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出/.test(text)) return
   const hits = sites.filter(site => site.name.trim().length >= 2 && text.includes(site.name.trim().toLowerCase()))
   if (hits.length !== 1) return
   const site = hits[0]
   const name = site.name.trim().toLowerCase()
   const offset = text.indexOf(name)
   if (/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(text.slice(offset + name.length))) return
+  if (['不打开', '不访问', '不进入', '不前往'].some(verb => text.includes(verb + name))) return
   const request = (part: string) => part.trim().replace(/^(?:(?:请你?|帮我|帮忙|麻烦你?|给我|先)\s*)+/, '')
   const before = request(text.slice(0, offset))
   const after = request(text.slice(offset + name.length).replace(/^(?:上|里|中)?[，,：:\s]*/, ''))

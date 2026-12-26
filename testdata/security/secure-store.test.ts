@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { webcrypto } from 'node:crypto'
 const bridge = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge }))
 beforeEach(() => { vi.resetModules(); bridge.mockReset(); localStorage.clear(); Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true }) })
-afterEach(() => { Reflect.deleteProperty(window, '__TAURI_INTERNALS__') })
+afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(window, '__TAURI_INTERNALS__') })
 describe('encrypted document bridge', () => {
   it('reports an outdated native app instead of incorrectly asking to unlock the keychain', async () => {
     const store = await import('../../src/services/security/secureStore')
@@ -61,6 +62,61 @@ describe('encrypted document bridge', () => {
     expect(store.secureStorageState.error).toBeTruthy()
     await store.writeSecureDocument('agent_chats', value, { ackOnly: true })
     expect(store.secureStorageState.error).toBe('')
+  })
+  it('仅复用最近一次成功提交的完整会话，支持重排、删除、原地改动与新增图片', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const { writeSecureDocument } = await import('../../src/services/security/secureStore')
+    const a = { id: 'a', updatedAt: 1, messages: [{ steps: [{ result: 'before' }] }] }
+    const b = { id: 'b' }
+    const save = (rows: unknown[], images?: Record<string, string>) =>
+      writeSecureDocument('agent_chats', rows, { ackOnly: true }, images)
+    bridge.mockResolvedValueOnce({ chatRevision: 'v1' }).mockResolvedValueOnce({ chatRevision: 'v2' })
+      .mockResolvedValueOnce({ chatRevision: 'v3' })
+    const initial = save([a, b, { id: 'obsolete' }])
+    a.messages[0].steps[0].result = 'after'
+    const second = save([b, a], { img: 'data:image/png;base64,YQ==' })
+    await Promise.all([initial, second])
+    expect(bridge.mock.calls[0][1].value[0].messages[0].steps[0].result).toBe('before')
+    expect(bridge.mock.calls[1][1].value).toEqual({
+      chatBase: 'v1', rows: [1, a], images: { img: 'data:image/png;base64,YQ==' },
+    })
+    await save([a, b])
+    expect(bridge.mock.calls[2][1].value).toEqual({ chatBase: 'v2', rows: [1, 0] })
+  })
+  it('落盘失败不重试、不移动版本，只有已失效的快照才重发全量', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const store = await import('../../src/services/security/secureStore')
+    const rows = [{ id: 'stable' }, { id: 'new' }]
+    const save = () => store.writeSecureDocument('agent_chats', rows, { ackOnly: true })
+    bridge.mockResolvedValueOnce({ chatRevision: 'v1' }).mockRejectedValueOnce('disk full')
+      .mockRejectedValueOnce('CHAT_SNAPSHOT_STALE').mockResolvedValueOnce({ chatRevision: 'v2' })
+    await save()
+    rows[1].id = 'changed'
+    await expect(save()).rejects.toThrow('修改尚未保存')
+    expect(bridge).toHaveBeenCalledTimes(2)
+    expect(store.secureStorageState.error).toBeTruthy()
+    await save()
+    for (const index of [1, 2]) expect(bridge.mock.calls[index][1].value)
+      .toEqual({ chatBase: 'v1', rows: [0, { id: 'changed' }] })
+    expect(bridge.mock.calls[3][1].value).toEqual(rows)
+    expect(store.secureStorageState.error).toBe('')
+  })
+  it('旧客户端未确认版本时仍然发送完整对话', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const { writeSecureDocument } = await import('../../src/services/security/secureStore')
+    const rows = [{ id: 'a' }]
+    bridge.mockResolvedValue(null)
+    for (let i = 0; i < 2; i++) await writeSecureDocument('agent_chats', rows, { ackOnly: true })
+    expect(bridge.mock.calls.map(([, args]) => args.value)).toEqual([rows, rows])
+  })
+  it('会话指纹不可用时仍然完整写入，原生保存错误照常抛出', async () => {
+    vi.stubGlobal('crypto', { subtle: { digest: vi.fn().mockRejectedValue(new Error('unsupported')) } })
+    const { writeSecureDocument } = await import('../../src/services/security/secureStore')
+    const rows = [{ id: 'unchanged' }]
+    bridge.mockResolvedValueOnce({ chatRevision: 'v1' }).mockRejectedValueOnce('disk full')
+    await writeSecureDocument('agent_chats', rows, { ackOnly: true })
+    await expect(writeSecureDocument('agent_chats', rows, { ackOnly: true })).rejects.toThrow('修改尚未保存')
+    expect(bridge.mock.calls.map(([, args]) => args.value)).toEqual([rows, rows])
   })
   it('图片只随首次提交加密，后续检查点只发送引用', async () => {
     const store = await import('../../src/services/security/secureStore')

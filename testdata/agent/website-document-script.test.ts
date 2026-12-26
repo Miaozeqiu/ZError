@@ -171,6 +171,18 @@ it('额外 DOM 属性只有通过原生凭据隔离后才投影，私密属性�
   expect(hidden.attributes['data-course']).toBeUndefined()
 })
 
+it('只对允许读取的隐藏数字提供零值标记，不暴露原值', () => {
+  document.body.innerHTML = '<input type="hidden" value="0"><input type="hidden" value="12">' +
+    '<input type="hidden" value=""><input type="hidden" value="text"><input value="0">' +
+    '<div data-zerror-private><input type="hidden" value="0"></div><input type="password" value="0">'
+  const args = { action: 'query', selector: 'input', limit: 10, attributes: ['value'] }
+  for (const node of run(args).nodes) expect(node.valueIsZero).toBeUndefined()
+  const { nodes } = run({ ...args, allowFlags: true })
+  expect(nodes.map((node: { valueIsZero?: boolean }) => node.valueIsZero))
+    .toEqual([true, false, undefined, undefined, undefined, undefined, undefined])
+  for (const node of nodes) expect(node.attributes.value).toBeUndefined()
+})
+
 it('字形读取拒绝登录文档和无效光栅，只输出所选字体的有界位图特征', async () => {
   const raster = { size:48, fontSize:36, baseline:38, threshold:30, coarse:16, fine:24 }
   document.body.insertAdjacentHTML('beforeend','<div id="glyph" style="font-family:fixture-font">甲</div>')

@@ -7,6 +7,8 @@ mod migration;
 pub use migration::*;
 mod credentials;
 pub use credentials::*;
+mod documents;
+use documents::Documents;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
@@ -40,10 +42,13 @@ const SEARCH_API_KEYS: [(&str, &str, &str); 5] = [
 ];
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Vault {
+    // Only this process may reuse a previously redacted, committed chat row.
+    #[serde(skip)]
+    chat_revision: Option<String>,
     #[serde(default)]
     legacy_imported: BTreeSet<String>,
     #[serde(default)]
-    documents: BTreeMap<String, Value>,
+    documents: Documents,
     #[serde(default)]
     secrets: BTreeMap<String, Secret>,
     #[serde(default)]
@@ -295,8 +300,9 @@ fn read_vault<T>(f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, Strin
 }
 
 fn save_vault(next: &Vault) -> Result<(), String> {
-    let plain = Zeroizing::new(serde_json::to_vec(next).map_err(|_| "凭据序列化失败")?);
-    let encrypted = with_key(|key| seal(key, "vault", &plain))?;
+    let mut plain = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *plain, next).map_err(|_| "凭据序列化失败")?;
+    let encrypted = with_key(|key| seal_owned(key, "vault", plain))?;
     atomic_write(&vault_path(), encrypted.as_bytes())
 }
 
@@ -304,6 +310,8 @@ fn write_vault<T>(f: impl FnOnce(&mut Vault) -> Result<T, String>) -> Result<T, 
     // 凭据变更全程独占，脱敏和授权检查不能在变更期间读取旧凭据。
     let mut cache = vault_cache()?.write();
     let mut next = cache.as_ref().unwrap().clone();
+    // A credential or migration change requires a fresh scan of every chat.
+    next.chat_revision = None;
     let result = f(&mut next)?;
     save_vault(&next)?;
     *cache = Some(next);
@@ -319,23 +327,39 @@ fn write_progress(
     ack_only: bool,
     save: impl FnOnce(&Vault) -> Result<(), String>,
 ) -> Result<Value, String> {
+    // Readers of chats also take the image lock first.
+    let images = (name == "agent_chats").then(chat_images::begin_write);
     let cache = store.upgradable_read();
     // 不复制即将被替换的旧文档。只有需要读回脱敏值的调用方才生成返回副本。
     let previous = cache.as_ref().unwrap();
     let mut next = Vault {
+        chat_revision: previous.chat_revision.clone(),
         legacy_imported: previous.legacy_imported.clone(),
-        documents: previous.documents.iter().filter(|(key, _)| key.as_str() != name)
-            .map(|(key, doc)| (key.clone(), doc.clone())).collect(),
+        documents: previous.documents.without(name),
         secrets: previous.secrets.clone(),
         retired: previous.retired.clone(),
         aliases: previous.aliases.clone(),
     };
-    protect_document(&mut next, name, &mut value)?;
-    let reply = if ack_only { Value::Null } else { value.clone() };
-    next.documents.insert(name.into(), value);
-    save(&next)?;
-    *RwLockUpgradableReadGuard::upgrade(cache) = Some(next);
-    Ok(reply)
+    if images.is_some() {
+        chat_images::prepare(previous, &mut next, &mut value, ack_only)?;
+    } else {
+        protect_document(&mut next, name, &mut value)?;
+    }
+    let publish = |document: Value| {
+        let reply = match (ack_only, name) {
+            (false, _) => document.clone(),
+            (true, "agent_chats") => json!({ "chatRevision": next.chat_revision }),
+            _ => Value::Null,
+        };
+        next.documents.insert(name.into(), document);
+        save(&next)?;
+        *RwLockUpgradableReadGuard::upgrade(cache) = Some(next);
+        Ok(reply)
+    };
+    match images {
+        Some(writer) => writer.write(value, publish),
+        None => publish(value),
+    }
 }
 
 fn token(id: &str) -> String {
@@ -941,7 +965,8 @@ fn write_document(name: &str, value: Value, ack_only: bool) -> Result<Value, Str
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
-    let save = |mut value: Value| match name {
+    let mut value = value;
+    let data = match name {
         "website_workflows" | "website_repositories" | "website_package_state" | "agent_chats" => {
             write_progress(vault_cache()?, name, value, ack_only, save_vault)
         }
@@ -951,12 +976,7 @@ fn write_document(name: &str, value: Value, ack_only: bool) -> Result<Value, Str
             vault.documents.insert(name.into(), value.clone());
             Ok(value)
         }),
-    };
-    let data = if name == "agent_chats" {
-        chat_images::write(value, save)?
-    } else {
-        save(value)?
-    };
+    }?;
     retire_legacy(name)?;
     Ok(data)
 }
@@ -1040,6 +1060,19 @@ mod tests {
         assert!(!redactor.text(shared).contains("first.example"));
     }
     use super::*;
+    #[test]
+    fn owned_progress_snapshots_use_the_existing_vault_format() {
+        let key = [7; 32];
+        for plain in [Vec::new(), "章节进度".repeat(100_000).into_bytes()] {
+            let snapshot = Zeroizing::new(plain.clone());
+            let encoded = seal_owned(&key, "vault", snapshot).unwrap();
+            let envelope = STANDARD.decode(encoded.strip_prefix(PREFIX).unwrap()).unwrap();
+            assert_eq!(envelope.len(), 12 + plain.len() + 16);
+            assert_eq!(open(&key, "vault", &encoded).unwrap().as_slice(), plain.as_slice());
+            assert!(open(&key, "agent_chats", &encoded).is_err());
+        }
+    }
+
     #[test]
     fn encryption_is_authenticated_and_bound_to_document() {
         let key = [7; 32];

@@ -150,7 +150,18 @@ export const createRunController = (input: {
       }
       traceRun(run, 'tool', { tool: call.name }); publish()
       // A failed durable write prevents dispatch. No action may precede this await.
-      const saveOperation = () => internal ? savePackageCheckpoint(browserId, input.checkpoint) : input.checkpoint()
+      // Account only for durable action receipts, never the command's own
+      // execution, network, or user approval time. No command data is logged.
+      const saveOperation = async () => {
+        const started = performance.now()
+        try {
+          if (internal) await savePackageCheckpoint(browserId, input.checkpoint)
+          else await input.checkpoint()
+        } finally {
+          run.usage.actionCheckpoints = (run.usage.actionCheckpoints ?? 0) + 1
+          run.usage.actionCheckpointMs = (run.usage.actionCheckpointMs ?? 0) + Math.round(performance.now() - started)
+        }
+      }
       if (op) {
         try { await saveOperation() } catch (error) { run.operations = run.operations.filter(item => item.id !== operationId); publish(); throw error }
       }

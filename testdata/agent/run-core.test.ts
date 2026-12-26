@@ -53,10 +53,15 @@ describe('durable task lifecycle', () => {
       const act = vi.fn(async () => { order.push('click'); return '{"ok":true}' })
       await test.controller.execute(call('first', 'browser_package_act'), act)
       expect(order).toEqual(['pause', 'save', 'resume', 'click', 'pause', 'save', 'resume'])
+      test.controller.request(1)
+      expect(test.read().usage.actionCheckpoints).toBe(2)
+      expect(test.read().usage.actionCheckpointMs).toBeGreaterThanOrEqual(0)
+      expect(test.controller.context()).toBe('')
       test.checkpoint.mockRejectedValueOnce(new Error('disk full'))
       await expect(test.controller.execute(call('second', 'browser_package_act'), act)).rejects.toThrow('disk full')
       expect(order.slice(-2)).toEqual(['pause', 'resume'])
       expect(act).toHaveBeenCalledTimes(1)
+      expect(test.read().usage.actionCheckpoints).toBe(3)
     } finally { unregister(); test.controller.dispose() }
   })
   it('does not carry a completed model response into the next run as an uncertain browser click', async () => {

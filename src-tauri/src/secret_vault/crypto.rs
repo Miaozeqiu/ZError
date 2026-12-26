@@ -2,6 +2,16 @@
 use super::*;
 
 pub(super) fn seal(key: &[u8], name: &str, value: &[u8]) -> Result<String, String> {
+    seal_owned(key, name, Zeroizing::new(value.to_vec()))
+}
+
+// A progress snapshot already owns its serialized bytes. Keep the guard for
+// every failure path and let ring overwrite the plaintext without reallocating.
+pub(super) fn seal_owned(
+    key: &[u8],
+    name: &str,
+    mut bytes: Zeroizing<Vec<u8>>,
+) -> Result<String, String> {
     let key = aead::LessSafeKey::new(
         aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| "加密密钥无效")?,
     );
@@ -9,16 +19,23 @@ pub(super) fn seal(key: &[u8], name: &str, value: &[u8]) -> Result<String, Strin
     SystemRandom::new()
         .fill(&mut nonce)
         .map_err(|_| "安全随机源不可用")?;
-    let mut bytes = value.to_vec();
-    key.seal_in_place_append_tag(
-        aead::Nonce::assume_unique_for_key(nonce),
-        aead::Aad::from(name.as_bytes()),
-        &mut bytes,
-    )
-    .map_err(|_| "加密失败")?;
-    let mut output = nonce.to_vec();
-    output.extend(bytes);
-    Ok(format!("{}{}", PREFIX, STANDARD.encode(output)))
+    let tag = key
+        .seal_in_place_separate_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(name.as_bytes()),
+            bytes.as_mut_slice(),
+        )
+        .map_err(|_| "加密失败")?;
+    // Only ciphertext remains after a successful in-place seal. Keep the
+    // existing nonce | ciphertext | tag envelope and the same document AAD.
+    let ciphertext = std::mem::take(&mut *bytes);
+    let mut output = Vec::with_capacity(nonce.len() + ciphertext.len() + tag.as_ref().len());
+    output.extend_from_slice(&nonce);
+    output.extend_from_slice(&ciphertext);
+    output.extend_from_slice(tag.as_ref());
+    let mut encoded = String::from(PREFIX);
+    STANDARD.encode_string(output, &mut encoded);
+    Ok(encoded)
 }
 
 pub(super) fn open(key: &[u8], name: &str, value: &str) -> Result<Zeroizing<Vec<u8>>, String> {

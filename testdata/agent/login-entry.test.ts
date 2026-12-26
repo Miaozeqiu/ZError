@@ -39,6 +39,24 @@ it('普通浏览须明确点名唯一站点并要求访问或查看，保留网�
   ]) expect(browseTarget(goal, sites), goal).toBeUndefined()
 })
 
+it('只读限制不阻断明确的浏览请求，仍保留否定导航和含糊请求', () => {
+  const sites = [site, { name: '我的课堂', host: 'academy.example' }]
+  for (const goal of [
+    '帮我打开学习通 ZE适配验证 课程的 1.2 小节，看看它有什么任务点，完成了吗？只看状态，别答题或提交。',
+    '看看学习通作业，不要填写、提交或发布',
+    '帮我在学习通看看推理社的章节进度，没这门课就告诉我，别换账号。',
+    '请在学习通查看作业，禁止切换账号',
+    '请在我的课堂查看任务，不必修改！',
+  ]) expect(browseTarget(goal, sites), goal).toBe(sites[goal.includes('学习通') ? 0 : 1])
+  for (const goal of [
+    '别打开学习通，别提交。', '打开学习通，先别访问', '打开学习通，不要提交或登录',
+    '看看学习通，不用打开网站，别答题', '打开学习通，别提交或打开我的课堂',
+    '打开学习通和我的课堂，不要提交', '打开学习通，别答题或提交，先别操作',
+    '打开学习通，别切换网页', '看看学习通的作业，不打开学习通', '看看学习通的作业，别退出账号',
+    '在学习通看下任务，不要切换账号或访问其他网站',
+  ]) expect(browseTarget(goal, sites), goal).toBeUndefined()
+})
+
 it('只认唯一的站内静态非登录入口，空间和登录节点可共用同一根地址', () => {
   const root = 'https://i.chaoxing.com/'
   const login = { id: 'login', entryUrl: root }

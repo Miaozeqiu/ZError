@@ -91,10 +91,14 @@ describe('隔离凭据及文档宿主', () => {
     const host = makeHost()
     host.invoke.mockRejectedValue(new Error('浏览器文档操作失败 [Runtime.evaluate: script_exception @2:46]'))
     const target = { document, selector: 'a' }
-    await expect(host.execute('document.query', target)).rejects.toThrow('script_exception')
-    api.documents = [{ ...document, url: 'https://academy.example/course' }]
-    expect(await host.execute('document.query', target)).toMatchObject({ ok: false, reason: 'document_changed' })
+    for (const command of ['document.query', 'document.frames', 'document.compare'] as const) {
+      api.documents = [document]
+      await expect(host.execute(command, target)).rejects.toThrow('script_exception')
+      api.documents = [{ ...document, url: 'https://academy.example/course' }]
+      expect(await host.execute(command, target)).toMatchObject({ ok: false, reason: 'document_changed' })
+    }
     await expect(host.execute('document.click', target)).rejects.toThrow('script_exception')
+    await expect(host.execute('document.fill', target)).rejects.toThrow('script_exception')
     host.dispose()
   })
   it('脚本只收到临时授权号，真实填写仍经过宿主工具和原生凭据接口', async () => {

@@ -60,6 +60,9 @@
       hasValue: 'value' in node && Boolean(node.value),
       // A boolean flag is sufficient for hidden feature switches, never disclose their value.
       valueIsTrue: args.allowFlags === true && !privateNode(node) && node.type === 'hidden' && /^(?:1|true)$/i.test(node.value),
+      // Batch zero checks for hidden counters under the same guard as compare.
+      valueIsZero: args.allowFlags === true && !privateNode(node) && node.type === 'hidden' && /^\d+$/.test(node.value)
+        ? node.value === '0' : undefined,
       attributes: Object.fromEntries([...new Set(['id', 'class', 'type', 'name', 'role', 'href', 'src', 'alt', 'title', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'placeholder', ...(!privateNode(node) ? extra : [])])].map(key => [key, String(node.getAttribute(key) || '').slice(0, 2048)])),
     })), total: candidates.length, truncated: candidates.length > offset + args.limit };
   }

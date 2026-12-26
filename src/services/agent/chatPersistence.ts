@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { pendingTurns } from './turnInbox'
 import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
 import type { ImportStepPreview } from '../app/importTasks'
@@ -88,15 +89,21 @@ export function createChatPersistence() {
         current.set(imageUrl, id)
         return { ...metadata, imageRef: { id } }
       })
-      const rows = sessions.map(session => ({
-        ...session,
-        attachments: compact(session.attachments),
-        messages: session.messages.map(message => ({
-          ...message,
-          attachments: compact(message.attachments),
-          steps: message.steps.map(step => ({ ...step, preview: clipPreview(step.preview) })),
-        })),
-      }))
+      // 保存只同步读取数据，不需要对历史消息和工具记录逐字段建立响应式代理。
+      // 在第一次 await 前仍完成脱敏和快照复制，不把原始引用交给异步写入。
+      const rows = sessions.map(item => {
+        const session = toRaw(item)
+        return {
+          ...session,
+          attachments: compact(session.attachments),
+          messages: session.messages.map(message => ({
+            ...message,
+            attachments: compact(message.attachments),
+            steps: message.steps.map(step => ({ ...step, preview: clipPreview(step.preview) })),
+          })),
+        }
+      })
+
       const payload = redactObject(rows)
       if (Object.keys(images).length) await writeSecureDocument('agent_chats', payload, { ackOnly: true }, images)
       else await writeSecureDocument('agent_chats', payload, { ackOnly: true })

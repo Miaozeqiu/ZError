@@ -28,6 +28,53 @@ const report = (error: unknown, name: string, preserveCause = false) => {
   refreshError()
   return error instanceof Error ? error : new Error(secureStorageState.error)
 }
+// 只保留已成功提交的会话指纹，不缓存明文。原生端给出版本后才发增量，
+// 旧版原生端不返回版本，继续走原来的整份写入。
+let chatBase: { revision: string; rows: Map<string, number> } | undefined
+const chatFingerprints = async (sessions: unknown[]) => {
+  if (!globalThis.crypto?.subtle || !sessions.every(row => row && typeof row === 'object' && !Array.isArray(row))) return
+  // 比较实际送往原生端的完整内容，不能依赖 updatedAt，工具进度可能原地变化。
+  const encoder = new TextEncoder()
+  return Promise.all(sessions.map(async row => {
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(row)))
+    return String.fromCharCode(...new Uint8Array(digest))
+  }))
+}
+const writeChatSnapshot = async (sessions: unknown[], images?: Record<string, string>) => {
+  const send = (value: unknown) => invokeDocument<{ chatRevision?: string } | null>(
+    'secure_document_write', 'agent_chats', { value, ackOnly: true },
+  )
+  const full = () => send(images ? { sessions, images } : sessions)
+  // 指纹仅用于复用，WebView 不支持时仍由原生端完整脱敏和加密。
+  const keys = await chatFingerprints(sessions).catch(() => undefined)
+  if (!keys) {
+    chatBase = undefined
+    await full()
+    return
+  }
+  const seen = new Set<number>()
+  const rows = keys.map((key, i) => {
+    const index = chatBase?.rows.get(key)
+    if (index == null || seen.has(index)) return sessions[i]
+    seen.add(index)
+    return index
+  })
+  let receipt
+  if (chatBase && seen.size) {
+    try {
+      receipt = await send({ chatBase: chatBase.revision, rows, ...(images && { images }) })
+    } catch (error) {
+      // 凭据变化使上次脱敏失效。原生端在处理任何附件或写盘前拒绝旧版本。
+      if (String(error) !== 'CHAT_SNAPSHOT_STALE') throw error
+      chatBase = undefined
+      receipt = await full()
+    }
+  } else receipt = await full()
+  chatBase = receipt?.chatRevision
+    ? { revision: receipt.chatRevision, rows: new Map(keys.map((key, i) => [key, i])) }
+    : undefined
+}
+
 // 读写会话都使用新版 IPC 名称。热更新遇到旧版原生端时，即使只有图片引用也禁止覆盖。
 const invokeDocument = async <T>(command: 'secure_document_read' | 'secure_document_write', name: string, args: Record<string, unknown>) => {
   const nativeName = name === 'agent_chats' ? 'agent_chats_with_images' : name
@@ -83,7 +130,10 @@ export function writeSecureDocument<T>(name: string, value: T, arg?: Record<stri
     try {
       if (unread.has(name)) throw new Error('原存储尚未成功读取，已阻止覆盖。请解锁后重新加载。')
       let saved: T | undefined
-      if (isNativeSecureStore()) {
+      if (isNativeSecureStore() && name === 'agent_chats' && ackOnly && Array.isArray(snapshot)) {
+        await writeChatSnapshot(snapshot, images)
+      } else if (isNativeSecureStore()) {
+        if (name === 'agent_chats') chatBase = undefined
         const payload = name === 'agent_chats' && images ? { sessions: snapshot, images } : snapshot
         saved = await invokeDocument<T>('secure_document_write', name, { value: payload, ...(ackOnly ? { ackOnly } : {}) })
       } else {
