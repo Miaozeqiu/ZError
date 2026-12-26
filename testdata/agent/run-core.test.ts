@@ -13,6 +13,48 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
 describe('durable task lifecycle', () => {
+  it('分别统计模型重试、并发工具的时间并集、等待视频和用户确认，保留估算预算', async () => {
+    let now = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const { controller: run, read } = setup()
+      run.request(900)
+      now = 30; run.request(900) // 同一轮网络重试
+      now = 100; run.responseEnd(); run.usage(15, 720)
+      now = 110; run.responseEnd() // 外层错误处理也可能再次触发
+      now = 140; run.toolStart()
+      now = 160; run.toolStart()
+      now = 210; run.toolEnd()
+      now = 220; run.state('waiting_video')
+      now = 320; run.state('waiting_user')
+      now = 400; run.state('running')
+      now = 420; run.toolEnd()
+      now = 450; run.request(1200)
+      now = 490; run.responseEnd(); run.usage(25)
+      now = 600; await run.finish('completed')
+      expect(read().usage).toMatchObject({
+        modelMs: 140, toolMs: 100, userWaitMs: 80, videoWaitMs: 100,
+        requests: 3, inputTokens: 3000, outputTokens: 40, reportedRequests: 1, reportedInputTokens: 720,
+      })
+    } finally { clock.mockRestore() }
+  })
+  it.each(['abort', 'fail', 'finish'])('未结束请求在 %s 时只计时一次，不虚构用量回执', async end => {
+    let now = 10
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const { controller: run, read, abort } = setup()
+      run.request(800)
+      run.usage(1, NaN)
+      now = 25
+      if (end === 'abort') abort.abort()
+      else if (end === 'fail') run.fail(new Error('network'))
+      else await run.finish('blocked')
+      now = 60; run.responseEnd()
+      expect(read().usage.modelMs).toBe(15)
+      expect(read().usage.reportedRequests).toBeUndefined()
+      expect(read().usage.reportedInputTokens).toBeUndefined()
+    } finally { clock.mockRestore() }
+  })
   it('点击弹出新标签时，旧标签回执不能变成新标签的操作依据', async () => {
     let current = 'list'
     let snapshot = newRun('list-popup')

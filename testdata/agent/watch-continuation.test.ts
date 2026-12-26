@@ -789,6 +789,16 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     api.pageUrl.mockReturnValue('https://academy.example/chapter')
   })
 
+  it('记录每轮实际收到的输入用量，缺失的回执不以请求估算补齐', async () => {
+    api.execute.mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对。"}')
+    const turn = await sendTurn('检查本页', [
+      { ...tool('browser_finish', 'end', { status: 'done', summary: '已核对。' }), usage: { prompt_tokens: 345, completion_tokens: 8 } },
+      { content: '已核对。' },
+    ])
+    expect(turn.message.run?.usage).toMatchObject({ requests: 2, reportedInputTokens: 345, reportedRequests: 1,
+      modelMs: expect.any(Number), toolMs: expect.any(Number) })
+    expect(turn.message.run?.usage.inputTokens).toBeGreaterThan(345)
+  })
   it.each(['同批', '下一次响应'])('收尾已验收时拦截%s的旧网页操作，保留协议回执并允许新任务', async mode => {
     const finish = tool('browser_finish', 'finish', { status: 'done', summary: '已核对当前页面。' })
     const late = tool('browser_click', 'late', { ref: 'e2' })

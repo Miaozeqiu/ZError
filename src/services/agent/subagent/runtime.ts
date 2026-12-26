@@ -445,10 +445,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           return
         }
         if (event.type === 'response_end') {
+          run.responseEnd()
           activeModelRequests.delete(assistantId)
           return
         }
-        if (event.type === 'usage') { run.usage(event.outputTokens); return }
+        if (event.type === 'usage') { run.usage(event.outputTokens, event.reportedInputTokens); return }
         if (event.type === 'context_compacted') { run.compacted(event.beforeTokens, event.afterTokens); return }
         if (event.type === 'round_start') {
           awaitingTool = false
@@ -473,6 +474,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           return
         }
         if (event.type === 'tool_start') {
+          run.toolStart()
           activeModelRequests.delete(assistantId)
           awaitingTool = true
           waitForFirstToken(false)
@@ -515,6 +517,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           return
         }
         if (event.type === 'tool_end') {
+          run.toolEnd()
           let extra: any = null
           try {
             extra = JSON.parse(event.result)

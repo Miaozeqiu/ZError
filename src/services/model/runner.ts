@@ -28,7 +28,7 @@ export type ModelRunEvent =
   | { type: 'round_start' }
   | { type: 'request'; inputTokens: number; modelName: string }
   | { type: 'response_end' }
-  | { type: 'usage'; outputTokens: number }
+  | { type: 'usage'; outputTokens: number; reportedInputTokens?: number }
   | { type: 'context_compacted'; beforeTokens: number; afterTokens: number }
   | { type: 'text'; text: string }
   | { type: 'reasoning'; text: string; durationMs: number }
@@ -661,8 +661,11 @@ export async function runTextModel(
       // Measure from the request through the last reasoning chunk, before answer streaming completes.
       let reasoningDurationMs = 0
       let thinkingBlocks: ThinkingBlock[] = []
-      const reportRoundUsage = () => options?.onEvent?.({ type: 'usage', outputTokens: Number(roundUsage?.output_tokens ?? roundUsage?.completion_tokens)
-        || estimateRequestTextTokens(fullResponse + reasoning + (toolCalls.length ? JSON.stringify(toolCalls) : '')) })
+      const reportRoundUsage = () => options?.onEvent?.({
+        type: 'usage', reportedInputTokens: reportedInputTokens(roundUsage),
+        outputTokens: Number(roundUsage?.output_tokens ?? roundUsage?.completion_tokens)
+          || estimateRequestTextTokens(fullResponse + reasoning + (toolCalls.length ? JSON.stringify(toolCalls) : '')),
+      })
       for (;;) {
         const streamed = Boolean(result?.[Symbol.asyncIterator])
         try {

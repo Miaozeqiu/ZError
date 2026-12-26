@@ -2,6 +2,7 @@ import { assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress } from './readProgress'
+import { createRunTiming } from './runTiming'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -23,6 +24,7 @@ export const createRunController = (input: {
   let observationScope: string | undefined
   let observationGeneration = 0
   const progress = createReadProgress()
+  const time = createRunTiming()
   let recoveryReminders = 0
   const publish = () => { run.browserId = input.browserId() || run.browserId; input.changed(JSON.parse(JSON.stringify(run))) }
   // 未通过校验的请求不计作工具执行，也不能绕过连续失败预算。
@@ -32,9 +34,10 @@ export const createRunController = (input: {
     traceRun(run, 'failure', { code: 'invalid_tool_call' })
     publish()
   }
-  const state = (status: RunStatus) => { transitionRun(run, status); publish() }
+  const state = (status: RunStatus) => { time(run, status === 'failed' ? 'stop' : 'state'); transitionRun(run, status); publish() }
   let finishingFrom: RunStatus | undefined
   const stop = () => {
+    time(run, 'stop')
     if (finishingFrom) run.status = finishingFrom
     run = interruptRun(run); publish()
   }
@@ -55,6 +58,7 @@ export const createRunController = (input: {
     },
     finish: async (status: 'completed' | 'blocked', failure?: FailureCode) => {
       if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
+      time(run, 'stop')
       const previous = JSON.parse(JSON.stringify(run)) as RunCheckpoint
       if (!transitionRun(run, status)) return
       if (status === 'blocked' && failure) {
@@ -81,8 +85,25 @@ export const createRunController = (input: {
       if (++recoveryReminders > 2) throw new Error('恢复检查尚未完成：仍缺新页面证据或不确定操作核对。已停止空转，不能声明完成。')
       return '【尚未完成恢复核对】先读取当前页面并核对结果不确定的操作，使用新 observation_id 验证；无法核对时明确 browser_finish(blocked)，不可直接口头结束。'
     },
-    request: (tokens: number) => { assertBudget(run, limits); run.usage.requests++; run.usage.inputTokens += Math.max(0, tokens); traceRun(run, 'request'); publish(); if (run.usage.inputTokens > limits.inputTokens) assertBudget(run, limits) },
-    usage: (tokens: number) => { run.usage.outputTokens += Math.max(0, tokens); traceRun(run, 'usage'); publish() },
+    request: (tokens: number) => {
+      assertBudget(run, limits)
+      time(run, 'request')
+      run.usage.requests++
+      run.usage.inputTokens += Math.max(0, tokens)
+      traceRun(run, 'request'); publish()
+      if (run.usage.inputTokens > limits.inputTokens) assertBudget(run, limits)
+    },
+    responseEnd: () => time(run, 'response_end'),
+    toolStart: () => time(run, 'tool_start'),
+    toolEnd: () => time(run, 'tool_end'),
+    usage: (tokens: number, reportedInput?: number) => {
+      if (reportedInput !== undefined && Number.isSafeInteger(reportedInput) && reportedInput > 0) {
+        run.usage.reportedRequests = (run.usage.reportedRequests || 0) + 1
+        run.usage.reportedInputTokens = (run.usage.reportedInputTokens || 0) + reportedInput
+      }
+      run.usage.outputTokens += Math.max(0, tokens)
+      traceRun(run, 'usage'); publish()
+    },
     compacted: (before: number, after: number) => {
       run.usage.compactions = (run.usage.compactions || 0) + 1
       run.usage.contextBefore = before; run.usage.contextAfter = after
@@ -140,7 +161,7 @@ export const createRunController = (input: {
       if (call.name === 'browser_run_status') {
         recordTool()
         publish()
-        return JSON.stringify({ ok: true, run, tabs: input.browserTabs?.() || [], tokenAccounting: '输入为估算，输出优先使用服务回执；不包含计费金额。' })
+        return JSON.stringify({ ok: true, run, tabs: input.browserTabs?.() || [], tokenAccounting: 'inputTokens 为预算估算。reportedInputTokens 只累计有输入用量回执的 reportedRequests 次请求。输出优先使用服务回执。不包含计费金额。' })
       }
       if (call.name === 'browser_select_tab') {
         const id = String(object(call.arguments).browser_id || '')
