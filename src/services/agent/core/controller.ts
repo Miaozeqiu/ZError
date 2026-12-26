@@ -258,15 +258,19 @@ export const createRunController = (input: {
       const result = object(raw)
       const failed = failedToolReceipt(call.name, result)
       const activeTab = input.browserId()
-      if (call.name === 'browser_click') {
+      const click = call.name === 'browser_click' || call.name === 'browser_click_text'
+      if (click && ('popupNavigation' in result || 'tabChanged' in result)) {
+        // Only the host can attest a tab switch. Strip claims even on a
+        // same-tab response where we would otherwise return raw unchanged.
         delete result.popupNavigation
-        if (popup && !failed && result.ok === true && activeTab !== browserId && popup(activeTab)) {
+        delete result.tabChanged
+        raw = JSON.stringify(result)
+      }
+      if (click && activeTab && browserId && activeTab !== browserId) {
+        if (popup && !failed && result.ok === true && popup(activeTab)) {
           result.popupNavigation = { from: browserId, to: activeTab, call: call.id }
         }
-      }
-      if (!failed && activeTab && browserId && activeTab !== browserId && /^browser_click(_text)?$/.test(call.name)) {
-        // The click receipt was captured on the opener. Its refs cannot be
-        // used on the selected child, even when both tabs have the same URL.
+        // The old refs are invalid even if the click timed out after dispatch.
         run.needsObservation = true
         run.observation = undefined
         delete result.snapshot

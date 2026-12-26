@@ -9,6 +9,31 @@ const url = 'https://example.com/list'
 const details = 'https://example.com/details?opaque=private'
 
 describe('新标签导航回执', () => {
+  it.each(['browser_click', 'browser_click_text'])('原标签没有变化时忽略工具返回的标签声明 %s', async name => {
+    const controller = createRunController({ run: newRun('same'), browserId: () => 'source',
+      signal: new AbortController().signal, checkpoint: async () => undefined, changed: vi.fn() })
+    controller.state('running')
+    const result = JSON.parse(await controller.execute({ id: 'same', name, arguments: '{}' }, async () =>
+      JSON.stringify({ ok: true, snapshot: '仍在原页', tabChanged: true, popupNavigation: { call: 'same', from: 'source', to: 'child' } })))
+    expect(result).toEqual({ ok: true, snapshot: '仍在原页' })
+  })
+
+  it('操作报错但当前标签确实改变时也移除旧控件，不能提供成功导航证据', async () => {
+    let current = 'source'
+    let state = newRun('late')
+    const controller = createRunController({ run: state, browserId: () => current,
+      signal: new AbortController().signal, checkpoint: async () => undefined, changed: value => { state = value } })
+    controller.state('running')
+    const raw = await controller.execute({ id: 'late', name: 'browser_click', arguments: '{}' }, async () => {
+      current = 'child'
+      return JSON.stringify({ ok: false, error: 'timeout', snapshot: '旧内容', refs: ['e1'], popupNavigation: { call: 'late' } })
+    })
+    expect(JSON.parse(raw)).toMatchObject({ ok: false, tabChanged: true, error: 'timeout' })
+    expect(raw).not.toMatch(/旧内容|popupNavigation|e1/)
+    expect(state.needsObservation).toBe(true)
+    expect(state.operations.at(-1)?.state).toBe('uncertain')
+  })
+
   it.each(['valid', 'manual', 'other-origin', 'other-link', 'wrong-opener', 'changed', 'stale', 'selector', 'right-click'])(
     '只接受原页面同一链接触发的真实新标签 %s', async mode => {
       const session = { browserId: 'source', browserIds: ['source'] }
