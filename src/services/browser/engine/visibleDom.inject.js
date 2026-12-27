@@ -35,6 +35,10 @@ function __zePainted(el) {
   try {
     if (!__zeExposed(el) || !__zeStyled(el)) return false;
     const box = el.getBoundingClientRect();
+    // Some tab panels are parked far to the left while still reporting a
+    // full size. Preserve scrollable content and items further down the page.
+    const view = el.ownerDocument.defaultView;
+    if (box.right + view.scrollX < -Math.max(960, view.innerWidth) && view.getComputedStyle(el).direction !== 'rtl') return false;
     return box.width >= 2 && box.height >= 2;
   } catch { return false; }
 }

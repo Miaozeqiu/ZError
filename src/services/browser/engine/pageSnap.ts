@@ -1,4 +1,5 @@
 import type { PageRef } from './refs'
+import { observeBrowserVerification } from './verificationHandoff'
 
 export const PAGE_SNAP_FRESH_MS = 4000
 export const SNAP_LINE_LIMIT = 80
@@ -48,6 +49,7 @@ export const rememberPageSnap = (
 ) => {
   if (gen != null && activeGen.get(id) !== gen) return false
   snaps.set(id, { ...snap, at: Date.now() })
+  observeBrowserVerification(id, snap)
   return true
 }
 
@@ -103,12 +105,23 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false) =
   if (!needle) return { error: '缺少 query' as const, hits: [] as SnapHit[] }
   const lines = String(snapshot || '').split('\n')
   let test: (line: string) => boolean
+  const selected = new Set<number>()
   if (regex) {
     try {
       const wrapped = needle.match(/^\/(.+)\/([a-z]*)$/)
       const source = wrapped ? wrapped[1] : needle
       const flags = (wrapped ? wrapped[2] : 'i').replace(/[^gimsuy]/g, '') || 'i'
-      const re = new RegExp(source, flags.includes('g') ? flags : flags)
+      const re = new RegExp(source, flags)
+      // A frequent first keyword shouldn't exhaust all eight slots before
+      // a second field appears. Only split plain alternatives, never regex syntax.
+      const terms = source.split('|', 9)
+      if (!flags.includes('y') && terms.length > 1 && terms.length <= 8 && terms.every(t => /^[\p{L}\p{N} _-]{1,64}$/u.test(t))) {
+        for (const term of terms) {
+          const word = new RegExp(term, flags.replace('g', ''))
+          const index = lines.findIndex(line => word.test(line))
+          if (index !== -1) selected.add(index)
+        }
+      }
       test = (line) => {
         re.lastIndex = 0
         return re.test(line)
@@ -121,8 +134,10 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false) =
     test = (line) => line.toLowerCase().includes(want)
   }
   const hits: SnapHit[] = []
-  for (let i = 0; i < lines.length && hits.length < 8; i++) {
-    if (!test(lines[i])) continue
+  for (let i = 0; i < lines.length && selected.size < 8; i++) {
+    if (test(lines[i])) selected.add(i)
+  }
+  for (const i of [...selected].sort((a, b) => a - b)) {
     const start = Math.max(0, i - 2)
     const end = Math.min(lines.length, i + 3)
     const ref = lines[i].match(/\[ref=(e\d+)\]/i)?.[1]

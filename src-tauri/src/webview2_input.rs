@@ -7,6 +7,7 @@ const LOCATE: &str = include_str!("webview2_input.js");
 const STALE: &str = "页面文档已变化，请重新读取后操作";
 mod child;
 mod navigation;
+pub(crate) use child::site as verified_site;
 
 async fn cdp(view: &Webview, method: &'static str, args: Value) -> Result<Value, String> {
     crate::webview2::call(
@@ -53,7 +54,7 @@ where
     }
 }
 
-async fn enable_focus(view: &Webview) -> Result<(), String> {
+pub(crate) async fn enable_focus(view: &Webview) -> Result<(), String> {
     preflight(|| cdp(view, "Emulation.setFocusEmulationEnabled", json!({"enabled": true}))).await?;
     Ok(())
 }
@@ -156,7 +157,7 @@ async fn move_mouse(view: &Webview, x: f64, y: f64) -> Result<(), String> {
     Ok(())
 }
 
-async fn press_and_release(
+pub(crate) async fn press_and_release(
     view: &Webview, x: f64, y: f64, button: &str, buttons: u8, count: u8,
 ) -> Result<(), String> {
     if count == 1 {

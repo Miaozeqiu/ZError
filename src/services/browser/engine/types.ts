@@ -17,6 +17,8 @@ export type BrowserLocator = {
   role?: string
   /** 这一颗节点。有它时直接点它，不再按名字重新找。 */
   backend?: number
+  /** Host-bound login widget. Never resolve by label or CSS. */
+  login?: import('./loginFrame').LoginTarget
 }
 
 export const normalizeLocator = (locator: BrowserLocator): BrowserLocator => {
@@ -36,6 +38,7 @@ export const normalizeLocator = (locator: BrowserLocator): BrowserLocator => {
     loaderId: locator.loaderId || undefined,
     role: String(locator.role || '').trim() || undefined,
     backend: Number(locator.backend) > 0 ? Number(locator.backend) : undefined,
+    ...(locator.login ? { login: locator.login } : {}),
   }
 }
 

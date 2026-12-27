@@ -20,6 +20,7 @@ export type FinishEvidence = {
   unresolved?: 'incomplete' | 'blocked'; packagePending?: boolean; reviewObservationId?: string; reviewRequested?: boolean
   logoutError?: string
   accessDenied?: boolean
+  unattestedPopupRead?: boolean
 }
 export const collectFinishEvidence = async (browserId: string, sessionId: string,
   extras?: { todos?: AgentTodoItem[]; role?: FinishRole; steps?: ImportTaskStep[]; prior?: CompletionStep[]; completion?: ScopedCompletionProof; goalText?: string },
@@ -54,7 +55,9 @@ export const judgeFinish = (status: string, summary: string, evidence: FinishEvi
   if (evidence.playing || evidence.watching) return { ok:false,error:'视频监控仍在运行，请继续核对任务或使用 watching。' }
   if ((evidence.planTotal || 0) > 0 && !evidence.planComplete) return { ok:false,error:'当前课程计划仍有未完成条目，请核对计划范围。' }
   if (evidence.packagePending && !evidence.reviewObservationId) return { ok:false,error:'网站工作流仍有待处理步骤，请使用当前仓库工具继续核对，或说明具体阻塞。' }
-  if (evidence.reviewRequested && !evidence.reviewObservationId) return { ok:false,error:'只读复核还缺少当前标签的新页面证据，请读取页面或仓库只读工具后反馈。' }
+  if (evidence.reviewRequested && !evidence.reviewObservationId) return { ok:false,error: evidence.unattestedPopupRead
+    ? '已读取新标签，但无法确认之前的点击仅触发了页面跳转。不要重复点击或反复读取。请报告已核实的内容和限制，用 browser_finish(status=blocked) 收尾。'
+    : '只读复核还缺少当前标签的新页面证据，请读取页面或仓库只读工具后反馈。' }
   if (evidence.role === 'explore' && !evidence.pageSummary) return { ok:false,error:'尚无当前页面摘要，请先读取页面。' }
   // The model judges whether the requested goal is fulfilled from source receipts.
   // This host gate does not interpret platform URLs, job counters or tool names.

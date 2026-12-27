@@ -11,7 +11,7 @@ pub(crate) struct Frame {
     pub(crate) loader: String,
     pub(crate) url: String,
     pub(crate) origin: String,
-    name: String,
+    pub(crate) name: String,
     pub(crate) path: String,
 }
 

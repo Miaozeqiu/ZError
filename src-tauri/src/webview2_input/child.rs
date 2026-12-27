@@ -19,7 +19,7 @@ pub(super) fn requested(loc: &Value, root: &Value) -> bool {
         && !loc["framePath"].as_str().is_some_and(|s| !s.is_empty())
 }
 
-fn site(url: &str, origin: &str) -> Option<String> {
+pub(crate) fn site(url: &str, origin: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     if parsed.scheme() != "https"
         || parsed.port().is_some()

@@ -115,7 +115,7 @@ const pageReady = async (id: string, checkBusy = false) => {
 
 export const waitForNavigation = async (
   id: string,
-  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean; signal?: AbortSignal },
+  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean; signal?: AbortSignal; currentBrowser?: () => string },
 ) => {
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? WAIT_TIMEOUT_MS))
   const started = Date.now()
@@ -127,8 +127,10 @@ export const waitForNavigation = async (
   const busyLimit = Math.max(timeout, 6000)
   while (Date.now() - started < (waitingForContent ? busyLimit : timeout)) {
     input.signal?.throwIfAborted()
+    if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
     const ready = await pageReady(id, input.settleBusy)
     input.signal?.throwIfAborted()
+    if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
     url = ready.url || await pageUrl(id)
     const bare = url.split('#')[0]
     if (input.settleBusy && ready.busy === true && bare === from) {
@@ -150,6 +152,7 @@ export const waitForNavigation = async (
     if (!expect && from && bare && bare !== from) return { ok: true, url }
     await waitMs(WAIT_POLL_MS)
   }
+  if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
   url = await pageUrl(id)
   return { ok: Boolean(url), url, reason: 'timeout' as const }
 }
@@ -441,7 +444,13 @@ export const observeAfterClick = async (
   fromUrl: string,
   frame?: string,
   signal?: AbortSignal,
+  currentBrowser?: () => string,
 ): Promise<ActResult> => {
+  // A hidden opener may stop servicing DOM probes on WebView2. Its focus
+  // and snapshot cannot provide evidence for the newly selected tab.
+  const switched = () => currentBrowser && currentBrowser() !== id
+  signal?.throwIfAborted()
+  if (switched()) return result
   const previous = cachedPageSnap(id)
   const beforeSnap = previous?.snapshot || ''
   let busyCleared = false
@@ -457,13 +466,15 @@ export const observeAfterClick = async (
     const beforeFocus = lastFocus.get(id)
     const timeout = /passport2|\/login/i.test(from) ? 3500 : 900
     try {
-      const nav = await waitForNavigation(id, { from, timeout, settleBusy: !previous?.busy, signal })
+      const nav = await waitForNavigation(id, { from, timeout, settleBusy: !previous?.busy, signal, currentBrowser })
       signal?.throwIfAborted()
+      if (switched()) return result
       busyCleared = nav.busyCleared === true
       const url = String(nav.url || from)
       const navigated = Boolean(url && from && url.split('#')[0] !== from)
       if (navigated) noteCourseNavigation(id, from, url)
       const focus = await readFocus(id)
+      if (switched()) return result
       if (focus) lastFocus.set(id, focus)
       base = {
         ok: true,
@@ -484,7 +495,9 @@ export const observeAfterClick = async (
     }
   }
   signal?.throwIfAborted()
+  if (switched()) return result
   let seen = await attachActionSnapshot(id, base, frame)
+  if (switched()) return result
   if (result.ok) {
     const transition = (page: ActResult) => !page.navigated && !page.busy && !page.snapshotStale &&
       !page.snapshotError && !page.snapshotTruncated && !page.requiresRefresh && page.url === fromUrl &&
@@ -496,8 +509,10 @@ export const observeAfterClick = async (
         // One extra read only. A permanent disabled state must not block the turn.
         await waitMs(600)
         signal?.throwIfAborted()
+        if (switched()) return result
         if (cachedPageSnap(id) === current) {
           seen = await attachActionSnapshot(id, base, frame)
+          if (switched()) return result
           signal?.throwIfAborted()
         }
       }

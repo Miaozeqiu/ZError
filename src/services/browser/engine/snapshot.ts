@@ -1,5 +1,6 @@
 import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
 import { documentRecord } from '../documents'
+import { loginNotice, loginRefs, readLoginFrame } from './loginFrame'
 import { callProtocol } from '../protocol'
 import { disclosureDocuments, linkDestinations, popupDestinations, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
@@ -7,6 +8,7 @@ import menuTriggers from './menuTriggers.inject.js?raw'
 import visibleDom from './visibleDom.inject.js?raw'
 import nativeSelect from './nativeSelect.inject.js?raw'
 import semanticText from './semanticText.inject.js?raw'
+import discovery from './discovery.inject.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
@@ -16,6 +18,7 @@ ${menuTriggers}
 ${visibleDom}
 ${nativeSelect}
 ${semanticText}
+${discovery}
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -40,6 +43,8 @@ function __zeAssocLabel(el){
 }
 function __zeLabel(el){
   if (!el) return '';
+  const searchName = __zeSearchName(el);
+  if (searchName) return searchName;
   var tag = String(el.tagName || '').toLowerCase();
   var type = tag === 'input' ? String(el.type || '').toLowerCase() : '';
   var skipValue = type === 'checkbox' || type === 'radio';
@@ -160,6 +165,7 @@ function __zeLocator(el, role, name){
     try { ph = String(el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(); } catch (ePh) { ph = ''; }
     var phCss = ph ? ph.split('"').join('') : '';
     if (el.id) return { by: 'css', value: '#' + __zeEsc(el.id), name: name || ph };
+    if (__zeSearchName(el)) return { by: 'css', value: __zePath(el, Infinity), name };
     if (phCss) return { by: 'css', value: 'input[placeholder="' + phCss + '"],textarea[placeholder="' + phCss + '"]', name: name || ph };
   }
   if (el.id) return { by: 'css', value: '#' + __zeEsc(el.id) };
@@ -248,15 +254,52 @@ function __zeScanFrame(win, path, controls){
     refs.push({ id: 'e' + (refs.length + 1), role, name, locator, framePath: path, frameLabel: frameHint });
   }
   var cap = ${SNAPSHOT_LIMIT};
+  // A late-mounted dialog can sit behind hundreds of course links in DOM
+  // order. Reserve a few refs for its visible sign-in method switches.
+  if (doc.querySelector('iframe,input[type=password]')) {
+    for (const tab of doc.querySelectorAll('li,[role=tab],button,[role=button]')) {
+      if (refs.length >= 18) break;
+      const method = String(tab.textContent || '').replace(/\\s+/g, '');
+      if (!/^(?:手机号?|短信|账号|帐号|邮箱|邮件|密码|扫码|二维码|校园|统一身份认证|验证码)(?:登录|登陆)$/.test(method) ||
+          seen.has(tab) || !__zePainted(tab) || tab.matches(':disabled,[aria-disabled=true]')) continue;
+      const rect = tab.getBoundingClientRect();
+      const hit = doc.elementFromPoint?.(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !tab.contains(hit) || (tab.localName === 'li' && win.getComputedStyle(tab).cursor !== 'pointer')) continue;
+      const locator = { by: 'css', value: __zePath(tab, Infinity) };
+      if (path) locator.framePath = path;
+      seen.add(tab);
+      extraNames.add(method);
+      refs.push({ id: 'e' + (refs.length + 1), role: 'tab', name: method, locator, framePath: path, frameLabel: frameHint });
+    }
+  }
+  const panels = new WeakSet();
+  const cards = __zeResultCards(doc, panels);
   var nodes = [];
   try {
-    nodes = doc.querySelectorAll('a, button, input, select, textarea, label, details > summary, h1, h2, h3, h4, [role="tab"], [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="listitem"], [role="treeitem"], [contenteditable="true"], [title], [data-url], [data-id], [alt]');
+    nodes = doc.querySelectorAll('a, button, input, select, textarea, label, details > summary, h1, h2, h3, h4, [role="tab"], [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="listitem"], [role="treeitem"], [contenteditable="true"], [title], [data-url], [data-id], [alt], img');
   } catch (e2) { return []; }
   for (var i = 0; i < nodes.length && refs.length < cap; i++) {
     var el = nodes[i];
     var tag = String(el.tagName || '').toLowerCase();
     // A titled iframe names a document, not a button in its parent.
     if (tag === 'iframe' || tag === 'frame' || !__zeExposed(el)) continue;
+    const card = cards.get(el);
+    const search = __zeSearchName(el);
+    const cover = search && __zeVisible(el) && __zeSearchCover(el);
+    if (card || cover) {
+      const target = cover || el;
+      if (seen.has(target)) continue;
+      const name = card ? card.name : '激活' + search;
+      const value = __zePath(target, Infinity) + (card ? '[src=' + JSON.stringify(card.src) + ']' : '');
+      const locator = { by: 'css', value };
+      if (path) locator.framePath = path;
+      if (frameHint) locator.frame = frameHint;
+      const item = { id: 'e' + (refs.length + 1), role: 'button', name, locator, framePath: path, frameLabel: frameHint };
+      refs.push(item);
+      controls.set(target, item);
+      seen.add(target);
+      continue;
+    }
     if ((tag === 'canvas' || tag === 'svg' || tag === 'img') && !el.matches('[onclick], [tabindex], [role="button"], [role="link"], [data-url]')) continue;
     var role = __zeRole(el);
     var inferredRole = false;
@@ -343,6 +386,7 @@ function __zeScanFrame(win, path, controls){
     var extra = doc.querySelectorAll('label, span, em, i, b, p, li, [data-url], [data-id], [class*="nav"], [class*="check"], [class*="Check"], [class*="auto"], [class*="remember"], [style*="cursor: pointer"]');
     for (var x = 0; x < extra.length && refs.length < ${SNAPSHOT_LIMIT}; x++) {
       var node = extra[x];
+      if (__zeResultFragment(node, panels)) continue;
       if (node.closest('select') || node.closest('label')?.control?.localName === 'select') continue;
       var hook = String(node.getAttribute('data-url') || node.getAttribute('onclick') || node.getAttribute('href') || '');
       var chromeName = __zeChromeName(node);
@@ -579,11 +623,21 @@ const loginRole = (tag: string, type: string) => {
   return tag === 'button' ? 'button' : 'text'
 }
 
-async function readProtectedSnapshot(browserId: string, control?: { expectedEpoch: number }) {
+async function readProtectedSnapshot(browserId: string, control?: { expectedEpoch: number }, checkFrame = false) {
   // Use the native top-document identity and the host's redacted query, never a page-supplied script.
   const state = await callProtocol(browserId, 'snapshot', {}, control)
   const main = Array.isArray(state.frames) ? state.frames.find(frame => asObject(frame).framePath === '') : undefined
   const document = documentRecord(main)
+  const form = checkFrame || (Array.isArray(state.frames) && state.frames.length > 1)
+    ? await readLoginFrame(browserId, control) : undefined
+  if (form) {
+    if (form.binding.root !== document.frameId || form.binding.topLoader !== document.loaderId) throw new Error('登录页面已变化')
+    const refs = loginRefs(form)
+    return {
+      url: document.url, title: '', captcha: form.blocked === 'challenge', iframes: [], frames: [], framesCapped: false, refs,
+      snapshot: [loginNotice(form), formatAriaSnapshot(refs)].filter(Boolean).join('\n'), protectedSnapshot: true,
+    }
+  }
   const host = new URL(document.url).hostname
   const refs: PageRef[] = []
   let captcha = false
@@ -633,14 +687,14 @@ export const readPageSnapshot = async (browserId: string, options: {
     raw = asObject(await evalBrowserView(browserId, SNAPSHOT_SCRIPT, control))
   } catch (error) {
     if (!isProtectedDocumentError(error)) throw error
-    const page = await readProtectedSnapshot(browserId, control)
+    const page = await readProtectedSnapshot(browserId, control, Boolean(options.frameQuery))
     if (!rememberPageSnap(browserId, page, generation)) {
       return { ...page, refs: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
     }
     rememberPageRefs(browserId, page.refs)
     return page
   }
-  const refs = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
+  const refs: PageRef[] = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
     const row = asObject(item)
     const locator = asObject(row.locator)
     const select = asObject(row.nativeSelect)
@@ -704,6 +758,12 @@ export const readPageSnapshot = async (browserId: string, options: {
     const row = asObject(item)
     return { ...documentRecord(row), framePath: String(row.framePath || ''), name: String(row.name || '') }
   })
+  const login = identities && iframes.some(frame => frame.cross && !frame.hidden) &&
+    (raw.sensitive || refs.some(ref => /登录|sign in|log in/i.test(ref.name)))
+    ? await readLoginFrame(browserId, control).catch(() => undefined) : undefined
+  const activeLogin = login && frames.some(f => f.frameId === login.binding.frameId && f.loaderId === login.binding.loaderId)
+    ? login : undefined
+  const fields = activeLogin ? loginRefs(activeLogin) : []
   const content = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, 300).map(item => {
     const row = asObject(item)
     const role = String(row.role || '')
@@ -719,21 +779,23 @@ export const readPageSnapshot = async (browserId: string, options: {
     url: String(raw.url || ''),
     title: String(raw.title || ''),
     ...(raw.httpStatus === 403 ? { httpStatus: 403 as const } : {}),
-    captcha: Boolean(raw.captcha),
+    captcha: Boolean(raw.captcha) || activeLogin?.blocked === 'challenge',
     iframes,
     frames,
     framesCapped: identities?.framesCapped === true,
-    refs,
-    snapshot: formatAriaSnapshot(refs, iframes, content) + (raw.textTruncated === true ? '\n部分正文已省略，当前内容可能不完整。' : ''),
+    refs: fields.length ? [...fields, ...refs] : refs,
+    snapshot: [activeLogin && (loginNotice(activeLogin) || '内嵌登录表单，先核对登录方式，再用 browser_request_credentials。'),
+      formatAriaSnapshot(fields), formatAriaSnapshot(refs, iframes, content)].filter(Boolean).join('\n') +
+      (raw.textTruncated === true ? '\n部分正文已省略，当前内容可能不完整。' : ''),
     ...(content.some(item => item.busy) ? { busy: true } : {}),
   }
   if (!rememberPageSnap(browserId, {
-    ...page, sensitive: raw.sensitive === true, hasGraphics: content.some(item => item.role === 'graphic'),
+    ...page, sensitive: raw.sensitive === true || Boolean(activeLogin), hasGraphics: content.some(item => item.role === 'graphic'),
     ...(typeof raw.navigationStamp === 'number' && Number.isFinite(raw.navigationStamp) && raw.navigationStamp > 0
       ? { navigationStamp: raw.navigationStamp } : {}),
   }, generation)) {
     return { ...page, refs: [], frames: [], snapshot: '', error: '页面快照已过期，请重新读取。' }
   }
-  rememberPageRefs(browserId, refs)
+  rememberPageRefs(browserId, page.refs)
   return page
 }

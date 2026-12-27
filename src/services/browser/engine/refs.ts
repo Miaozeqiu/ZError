@@ -55,6 +55,7 @@ export const rememberPageRefs = (browserId: string, refs: PageRef[]) => {
       frameId: ref.locator.frameId,
       loaderId: ref.locator.loaderId,
       role: ref.role || ref.locator.role,
+      ...(ref.locator.login ? { login: ref.locator.login } : {}),
       backend: Number(ref.locator.backend) > 0 ? Number(ref.locator.backend) : undefined,
       checked: ref.checked,
       disabled: ref.disabled,

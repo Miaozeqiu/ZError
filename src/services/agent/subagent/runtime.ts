@@ -49,7 +49,7 @@ import { createBrowserControlGate } from '../browserControlGate'
 import { browserControlRevision } from '../../browser/control'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
-import { reviewEvidence } from '../observationReview'
+import { isReadOnlyReviewGoal, reviewEvidence } from '../observationReview'
 import { budgetSummary, canReviewFinalReply, createTaskCompletionCheck, priorActionReceipts, type AgentTaskOutcome } from '../taskCompletion'
 
 export type RunAgentTurnLoopInput = {
@@ -128,8 +128,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   const currentCatalog = async () => await liveTools?.() ?? tools
   const pageUrl = () => peekAppBrowserUrl(liveSession(sessionId)?.browserId || '')
   const commandTools = hostCommandCatalog(currentCatalog)
+  const goalId = liveMessage()?.run?.goalMessageId
+  const goalText = liveSession(sessionId)?.messages.find(row => row.role === 'user' && row.id === goalId)?.content
   const run = createRunController({
     run: liveMessage()?.run || newRun(assistantId),
+    readOnlyReview: !!goalText && isReadOnlyReviewGoal(goalText),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
     browserReadScope: id => ({ revision: browserControlRevision(parentSessionId || sessionId), url: peekAppBrowserUrl(id) }),
@@ -157,8 +160,6 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   })
   run.state('running')
   // 旧会话清单供模型参考，只有本轮实际更新的清单才约束本轮。
-  const goalId = liveMessage()?.run?.goalMessageId
-  const goalText = liveSession(sessionId)?.messages.find(row => row.role === 'user' && row.id === goalId)?.content
   const quietLogin = role === 'parent' && requestsLogin(goalText)
   const prior = priorActionReceipts(liveSession(sessionId), assistantId)
   const taskSnapshot = () => {

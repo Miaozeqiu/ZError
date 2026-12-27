@@ -30,7 +30,8 @@
         <span class="browser-status-dot" :class="{ 'is-working': working }" />
         <span>{{ currentAgentBrowser?.title || (currentAgentBrowser ? hostnameOf(currentAgentBrowser.url) : '浏览器') }}</span>
       </span>
-      <span v-if="working && !userInControl" class="browser-preview-hint">Agent 正在操作网页</span>
+      <span v-if="verificationPending && !userInControl" class="browser-preview-hint" role="status">登录需验证，点击放大后取得控制权</span>
+      <span v-else-if="working && !userInControl" class="browser-preview-hint">Agent 正在操作网页</span>
     </button>
 
     <AgentTaskHistory v-if="!agentBrowserExpanded" />
@@ -104,6 +105,7 @@ import {
 import { isTauriEnvironment } from '../../services/app/environmentDetector'
 import { browserCapabilities, type BrowserCapabilities } from '../../services/browser/capabilities'
 import { setBrowserControl, userControlsBrowser } from '../../services/browser/control'
+import { awaitingBrowserVerification, verificationHandoffCount } from '../../services/browser/engine/verificationHandoff'
 
 const props = withDefaults(defineProps<{
   active?: boolean
@@ -136,6 +138,7 @@ const closingTabId = ref('')
 const shownId = ref('')
 const visible = computed(() => props.active && !props.obscured)
 const userInControl = computed(() => userControlsBrowser(activeChatId.value || ''))
+const verificationPending = computed(() => awaitingBrowserVerification(currentAgentBrowser.value?.id))
 const canInteract = computed(() => agentBrowserExpanded.value && userInControl.value && !controlBusy.value)
 type WebDialog = { id: string; origin: string; kind: string; message: string; defaultText: string }
 const dialog = ref<WebDialog | null>(null)
@@ -366,7 +369,7 @@ const onKey = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && agentBrowserExpanded.value && visible.value && !(event.target instanceof HTMLInputElement)) collapseBrowser()
 }
 watch([visible, agentBrowserExpanded, () => currentAgentBrowser.value?.id, activeChatId], () => { shownKey = ''; error.value = ''; void nextTick(syncView) })
-watch([() => props.dismissed, agentBrowserHasTasks], () => {
+watch([() => props.dismissed, agentBrowserHasTasks, verificationHandoffCount], () => {
   suspendAgentBrowsers(() => props.dismissed)
 })
 watch(() => currentAgentBrowser.value?.url, syncAddress, { immediate: true })

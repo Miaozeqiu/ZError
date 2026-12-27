@@ -79,6 +79,21 @@ describe('浏览器小窗原生视图生命周期', () => {
   })
   afterEach(() => { app?.unmount(); app = undefined; root?.remove(); vi.unstubAllGlobals() })
 
+  it('待验证提示只跟随当前标签，不自动接管浏览器', async () => {
+    const { observeBrowserVerification, clearBrowserVerification } = await import('../../src/services/browser/engine/verificationHandoff')
+    try {
+      await mount()
+      observeBrowserVerification('tab-one', { captcha: true, protectedSnapshot: true })
+      await nextTick()
+      expect(root.querySelector('.browser-preview-hint')?.textContent).toContain('登录需验证')
+      expect(native.control).not.toHaveBeenCalled()
+      expect(state.expanded.value).toBe(false)
+      state.tab.value = { ...state.tab.value, id: 'tab-two' }
+      await nextTick()
+      expect(root.querySelector('.browser-preview-hint')).toBeNull()
+    } finally { clearBrowserVerification('tab-one') }
+  })
+
   it('Windows 仅在展开且可见时模糊主界面，收起或被遮挡后立即恢复', async () => {
     const platform = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
     const blurred = () => document.body.querySelector(':scope > .agent-browser-pane.blur-workspace') !== null

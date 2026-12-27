@@ -19,6 +19,40 @@ const prepare = () => {
   rememberPageSnap('observation', { url: 'https://example.com', title: '', snapshot: '- checkbox "A" [ref=e1] [checked=false]', refs: [] })
 }
 
+describe('点击切换标签', () => {
+  it.each([true, false])('已切换时保留真实点击回执，跳过原页探测，ok=%s', async ok => {
+    prepare()
+    const receipt = ok ? { ok, dispatched: true } : { ok, dispatched: false, error: '未送达' }
+    expect(await observeAfterClick('observation', receipt, 'https://example.com', undefined, undefined, () => 'child')).toEqual(receipt)
+    expect(invoke).not.toHaveBeenCalled()
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+  })
+  it('导航探测中打开新标签时不再读取旧焦点或快照', async () => {
+    prepare()
+    let selected = 'observation'
+    evaluate.mockImplementationOnce(async () => {
+      selected = 'child'
+      return { ready: false, busy: true, url: '' }
+    })
+    const result = await observeAfterClick('observation', { ok: true }, 'https://example.com', undefined, undefined, () => selected)
+    expect(result).toEqual({ ok: true })
+    expect(invoke).toHaveBeenCalledOnce()
+    expect(evaluate).toHaveBeenCalledOnce()
+    expect(read).not.toHaveBeenCalled()
+  })
+  it('同标签仍获取快照，取消不会因切换标签被吞掉', async () => {
+    prepare()
+    read.mockResolvedValue({ url: 'https://example.com', snapshot: '新目录' })
+    const args = ['observation', { ok: true }, 'https://example.com', undefined] as const
+    expect((await observeAfterClick(...args, undefined, () => 'observation')).snapshot).toBe('新目录')
+    const abort = new AbortController()
+    abort.abort()
+    await expect(observeAfterClick(...args, abort.signal, () => 'child')).rejects.toMatchObject({ name: 'AbortError' })
+    expect(read).toHaveBeenCalledOnce()
+  })
+})
+
 describe('同页异步面板', () => {
   it.each([
     ['空面板受当前展开按钮控制', true],

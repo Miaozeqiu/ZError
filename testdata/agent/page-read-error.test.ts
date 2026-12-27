@@ -15,6 +15,56 @@ const base = () => ({
 })
 
 describe('页面读取与通道错误', () => {
+  it('新标签从空文档过渡到空壳后，单次读取返回实际页面和页面图谱', async () => {
+    const url = 'https://example.com/course'
+    const readBrowserPage = vi.fn()
+      .mockResolvedValueOnce({ url: 'about:blank', snapshot: '', refs: [] })
+      .mockResolvedValueOnce({ url, snapshot: '', refs: [] })
+      .mockResolvedValueOnce({ url, snapshot: '课程目录', refs: [{ id: 'e2' }] })
+    const wait = vi.fn()
+    const ctx = { ...base(), readBrowserPage, wait, currentBrowser: () => 'tab',
+      graphUrlOf: (_id: string, url: string) => url, siteGraphNodeForUrl: (link: string) => link === url ? { title: '课程' } : null }
+    const result = JSON.parse((await handleNavTools(ctx))!)
+    expect(result).toMatchObject({ url, snapshot: '课程目录', page: '课程', refs: [{ id: 'e2' }] })
+    expect(wait.mock.calls).toEqual([[200], [500]])
+    expect(ctx.emptyPageSnaps.size).toBe(0)
+  })
+  it('切换标签后不读取原标签或把它当作证据', async () => {
+    let selected = 'tab'
+    const readBrowserPage = vi.fn().mockResolvedValue({ url: 'about:blank', snapshot: '', refs: [] })
+    const result = JSON.parse((await handleNavTools({ ...base(), readBrowserPage,
+      wait: () => { selected = 'other' }, currentBrowser: () => selected }))!)
+    expect(result).toMatchObject({ ok: false, requiresRefresh: true })
+    expect(readBrowserPage).toHaveBeenCalledOnce()
+  })
+  it.each([{ protectedSnapshot: true }, { captcha: true }, { httpStatus: 403 }, { frames: [{}] }, { iframes: [{}] }])(
+    '受保护、拒绝访问和有框架的页面不执行空文档探测 %o', async fields => {
+      const wait = vi.fn()
+      const page = { url: 'https://example.com', snapshot: '', refs: [], ...fields }
+      const readBrowserPage = vi.fn().mockResolvedValue(page)
+      await handleNavTools({ ...base(), readBrowserPage, wait, getBrowserState: async () => page })
+      expect(readBrowserPage).toHaveBeenCalledOnce()
+      expect(wait).not.toHaveBeenCalled()
+    })
+  it('空文档等待有上限且不触发重连或重新导航', async () => {
+    const wait = vi.fn()
+    const callProtocol = vi.fn()
+    const page = { url: 'about:blank', snapshot: '', refs: [] }
+    const readBrowserPage = vi.fn().mockResolvedValue(page)
+    const ctx = { ...base(), readBrowserPage, wait, callProtocol, getBrowserState: async () => page }
+    const result = JSON.parse((await handleNavTools(ctx))!)
+    expect(result.empty).toBe(true)
+    expect(readBrowserPage).toHaveBeenCalledTimes(4)
+    expect(callProtocol).not.toHaveBeenCalled()
+    expect(ctx.emptyPageSnaps.get('tab')).toBe(1)
+  })
+  it('等待中出现真正的读取错误立即报告，未记作连续空页', async () => {
+    const readBrowserPage = vi.fn().mockResolvedValueOnce({ url: 'about:blank', snapshot: '' }).mockResolvedValue({ error: '通道已断开' })
+    const ctx = { ...base(), readBrowserPage, wait: vi.fn() }
+    expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ ok: false, error: '通道已断开' })
+    expect(readBrowserPage).toHaveBeenCalledTimes(2)
+    expect(ctx.emptyPageSnaps.has('tab')).toBe(false)
+  })
   it('普通网页无需先学习站点', async () => {
     const result = JSON.parse((await handleNavTools({
       ...base(), name: 'browser_get_state', listAppBrowsers: () => [],

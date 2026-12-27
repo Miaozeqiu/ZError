@@ -7,6 +7,7 @@ import {
 } from '../browser/appBrowser'
 import { activeChat, chatStoreReady, createChat, isChatBusy, liveSession, newChatDraft, patchSession, sessions } from './chatStore'
 import { listenBrowserControl, registerBrowserControl } from '../browser/control'
+import { awaitingBrowserVerification } from '../browser/engine/verificationHandoff'
 import { agentWatchBusy } from '../platform/panelAccess'
 import { packageWaitFor } from './websiteRuntime/submissionWait'
 import { rememberSitePopup } from './websiteRuntime/popupReturn'
@@ -106,7 +107,8 @@ export const suspendAgentBrowsers = (workspaceDismissed: () => boolean) => {
   const shouldClose = () => workspaceDismissed() && !agentBrowserHasTasks.value
   if (!shouldClose()) return
   for (const id of opening.keys()) {
-    void closeAgentBrowserWhen(id, shouldClose).catch(error => console.error('[agent browser suspend]', error))
+    const idle = () => shouldClose() && !awaitingBrowserVerification(id)
+    if (idle()) void closeAgentBrowserWhen(id, idle).catch(error => console.error('[agent browser suspend]', error))
   }
 }
 

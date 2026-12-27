@@ -194,6 +194,7 @@ import AgentChatWritePane from './agentChat/AgentChatWritePane.vue'
 import AgentBrowserPane from './agentChat/AgentBrowserPane.vue'
 import { currentWebsiteQuestions } from '../services/agent/websiteRuntime/observations'
 import { agentBrowserExpanded, agentBrowserRevealRequest, currentAgentBrowser } from '../services/agent/agentBrowser'
+import { awaitingBrowserVerification } from '../services/browser/engine/verificationHandoff'
 import {
   bindAgentChatPanes,
   browserPaneVisible,
@@ -221,6 +222,15 @@ const props = withDefaults(defineProps<{ active?: boolean; browserObscured?: boo
 watch(agentBrowserRevealRequest, request => {
   if (props.active && request?.sessionId === activeChatId.value && !agentBrowserExpanded.value) revealBrowserPane()
 })
+
+// A CLI or background run may have navigated before this chat was selected.
+// Show a preview for its actual foreground tab without taking user control.
+watch(() => {
+  const id = currentAgentBrowser.value?.id
+  return props.active && awaitingBrowserVerification(id) ? id : undefined
+}, id => {
+  if (id && !agentBrowserExpanded.value && !selectedAgentPane.value) revealBrowserPane()
+}, { immediate: true, flush: 'post' })
 
 const {
   availableModels,

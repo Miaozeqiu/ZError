@@ -6,6 +6,7 @@ use std::{
 use tauri::{AppHandle, Webview};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use zeroize::Zeroizing;
+pub(crate) mod login_frame;
 
 const CDP_ERROR: &str = "Windows 浏览器未能完成安全页面操作";
 const STALE: &str = "页面已变化，请重新读取页面后再操作";
@@ -152,10 +153,13 @@ const WRITE_INPUT: &str = r#"function (value, origin, type) {
     const valid = () => this instanceof HTMLInputElement && this.isConnected
         && this.ownerDocument === document && location.origin === origin && this.type === type
         && !this.matches(':disabled') && !this.readOnly && this.getClientRects().length > 0
-        && getComputedStyle(this).visibility === 'visible';
+        && this.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        && !this.closest('[inert],[aria-hidden="true"]');
     if (!valid()) return false;
     this.focus();
     if (!valid()) return false;
+    const r = this.getBoundingClientRect();
+    if (document.elementFromPoint(r.left+r.width/2, r.top+r.height/2) !== this) return false;
     this.setAttribute('data-zerror-private', 'true');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(this, value);
     this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -184,7 +188,16 @@ async fn write_input(
     let payload = Zeroizing::new(serde_json::to_string(&params).map_err(|_| CDP_ERROR)?);
     let result =
         crate::webview2::call(webview, "Runtime.callFunctionOn", payload, CDP_ERROR).await?;
-    Ok(result["result"]["value"] == true)
+    write_receipt(&result)
+}
+
+// A missing response or a script exception after input/change dispatched
+// must never look like a safe-to-retry preflight rejection.
+fn write_receipt(result: &Value) -> Result<bool, String> {
+    if result.get("exceptionDetails").is_some() {
+        return Err(CDP_ERROR.into());
+    }
+    result["result"]["value"].as_bool().ok_or_else(|| CDP_ERROR.into())
 }
 
 pub(crate) async fn fill(
@@ -192,6 +205,23 @@ pub(crate) async fn fill(
     id: &str,
     locator: &Value,
     reference: &str,
+) -> Result<Value, String> {
+    let mut dispatched = false;
+    match try_fill(app, id, locator, reference, &mut dispatched).await {
+        Err(error) if !dispatched => Ok(json!({
+            "ok":false,"reason":"invalid","dispatched":false,"error":error,
+            "hint":"未发送输入。若是内嵌登录框，先选登录方式，再用 browser_request_credentials 返回的表单引用。"
+        })),
+        result => result,
+    }
+}
+
+async fn try_fill(
+    app: &AppHandle,
+    id: &str,
+    locator: &Value,
+    reference: &str,
+    dispatched: &mut bool,
 ) -> Result<Value, String> {
     let selector = locator["value"]
         .as_str()
@@ -214,7 +244,7 @@ pub(crate) async fn fill(
     let object = input["objectId"]
         .as_str()
         .ok_or("未能确定唯一的登录输入框")?;
-    let result = fill_input(&webview, id, &doc, object, reference).await;
+    let result = fill_input(&webview, id, &doc, object, reference, dispatched).await;
     let _ = cdp(
         &webview,
         "Runtime.releaseObject",
@@ -230,6 +260,7 @@ async fn fill_input(
     doc: &Document,
     object: &str,
     reference: &str,
+    dispatched: &mut bool,
 ) -> Result<Value, String> {
     let info = describe_input(webview, object).await?;
     let origin = info["origin"].as_str().ok_or("无法验证登录输入框的来源")?;
@@ -255,8 +286,9 @@ async fn fill_input(
     .await
     .map_err(|_| "无法读取登录凭据")??;
     crate::secret_browser::mark(id, &doc.loader);
+    *dispatched = true;
     let filled = write_input(webview, object, secret.as_str(), origin, input_type).await?;
-    Ok(json!({"ok": filled, "filled": filled}))
+    Ok(json!({"ok": filled, "filled": filled, "dispatched": filled}))
 }
 
 pub(crate) async fn login_observe(app: &AppHandle, id: &str, args: &Value) -> Result<Value, String> {
@@ -339,6 +371,17 @@ pub(crate) async fn login_action(app: &AppHandle, id: &str, args: &Value) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_false_proves_a_rejected_fill() {
+        for value in [false, true] {
+            assert_eq!(write_receipt(&json!({"result":{"value":value}})), Ok(value));
+        }
+        for lost in [json!({}), json!({"result":{"value":"false"}}),
+                     json!({"exceptionDetails": {}, "result":{"value":false}})] {
+            assert!(write_receipt(&lost).is_err());
+        }
+    }
 
     #[test]
     fn secret_locator_rejects_stale_documents_and_frame_hints() {

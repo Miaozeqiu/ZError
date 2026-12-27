@@ -79,6 +79,18 @@ it('普通网页首轮只发常用参数定义，低频工具按组发现也可�
   }
 })
 
+it('只有已写入搜索框的回执会提供回车工具，普通输入和密码不触发', () => {
+  const tools = assembleAgentTools('')
+  const shown = (result: object) => modelAgentTools(tools, {
+    browserId: 'tab', messages: [{ role: 'assistant', status: 'streaming', steps: [
+      { kind: 'tool', name: 'browser_type', status:'done', result: JSON.stringify(result) },
+    ] }],
+  } as any).map(t => t.function.name)
+  expect(shown({ ok:true, filled:true, searchField:true })).toContain('browser_press')
+  expect(shown({ ok:true, filled:true, protectedSnapshot:true })).not.toContain('browser_press')
+  expect(shown({ ok:false, searchField:true })).not.toContain('browser_press')
+})
+
 it('凭据、待核验操作和视频监控按进度提供后续工具，移除后不再提供', () => {
   const catalog = assembleAgentTools('')
   const active = { role: 'assistant', status: 'streaming', steps: [] as any[], run: { operations: [] as any[] } }

@@ -10,6 +10,7 @@ import { isNativeSelectRef, rememberPageRefs } from '../../browser/engine/refs'
 import { BROWSER_KEY_MODIFIERS, BROWSER_PRESS_KEYS } from '../toolDefs/browserPrimitiveTools'
 import { attachActionSnapshot } from '../../browser/engine/wait'
 import { hoverScreenshotPoint } from '../../browser/engine/pointer'
+import { hasWrittenLogin, recordLoginFill } from '../../browser/engine/loginFrame'
 
 export const handleActTools = async (ctx: Record<string, any>): Promise<string | null> => {
   const {
@@ -137,6 +138,14 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const frame = String(args.frame || '').trim() || undefined
     const missHint = () => frame ? '请重新核对目标子框与其中的控件，不要改点顶层同名控件。' : formatMissRefsHint(browserId, 'click')
     const runClick = async (locator: BrowserLocator) => {
+      if (locator.login) {
+        if (locator.login.action !== 'submit' || frame || nth || selector || args.button === 'right' || args.click_count === 2) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid', error: '内嵌登录仅支持单击当前登录按钮的 ref。' })
+        }
+        const result = await callProtocol(browserId, 'login_frame', locator.login)
+        if (result.ok !== true) return JSON.stringify(result)
+        return JSON.stringify(await observeAfterClick(browserId, result, from, locator.login.binding.frameId))
+      }
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
       const acted = args.button === 'right' || args.click_count === 2
         ? await actOnBrowser(browserId, { op: args.button === 'right' ? 'rightclick' : 'dblclick', locator: target })
@@ -185,6 +194,8 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
       && (!frame || [item.locator?.frame, item.locator?.frameId, item.locator?.framePath].includes(frame)))
     if (matches.length === 1 && !nth) {
       const locator = matches[0].locator
+      if (locator.login) return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid',
+        error: '内嵌登录请用 browser_click 和当前登录按钮的 ref，避免误点其他控件。' })
       const acted = await clickByLocator(browserId, locator)
       if (acted.requiresRefresh) { invalidatePageSnap(browserId); rememberPageRefs(browserId, []) }
       return JSON.stringify(await observeAfterClick(browserId, acted, from,
@@ -230,11 +241,27 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const frame = String(args.frame || '').trim() || undefined
     const missHint = () => frame ? '请重新核对目标子框与其中的输入框，不要改填顶层同名输入框。' : formatMissRefsHint(browserId, 'fill')
     const runFill = async (locator: BrowserLocator) => {
+      if (locator.login) {
+        if (!secret || locator.login.action === 'submit' || frame || nth || selector) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid', error: '内嵌登录只接受当前字段 ref 和对应的 secret_ref。' })
+        }
+        const result = await callProtocol(browserId, 'login_frame', { ...locator.login, secret_ref: secret })
+        if (result.ok && result.filled) {
+          invalidatePageSnap(browserId)
+          return JSON.stringify({ ...result, protectedSnapshot: true, hint: recordLoginFill(locator.login, result.nextField) })
+        }
+        return JSON.stringify(result)
+      }
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
       if (secret) return JSON.stringify(await callProtocol(browserId, 'fill_secret', { locator: target, secret_ref: secret }))
       const written = await fillByLocator(browserId, target, text)
       if (written.ok) rememberLoginTyped(nowUrl, `${locator.value} ${locator.name || ''}`, text)
-      return observedJson(browserId, JSON.parse(typedResult(written, text, undefined, missHint())),
+      const result = JSON.parse(typedResult(written, text, undefined, missHint()))
+      if (result.ok && result.filled && (locator.role === 'searchbox' || /搜索|查找|检索|\bsearch\b/i.test(locator.name || ''))) {
+        result.searchField = true
+        result.hint = '已填入搜索词，尚未按回车。若要搜索且输入框仍有焦点，可用 browser_press(key="Enter")。'
+      }
+      return observedJson(browserId, result,
         target.frameId || written.frameId || target.frame || target.framePath)
     }
     if (ref && !looksLikeCssSelector(ref)) {
@@ -277,6 +304,11 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     // Validation runs before native dispatch. Returning an explicit rejection
     // lets the run journal distinguish it from a lost execution receipt.
     const reject = (error: string, hint?: string) => JSON.stringify({ ok: false, reason: 'invalid', error, hint })
+    const protectedPage = cachedPageSnap(browserId)
+    if (hasWrittenLogin(browserId) || (protectedPage?.protectedSnapshot && protectedPage.url === await currentUrl(browserId))) {
+      return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid',
+        error: '当前登录页受保护，未执行脚本。', hint: '用 browser_get_page 核对当前页面。遇验证或错误请停止。' })
+    }
     const script = String(args.script || '').trim()
     if (!script) return reject('缺少 script')
     if (script.length > 20_000) {

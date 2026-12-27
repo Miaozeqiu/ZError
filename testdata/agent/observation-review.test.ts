@@ -21,6 +21,42 @@ const read = (patch = {}): ImportTaskStep => ({ id: 'page', name: 'browser_get_p
 const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTaskStep => ({ id: name, name, kind: 'tool', label: name, status })
 
 describe('read-only review completion', () => {
+  it('脚本卡片换页后已经读到详情时不提示无限重读，且不把任意点击当成只读证明', () => {
+    const click = { ...tool('browser_click'), result: JSON.stringify({ ok: true, tabChanged: true }) }
+    const review = (steps: ImportTaskStep[]) => reviewEvidence('只看网站并核对开课时间', steps, 'b1', url)
+    expect(review([click]).unattestedPopupRead).toBeUndefined()
+    for (const patch of [{ observed_browser_id: 'other' }, { url: 'https://example.org/' }, { observed_at: now }, { requiresRefresh: true }]) {
+      expect(review([click, read({ observed_at: Date.now(), ...patch })]).unattestedPopupRead).toBeUndefined()
+    }
+    const evidence = review([click, read({ observed_at: Date.now() })])
+    expect(evidence.reviewObservationId).toBeUndefined()
+    expect(evidence.unattestedPopupRead).toBe(true)
+    const raw = { ok: undefined, snapshot: '公开详情', url: url + '#intro', observed_at: Date.now() }
+    expect(review([click, read(raw)])).toMatchObject({ unattestedPopupRead: true, reviewObservationId: undefined })
+    for (const rejected of [{ ok: false }, { snapshot: '' }, { loading: true }, { denied: true }, { pendingOperations: [{}] }]) {
+      expect(review([click, read({ ...raw, ...rejected })]).unattestedPopupRead).toBeUndefined()
+    }
+  })
+  it('读取超时或定位未投递后必须重新取得证据，未知结果和拒绝不能跳过', () => {
+    const failed = (name: string, patch: object) => ({
+      ...tool(name, 'failed'), result: JSON.stringify({ ok: false, ...patch }),
+    })
+    const verify = (rows: ImportTaskStep[]) => reviewObservationId(goal, rows, 'b1', url, now)
+    const timeout = failed('browser_get_page', { recovery: { code: 'network' } })
+    const wait = failed('browser_wait', { reason: 'timeout' })
+    const miss = failed('browser_click', { dispatched: false, reason: 'not_found' })
+    for (const step of [timeout, wait, miss]) {
+      expect(verify([read(), step])).toBeUndefined()
+      expect(verify([step, read()])).toBe('page')
+    }
+    for (const step of [
+      { ...wait, arguments: '{"fn":"document.body.click()"}' },
+      failed('browser_get_page', { reason: 'timeout', denied: true }),
+      failed('browser_click', { reason: 'not_found' }),
+      failed('browser_click', { reason: 'not_found', dispatched: false, resultUncertain: true }),
+      failed('browser_type', { reason: 'not_found', dispatched: false }),
+    ]) expect(verify([step, read()])).toBeUndefined()
+  })
   it('允许核实过的普通链接进入同源新标签，必须重新读取详情和来源页', () => {
     const text = '看第二份详情，再告诉我原列表未处理的数量。只看本站。'
     const click = { ...tool('browser_click'), result: JSON.stringify({ ok: true, tabChanged: true,

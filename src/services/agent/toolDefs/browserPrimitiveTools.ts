@@ -51,7 +51,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       url: { type: 'string' },
     }, required: ['action'], additionalProperties: false,
   } } },
-  { type: 'function', function: { name: 'browser_request_credentials', description: 'HTTPS 登录页取本站凭据引用，用户取消即停。',
+  { type: 'function', function: { name: 'browser_request_credentials', description: 'HTTPS 登录页先选对登录方式，再取凭据引用。自动识别可见的内嵌登录框，优先用返回的 form 引用填写和点击。用户取消即停。',
     parameters: { type: 'object', properties: { replace_rejected: { type: 'boolean', description: '凭据被拒或需重填时启用' } }, additionalProperties: false },
   } },
   { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
@@ -162,7 +162,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_get_page',
-      description: '无参数。读取当前页面和可用子框的快照与 ref。查找特定文字可用 browser_find。',
+      description: '读取当前页面及可用子框的快照与 ref。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -170,7 +170,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_find',
-      description: '查快照文字与 ref。',
+      description: '查快照与 ref，最多 8 条。缺项合查用 query="负责人|日期|截止", regex=true。',
       parameters: {
         type: 'object',
         properties: {

@@ -6,6 +6,11 @@ import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser
 import { canReviewFinalReply, createTaskCompletionCheck } from '../../src/services/agent/taskCompletion'
 
 describe('通用完成检查', () => {
+  it('已读到详情但缺少前序点击证明时，建议说明限制，避免反复读取', () => {
+    const evidence = { reviewRequested: true, unattestedPopupRead: true }
+    expect(judgeFinish('done', '已核对日期', evidence)).toMatchObject({ ok: false, error: expect.stringContaining('不要重复点击') })
+    expect(judgeFinish('blocked', '读到日期但无法核验之前的点击', evidence)).toMatchObject({ ok: true })
+  })
   it('目标页拒绝访问时不能用自动收尾报完成，不干扰权限诊断或后续成功访问', async () => {
     const url = 'https://academy.example/lesson'
     const snapshot = '- text "仅对成员开放"'

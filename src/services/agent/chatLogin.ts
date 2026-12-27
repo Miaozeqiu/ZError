@@ -3,6 +3,7 @@ import { shallowReactive } from 'vue'
 import { getBrowserState } from '../browser/appBrowser'
 import { browserDocuments, sameBrowserDocument, type BrowserDocument } from '../browser/documents'
 import { browserCapabilities } from '../browser/capabilities'
+import { loginNotice, readLoginFrame, registerLoginFrame, type LoginBinding } from '../browser/engine/loginFrame'
 import { isNativeSecureStore } from '../security/secureStore'
 import { refreshSiteAccounts, siteAccountOf, siteAccountsReady } from './siteAccounts'
 import { loadWebsiteIdentities, websiteAccountId, websiteIdentityForHost } from './websiteIdentity'
@@ -12,8 +13,9 @@ export type ChatLoginRequest = {
   replacingRejectedCredentials?: boolean
   canReuseAccount?: boolean
   targetDocument?: { host: string; document: BrowserDocument }
+  loginBinding?: LoginBinding
 }
-type Receipt = { ok: true; references: { account: string; password: string } } | { ok: false; error: string; denied?: boolean }
+type Receipt = { ok: true; references: { account: string; password: string }; form?: ReturnType<typeof registerLoginFrame> } | { ok: false; error: string; denied?: boolean }
 export const chatLoginRequests = shallowReactive(new Map<string, ChatLoginRequest>())
 export const pendingWebsiteVerification = shallowReactive(new Set<string>())
 const waiters = new Map<string, (receipt: Receipt) => void>()
@@ -47,18 +49,26 @@ export async function requestChatLogin(
     if (pages.documents[0].frameId !== targetDocument.document.frameId) return failed('当前浏览器暂不支持在子页面安全填写凭据，请直接打开登录页。')
   }
   await Promise.all([loadWebsiteIdentities(), siteAccountsReady])
-  const origin = await pageOrigin(browserId, targetDocument)
+  // A repository grant stays bound to its declared document. Generic login
+  // can select the one visible, native-verified frame, never an arbitrary URL.
+  const form = !targetDocument && !expectedOrigin && capabilities.secureLoginFrame
+    ? await readLoginFrame(browserId) : undefined
+  if (form && loginNotice(form)) return failed(loginNotice(form))
+  const origin = form?.binding.origin || await pageOrigin(browserId, targetDocument)
   const identity = websiteIdentityForHost(origin)
   if (!identity || !origin || (expectedOrigin && origin !== expectedOrigin)) return failed('请先打开目标网站的 HTTPS 登录页。')
   const site = websiteAccountId(origin)
   signal?.throwIfAborted()
   if (chatLoginRequests.has(sessionId)) return failed('当前对话已有登录表单，请等待用户填写。')
   const existing = saved(site)
-  if (existing && !replacingRejectedCredentials) return existing
+  if (existing && !replacingRejectedCredentials) {
+    return form ? { ...existing, form: registerLoginFrame(browserId, form) } : existing
+  }
   const request = {
     id: crypto.randomUUID(), sessionId, browserId, origin, site, name: identity.name,
     replacingRejectedCredentials, canReuseAccount: replacingRejectedCredentials && Boolean(existing),
     ...(targetDocument ? { targetDocument } : {}),
+    ...(form ? { loginBinding: form.binding } : {}),
   }
   return new Promise<Receipt>((resolve, reject) => {
     const clear = () => {
@@ -83,7 +93,10 @@ export async function submitChatLogin(request: ChatLoginRequest, account: string
   if (!password || !waiters.has(id) || submitting.has(id)) return
   submitting.add(id)
   try {
-    if (await pageOrigin(request.browserId, request.targetDocument) !== origin) {
+    const form = request.loginBinding ? await readLoginFrame(request.browserId) : undefined
+    if (request.loginBinding
+      ? !form || loginNotice(form) || JSON.stringify(form.binding) !== JSON.stringify(request.loginBinding)
+      : await pageOrigin(request.browserId, request.targetDocument) !== origin) {
       waiters.get(id)?.(failed('登录页面已切换，请在目标登录页重新请求。'))
       return
     }
@@ -94,6 +107,6 @@ export async function submitChatLogin(request: ChatLoginRequest, account: string
     await refreshSiteAccounts()
     const receipt = saved(site)
     if (!receipt) throw new Error('安全存储未返回本站凭据引用')
-    waiters.get(id)?.(receipt)
+    waiters.get(id)?.(form ? { ...receipt, form: registerLoginFrame(request.browserId, form) } : receipt)
   } finally { submitting.delete(id) }
 }

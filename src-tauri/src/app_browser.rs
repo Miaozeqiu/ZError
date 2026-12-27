@@ -14,7 +14,9 @@ pub use protocol::*;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg(not(windows))]
+use std::time::Duration;
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 #[cfg(not(windows))]
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
@@ -252,6 +254,8 @@ pub(crate) fn forget_view(id: &str) {
   if let Ok(mut urls) = last_urls().lock() { urls.remove(id); }
   #[cfg(windows)]
   crate::webview2::forget_preview(id);
+  #[cfg(windows)]
+  crate::webview2_secrets::login_frame::forget(id);
   if let Ok(mut map) = hidden_since().lock() {
     map.remove(id);
   }
@@ -912,6 +916,7 @@ pub fn browser_capabilities() -> serde_json::Value {
   serde_json::json!({
     "secureFill": chromium,
     "secureFillInFrames": cef,
+    "secureLoginFrame": cfg!(windows),
     "audioMute": chromium,
     "nativeGtkInput": cfg!(target_os = "linux"),
     "nativeAppKitHover": cfg!(target_os = "macos") && !cef,
@@ -1347,7 +1352,7 @@ pub async fn browser_clear_cookies(
 }
 
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 async fn eval_wait_title(
   webview: &tauri::Webview,
   token: String,
@@ -1382,6 +1387,7 @@ async fn dispatch_browser_protocol(
   #[cfg(windows)]
   match op.as_str() {
     "native_input" => return crate::webview2_input::dispatch(&app,&id,&args).await,
+    "login_frame" => return crate::webview2_secrets::login_frame::dispatch(&app,&id,&args).await,
     "press" => return crate::webview2_input::press(&app,&id,args["key"].as_str().unwrap_or(""), crate::browser_keys::modifiers(&args["modifiers"])?).await,
     _ => (),
   }

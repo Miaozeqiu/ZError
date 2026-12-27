@@ -119,6 +119,62 @@ describe('统一 Agent 浏览器工作区', () => {
     expect(native.invoke.mock.calls.filter(call => call[0] === 'browser_open')).toHaveLength(1)
   })
 
+  it('隐藏面板时为待验证的登录页保留原生实例，普通标签照常挂起，重复读取不延长保留期', async () => {
+    const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
+    const { beginPageSnap, rememberPageSnap } = await import('../../src/services/browser/engine/pageSnap')
+    const { awaitingBrowserVerification, clearBrowserVerification } = await import('../../src/services/browser/engine/verificationHandoff')
+    const chat = createChat()
+    const id = await ensureAgentBrowser(chat.id)
+    const other = await ensureAgentBrowser(createChat().id)
+    const page = { url: 'https://example.org/', title: '', snapshot: '验证', refs: [], captcha: true, protectedSnapshot: true }
+    vi.useFakeTimers()
+    try {
+      const old = beginPageSnap(id)
+      const current = beginPageSnap(id)
+      expect(rememberPageSnap(id, page, old)).toBe(false)
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      rememberPageSnap(id, page, current)
+      rememberPageSnap(other, { ...page, protectedSnapshot: false })
+      expect(awaitingBrowserVerification(id)).toBe(true)
+      expect(awaitingBrowserVerification(other)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(other)
+      expect(closeBrowserView).not.toHaveBeenCalledWith(id)
+      await vi.advanceTimersByTimeAsync(299_000)
+      rememberPageSnap(id, page)
+      expect(await ensureAgentBrowser(chat.id)).toBe(id)
+      expect(native.invoke.mock.calls.filter(c => c[0] === 'browser_open' && c[1]?.id === id)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(id)
+    } finally { clearBrowserVerification(id); vi.useRealTimers() }
+  })
+
+  it('挂起已排队时仍可保留刚发现的验证页面，新的非加载页面才解除保留', async () => {
+    const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
+    const { rememberPageSnap } = await import('../../src/services/browser/engine/pageSnap')
+    const { awaitingBrowserVerification, clearBrowserVerification } = await import('../../src/services/browser/engine/verificationHandoff')
+    const id = await ensureAgentBrowser(createChat().id)
+    const page = { url: 'https://example.org/', title: '', snapshot: '登录', refs: [], captcha: true, protectedSnapshot: true }
+    vi.useFakeTimers()
+    try {
+      suspendAgentBrowsers(() => true)
+      rememberPageSnap(id, page)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).not.toHaveBeenCalledWith(id)
+      rememberPageSnap(id, { ...page, captcha: false, busy: true })
+      expect(awaitingBrowserVerification(id)).toBe(true)
+      rememberPageSnap(id, { ...page, captcha: false })
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(id)
+    } finally { clearBrowserVerification(id); vi.useRealTimers() }
+  })
+
   it('隐藏面板时连续 CLI 回合保留当前网页，空闲后恢复自动挂起', async () => {
     const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
     const chat = createChat()

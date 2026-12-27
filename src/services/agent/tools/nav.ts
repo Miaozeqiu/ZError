@@ -66,11 +66,29 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
   }
   if (name === 'browser_get_page') {
     try {
-      const url = await currentUrl(browserId)
+      let url = await currentUrl(browserId)
       await experienceHostForPage(url).catch(() => undefined)
-      const graphUrl = await graphUrlOf(browserId, url)
-      const nodeId = graphNodeId(graphUrl)
-      const page = await readBrowserPage(browserId, { maxFrames: 8 })
+      let page = await readBrowserPage(browserId, { maxFrames: 8 })
+      // A new WebView2 tab can still be about:blank or have a URL with
+      // no DOM. Retry the first genuinely blank snapshot inside this read.
+      // Do not reload, switch tabs, or turn a protected/error page into a retry.
+      const deadline = Date.now() + 2400
+      const staleTab = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
+      const changed = () => JSON.stringify({ ok: false, requiresRefresh: true, error: '标签已切换，请读取当前页面。' })
+      if (!emptyPageSnaps.has(browserId) && wait) {
+        for (const delay of [200, 500, 1000]) {
+          if (!page || !Object.keys(page).length || page.error || page.snapshot || page.refs?.length ||
+            page.captcha || page.protectedSnapshot || page.snapshotStale || page.httpStatus >= 400 ||
+            page.iframes?.length || page.frames?.length || Date.now() + delay > deadline ||
+            !/^(?:about:blank$|https?:\/\/)/i.test(page.url || url)) break
+          if (staleTab()) return changed()
+          await wait(delay)
+          ctx.signal?.throwIfAborted()
+          if (staleTab()) return changed()
+          page = await readBrowserPage(browserId, { maxFrames: 8 })
+          if (staleTab()) return changed()
+        }
+      }
       if (page == null || !Object.keys(page).length) {
         return JSON.stringify({
           error: '页面读取失败',
@@ -81,6 +99,12 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         emptyPageSnaps.delete(browserId)
         return JSON.stringify({ ok: false, url: page.url || url, error: page.error })
       }
+      if (page.url && page.url !== url) {
+        url = page.url
+        await experienceHostForPage(url).catch(() => undefined)
+      }
+      const graphUrl = await graphUrlOf(browserId, url)
+      const nodeId = graphNodeId(graphUrl)
       if (!page.snapshot && !page.refs?.length) {
         const stateUrl = String((await getBrowserState(browserId).catch(() => null))?.url || peekAppBrowserUrl(browserId) || '')
         const here = page.url || stateUrl || url

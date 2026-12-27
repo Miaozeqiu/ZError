@@ -3,7 +3,7 @@ import { isReadOnlyBrowserScript } from './scriptEffect'
 import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
-import { captureReviewClick, newTextHint, type BrowserReadScope } from './clickReview'
+import { captureReviewClick, newTextHint, singleClickRef, type BrowserReadScope } from './clickReview'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -14,6 +14,7 @@ export const createRunController = (input: {
   run: RunCheckpoint; changed: (run: RunCheckpoint) => void; checkpoint: () => Promise<unknown>
   validateTool?: (call: Readonly<CoreToolCall>) => string | undefined | Promise<string | undefined>
   browserReadScope?: BrowserReadScope
+  readOnlyReview?: boolean
   popupNavigation?: (opener: string, ref: string) => ((child: string) => boolean) | undefined
   browserId: () => string; prepareBrowser?: () => Promise<string>; browserTabs?: () => string[]; selectBrowser?: (id: string) => Promise<boolean>; signal: AbortSignal; limits?: RunLimits; middleware?: ToolMiddleware[]
 }) => {
@@ -250,7 +251,8 @@ export const createRunController = (input: {
         if (op && browserId !== input.browserId()) throw new Error('网页操作未执行：当前标签页已改变，请重新读取页面。')
         if (call.name === 'browser_click') {
           const args = object(call.arguments)
-          if (typeof args.ref === 'string' && Object.keys(args).length === 1) popup = input.popupNavigation?.(browserId, args.ref)
+          const ref = singleClickRef(args)
+          if (ref) popup = input.popupNavigation?.(browserId, ref)
           reviewClick = captureReviewClick(browserId, args, input.browserReadScope)
         }
         dispatched = true
@@ -304,6 +306,9 @@ export const createRunController = (input: {
         delete result.title
         result.tabChanged = true
         result.hint = '点击后当前标签已切换，先用 browser_get_page 核对新标签，勿在新页重复点击。'
+        if (input.readOnlyReview && !failed && !result.popupNavigation) {
+          result.hint += '未取得原链接目标，无法证明上次点击只触发了跳转。核对所需字段后请用 browser_finish(status=blocked) 报告已读内容和这个限制，勿反复重读。'
+        }
         raw = JSON.stringify(result)
       }
       const siteTool = receiptToolName(call.name, result)

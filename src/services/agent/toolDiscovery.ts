@@ -132,6 +132,11 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (active) for (const name of collect(active.steps || [])) selected.add(name)
   // 继续当前流程所需的下一步随回执提供，避免为确认、监控收尾再跑一轮发现。
   if (session?.browserId) {
+    const typed = active?.steps?.at(-1)
+    if (typed?.name === 'browser_type' && typed.status === 'done') {
+      const receipt = parseToolArgs(typed.result || '')
+      if (receipt.ok && receipt.filled === true && receipt.searchField === true) selected.add('browser_press')
+    }
     const siteStep = [...(active?.steps || [])].reverse().find(step => siteTools.includes(step.name))
     if (siteStep?.status === 'done') {
       const receipt = parseToolArgs(siteStep.result || '')

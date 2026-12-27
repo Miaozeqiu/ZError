@@ -43,11 +43,38 @@ export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[]
   const requested = Boolean(goal && isReadOnlyReviewGoal(goal)
     && (/(?:浏览器|网页|页面|站点|网站|章节|本章|小节|本节)/.test(goal)
       || (browserId && !/(?:附件|本地|文件|题库)/.test(goal) && (/只读/.test(goal) || steps.some(step => step.name?.startsWith('browser_'))))))
+  const observation = requested ? reviewObservationId(goal, steps, browserId, url) : undefined
+  // Reading the child cannot retroactively attest the effect of an arbitrary
+  // script-driven click. Avoid prescribing another read after we have one.
+  const unknownPopup = requested && !observation && hasUnattestedPopupRead(steps, browserId, url)
   return {
     reviewRequested: requested,
     ...(deniedDocument(goal, steps, browserId, url) ? { accessDenied: true } : {}),
-    reviewObservationId: requested ? reviewObservationId(goal, steps, browserId, url) : undefined,
+    ...(unknownPopup ? { unattestedPopupRead: true } : {}),
+    reviewObservationId: observation,
   }
+}
+
+function hasUnattestedPopupRead(steps: ImportTaskStep[], browserId: string, url: string) {
+  let changed = false
+  const now = Date.now()
+  for (const step of steps) {
+    if (step.status !== 'done' || !step.result) continue
+    const click = step.name === 'browser_click' || step.name === 'browser_click_text'
+    if (!click && step.name !== 'browser_get_page') continue
+    try {
+      const r = JSON.parse(step.result)
+      if (click && r.ok === true && r.tabChanged) changed = !r.popupNavigation
+      // A successful browser_get_page is often the raw page without an ok
+      // property. Only the host adds the current observation identity.
+      if (!click && changed && browserId && url && typeof r.url === 'string' && r.url.split('#')[0] === url.split('#')[0] &&
+        r.observed_browser_id === browserId && (r.ok === true || (r.ok === undefined && typeof r.snapshot === 'string' && !!r.snapshot.trim())) &&
+        r.observation_id === step.id && Number.isFinite(r.observed_at) && r.observed_at <= now && now - r.observed_at <= 120_000 &&
+        !r.snapshotStale && !r.empty && !r.busy && !r.error && !r.requiresRefresh && !r.snapshotError && !r.denied &&
+        !r.resultUncertain && !r.loading && !r.pageLoadTimedOut && !r.pendingOperations?.length) return true
+    } catch { /* Lack of a valid receipt never grants completion. */ }
+  }
+  return false
 }
 
 // 只读复核不等于课程完成：本轮必须有宿主确认的当前页面证据，且未执行修改操作。
@@ -61,8 +88,28 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
   const awaitingLogin = new Set<string>()
   for (const step of steps) {
     if (step.kind !== 'tool' || step.name === 'browser_finish') continue
-    if (step.status !== 'done') return
     const name = step.name || ''
+    if (step.status === 'failed') {
+      // A transient read failure or an explicitly undelivered locator
+      // cannot prove anything. Require a new observation, but keep the
+      // entire review blocked for denials and uncertain effects.
+      try {
+        const failed = JSON.parse(step.result || '{}')
+        if (failed.ok !== false || failed.denied || failed.resultUncertain || failed.userTakeover ||
+          failed.clickDispatched || failed.dispatched === true || failed.tabChanged || failed.navigated ||
+          failed.challenge || failed.captcha || failed.pendingOperations?.length) return
+        const missed = name === 'browser_click' && failed.dispatched === false &&
+          ['not_found', 'covered', 'stale', 'ambiguous'].includes(failed.reason)
+        const unread = name === 'browser_get_page' &&
+          (failed.recovery?.code === 'network' || failed.reason === 'timeout')
+        const waited = name === 'browser_wait' && failed.reason === 'timeout' && !JSON.parse(step.arguments || '{}').fn
+        if (!missed && !unread && !waited) return
+        if (popup) popup.read = false
+        latest = undefined
+        continue
+      } catch { return }
+    }
+    if (step.status !== 'done') return
     if (auxiliary.test(name)) continue
     try {
       const result = JSON.parse(step.result || '{}')

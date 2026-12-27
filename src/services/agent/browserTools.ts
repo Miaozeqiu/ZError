@@ -217,7 +217,8 @@ export const executeBrowserTool = async (input: {
   }
 
   const toolCtx = {
-    name, args, browserId, sessionId, signal: input.signal, wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
+    name, args, browserId, sessionId, signal: input.signal, currentBrowser: input.currentBrowser,
+    wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
     authorizeCheck: async (item: Record<string, unknown>, url: string) => {
       const { checkSubmission } = await import('./submitPolicy')
       const rejected = await checkSubmission({ ...input, args: item, url })
@@ -230,8 +231,15 @@ export const executeBrowserTool = async (input: {
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,
     resolveRefLocator, actOnBrowser, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, asObject,
     observeAfterClick: async (id: string, result: Parameters<typeof observeAfterClick>[1], from: string, frame?: string) => {
+      // Only clicks have a controller that verifies popup ownership and
+      // requires an observation on the new tab. Never replay the action.
+      const current = name === 'browser_click' || name === 'browser_click_text' ? input.currentBrowser : undefined
+      input.signal?.throwIfAborted()
+      if (current && current() !== id) return result
       const dialog = await currentBrowserDialog(browserId).catch(() => null)
-      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(id, result, from, frame, input.signal)
+      input.signal?.throwIfAborted()
+      if (current && current() !== id) return result
+      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(id, result, from, frame, input.signal, current)
     },
     rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,

@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { clickByLocator, fillByLocator } from './engine/act'
 import { clickLabelMatches } from './engine/clickFind'
 import { beginPageSnap, invalidatePageSnap, rememberPageSnap } from './engine/pageSnap'
+import { clearBrowserVerification } from './engine/verificationHandoff'
 import { publicRefs, rememberPageRefs, type PageRef } from './engine/refs'
 import { formatAriaSnapshot, readPageSnapshot } from './engine/snapshot'
 import { browserCapabilities } from './capabilities'
@@ -258,6 +259,7 @@ export const patchAppBrowser = (id: string, patch: Partial<Pick<AppBrowser, 'nam
 }
 
 const forgetPageState = (id: string) => {
+  clearBrowserVerification(id)
   invalidatePageSnap(id)
   rememberPageRefs(id, [])
   loadPhase.delete(id)
@@ -517,13 +519,17 @@ export const clickBrowserText = async (id: string, text: string) => {
   const claimed = await claimClickText(id, want)
   if (claimed) return claimed
   try {
-    const acted = await act(id, { op: 'click', at: { by: 'text', value: want } })
+    // Preserve the native preflight receipt. The generic act projection
+    // discards dispatched=false and makes an ambiguous label look submitted.
+    const acted = await clickByLocator(id, { by: 'text', value: want })
     const got = String(acted.text || '')
     if (acted.ok && (clickLabelMatches(want, got) || !got)) return { ok: true, text: got || want, via: 'cdp' }
     if (acted.ok && got) return { ok: false, error: `点到的是「${got}」，不是「${want}」`, text: got }
     const err = acted.error ? String(acted.error) : ''
     if (err.includes('点到的是')) return { ok: false, error: err, text: got }
-    return { ok: false, error: err || `没有找到「${want}」`, text: got }
+    return { ok: false, error: err || `没有找到「${want}」`, text: got,
+      ...(acted.dispatched != null ? { dispatched: acted.dispatched } : {}),
+      ...(acted.reason === 'ambiguous' ? { reason: acted.reason } : {}) }
   } catch (error) {
     return { ok: false, error: String((error as Error)?.message || error || `没有找到「${want}」`) }
   }
