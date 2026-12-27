@@ -13,6 +13,25 @@ const waiting = (row: Record<string, unknown>) => (
   || ['waiting', 'pending', 'loading', 'playing', 'watching'].includes(String(row.status))
 )
 
+// Count only full, expired waits followed by a fresh, still-busy read.
+// A new tab, document, visible change or other browser action starts over.
+export const createPendingPageLimit = () => {
+  let previous = '', count = 0
+  return (name: string, page: Record<string, any>, browserId: string, revision: number) => {
+    if (!name.startsWith('browser_') || name === 'browser_todo' || name === 'browser_run_status') return false
+    if (name !== 'browser_get_page' || !browserId || !page.url || page.pageLoadTimedOut !== true || !page.busy ||
+      page.error || page.denied || page.captcha || page.protectedSnapshot || page.snapshotStale || page.ok === false) {
+      previous = ''
+      return false
+    }
+    const key = fingerprint(JSON.stringify([browserId, revision, page.url, page.frameId, page.loaderId,
+      String(page.snapshot || '').replace(/\[ref=e\d+\]/g, '[ref]')]))
+    count = key === previous ? count + 1 : 1
+    previous = key
+    return count >= 3
+  }
+}
+
 // A click, a page read and a scroll may all return the same visible content.
 // This comparison never authorizes replay, verifies a write or blocks a read.
 export const createSnapshotProgress = () => {

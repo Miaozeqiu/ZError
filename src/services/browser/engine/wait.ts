@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { readBrowserPage } from '../appBrowser'
+import { browserCapabilities } from '../capabilities'
 import { asObject, evalBrowserView, evalBrowserViewInFrame, evalBrowserViewMainIdle, waitMs } from '../eval'
 import { callProtocol } from '../protocol'
 import { probeOnBrowser } from './act'
@@ -108,34 +109,55 @@ const visibleBusy = `(function(){
 })()`
 
 const pageReady = async (id: string, checkBusy = false) => {
-  const raw = await evalBrowserView(id, `(function(){ return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: ${checkBusy ? visibleBusy : 'false'} }; })()`).catch(() => null)
-  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string; busy?: boolean }
+  const raw = await evalBrowserView(id, `(function(){
+    var busy = ${checkBusy ? visibleBusy : 'false'};
+    return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: busy,
+      needsPaint: busy && document.visibilityState === 'hidden' &&
+        !document.querySelector('input[type="password"], video, audio, [autocomplete="one-time-code"]') };
+  })()`).catch(() => null)
+  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string; busy?: boolean; needsPaint?: boolean }
   return { ready: false, url: '' }
 }
 
 export const waitForNavigation = async (
   id: string,
-  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean; signal?: AbortSignal; currentBrowser?: () => string },
+  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean | 'pending'; signal?: AbortSignal; currentBrowser?: () => string },
 ) => {
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? WAIT_TIMEOUT_MS))
   const started = Date.now()
   const from = String(input.from || '').split('#')[0]
   const expect = String(input.expect || '').trim()
-  let url = await pageUrl(id)
+  let url = input.settleBusy === 'pending' ? from : await pageUrl(id)
   let sawUnready = false
-  let waitingForContent = false
+  let waitingForContent = input.settleBusy === 'pending'
+  let triedPaint = false
   const busyLimit = Math.max(timeout, 6000)
   while (Date.now() - started < (waitingForContent ? busyLimit : timeout)) {
     input.signal?.throwIfAborted()
     if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
-    const ready = await pageReady(id, input.settleBusy)
+    const ready = await pageReady(id, Boolean(input.settleBusy))
     input.signal?.throwIfAborted()
     if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
     url = ready.url || await pageUrl(id)
     const bare = url.split('#')[0]
-    if (input.settleBusy && ready.busy === true && bare === from) {
+    // A new route may already be interactive while its list is loading.
+    // Only a fresh snapshot can confirm the contents, never the URL change.
+    if (input.settleBusy && ready.busy === true) {
       waitingForContent = true
-      await waitMs(300)
+      // A hidden WebView2 may stop at the first animation frame. Give a
+      // stalled page one chance to paint, then still require a fresh read.
+      if (!triedPaint && ready.ready && ready.needsPaint && ready.url && /^https?:\/\//i.test(ready.url)
+        && Date.now() - started >= 300) {
+        triedPaint = true
+        const { renderPending } = await browserCapabilities()
+        input.signal?.throwIfAborted()
+        if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
+        if (renderPending) {
+          await callProtocol(id, 'render_pending', { url: ready.url }).catch(() => null)
+          continue
+        }
+      }
+      await waitMs(Date.now() - started < 2400 ? 300 : 600)
       continue
     }
     if (waitingForContent && ready.ready && ready.busy === false) {
@@ -396,7 +418,9 @@ export const attachActionSnapshot = async <T extends ActResult>(
       hint: [
         result.hint,
         denied ? ACCESS_DENIED_HINT : '',
-        clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
+        clip.completeDates && !busy && !denied && !page.snapshot?.includes('部分正文已省略')
+          ? `原快照中带标题和截止日期的 ${clip.completeDates} 行均已保留。仅查询这些字段时按原文回答，不必滚动或重读。其他分页和未加载内容未知。`
+          : clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
         busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : '',
       ].filter(Boolean).join(' ') || result.hint,
     }

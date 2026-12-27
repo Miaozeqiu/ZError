@@ -77,6 +77,20 @@ describe('网页中的可见正文', () => {
     expect(findInSnapshot(text, 'K-517').hits[0]).toMatchObject({ text: '- text "教室号 K-517"' })
   })
 
+  it('长按钮名截到分钟时从可见正文补全日期，定位名不变且不读表单或其他尾文', () => {
+    const label = '12医学伦理学线上线下混合式学习反馈调查 截止时间：2025/12/07 23:00'
+    const prefix = label.slice(0, 40)
+    expect(prefix).toMatch(/23:$/)
+    const { refs, text } = snapshot('<button>' + label + '尾文</button><button>' + label +
+      '<input value="隐私"></button><button>' + '普通文字'.repeat(14) + '</button>')
+    expect(refs[0]).toMatchObject({ id: 'e1', name: prefix, context: label })
+    expect(refs[1].context).toBeUndefined()
+    expect(refs.at(-1)?.context).toBeUndefined()
+    expect(text).toContain('context="' + label + '"')
+    expect(text).not.toContain('尾文')
+    expect(JSON.stringify(refs[0].locator)).not.toContain('23:00')
+  })
+
   it('同名链接附带同行校区，不改变定位、权限名称或引用编号', () => {
     const { refs, text } = snapshot(`<table>
       <tr><td><a href="/a">导论</a></td><td>北校区</td><td>周三</td></tr>

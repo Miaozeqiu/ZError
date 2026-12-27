@@ -3,7 +3,7 @@ import { experienceHostForPage } from '../websiteRepository'
 import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
 import { ACCESS_DENIED_HINT } from '../../browser/engine/pageSnap'
 
-import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS } from '../../browser/engine'
+import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS, waitForNavigation } from '../../browser/engine'
 
 export const handleNavTools = async (ctx: Record<string, any>): Promise<string | null> => {
   const {
@@ -89,6 +89,23 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
           if (staleTab()) return changed()
         }
       }
+      // A new tab can have a complete document and navigation controls long
+      // before its body arrives. Probe only readiness, then read once more.
+      let pageLoadTimedOut: true | undefined
+      if (page?.busy === true && !page.error && !page.snapshotStale && !page.protectedSnapshot &&
+        !page.captcha && !page.denied && !(page.httpStatus >= 400) && /^https?:\/\//i.test(page.url || url)) {
+        if (staleTab()) return changed()
+        const from = page.url || url
+        const settled = await waitForNavigation(browserId, { from, settleBusy: 'pending', timeout: 8000,
+          signal: ctx.signal, currentBrowser: ctx.currentBrowser })
+        ctx.signal?.throwIfAborted()
+        if (staleTab()) return changed()
+        page = await readBrowserPage(browserId, { maxFrames: 8 })
+        ctx.signal?.throwIfAborted()
+        if (staleTab()) return changed()
+        if (settled.reason === 'timeout' && page?.url === from && page.busy && !page.error && !page.snapshotStale &&
+          !page.protectedSnapshot && !page.captcha && !page.denied && !(page.httpStatus >= 400)) pageLoadTimedOut = true
+      }
       if (page == null || !Object.keys(page).length) {
         return JSON.stringify({
           error: '页面读取失败',
@@ -127,6 +144,8 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         return JSON.stringify({
           url: here,
           empty: true,
+          busy: page.busy || undefined,
+          pageLoadTimedOut,
           jumping: false,
           iframes: page.iframes,
           frames: page.frames,
@@ -147,10 +166,13 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         : undefined
       return JSON.stringify({
         ...page,
+        pageLoadTimedOut: pageLoadTimedOut || page.pageLoadTimedOut,
         page: siteGraphNodeForUrl(graphUrl)?.title || '',
         frame: graphUrl !== url ? graphUrl : preferred?.url || undefined,
         hint: [
           page.httpStatus === 403 ? ACCESS_DENIED_HINT : undefined,
+          page.busy && !page.captcha && !page.protectedSnapshot && !page.denied && !(page.httpStatus >= 400)
+            ? '已等待正文，页面仍在加载，不能据此判空或确认完成。不要重放操作或连续读页。可用 browser_screenshot 核对可见入口，仍无正文就说明限制。' : undefined,
           navigation.isShell(nodeId, graphUrl) ? navigation.shellHint : undefined,
           wantHw ? navigation.homeworkHint : undefined,
           frameHint,
@@ -159,6 +181,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         ].filter(Boolean).join(' ') || undefined,
       })
     } catch (error) {
+      ctx.signal?.throwIfAborted()
       const message = error instanceof Error ? error.message : String(error)
       return JSON.stringify({
         error: message || '页面读取失败',
@@ -335,11 +358,12 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       url: snap.url,
       query,
       hits: found.hits,
+      unmatchedInSnapshot: found.unmatchedInSnapshot,
       domHits: domHits.length ? domHits : undefined,
-      hint: found.hits.length
-        ? undefined
-        : domHits.length
-          ? '快照里没有这句，页面上有。用 browser_click_text 点 text，同文案用 nth。'
+      hint: domHits.length
+        ? '快照里没有这句，页面上有。用 browser_click_text 点 text，同文案用 nth。'
+        : found.unmatchedInSnapshot?.length || !found.hits.length
+          ? '未命中的内容已查过当前完整快照，包括动作回执省略的行。只说明本页未见，不能据此判断未加载内容。不必原样反复查找或滚动。'
           : undefined,
     })
   }

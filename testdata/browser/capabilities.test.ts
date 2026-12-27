@@ -16,6 +16,12 @@ it('uses and caches backend capabilities independently of the engine label', asy
   expect(invoke).toHaveBeenCalledExactlyOnceWith('browser_capabilities')
 })
 
+it('only enables a hidden render when the host offers it explicitly', async () => {
+  invoke.mockResolvedValue({ renderPending: true })
+  const { browserCapabilities } = await import('../../src/services/browser/capabilities')
+  expect((await browserCapabilities()).renderPending).toBe(true)
+})
+
 it('keeps operations disabled on query failure and retries when the backend recovers', async () => {
   invoke.mockRejectedValueOnce(new Error('IPC unavailable')).mockResolvedValueOnce({ secureFill: true })
   const { browserCapabilities } = await import('../../src/services/browser/capabilities')

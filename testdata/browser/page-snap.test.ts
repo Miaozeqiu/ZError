@@ -10,6 +10,23 @@ describe('page snapshot cache', () => {
     expect(clip.text.split('\n').length).toBeLessThanOrEqual(80)
   })
 
+  it('保留末尾的带日期记录和标题，不把时间标签当作额外任务，仍遵循行数上限', () => {
+    const lines = Array.from({ length: 36 }, (_, i) => `- link "导航${i}" [ref=e${i + 1}]`)
+    for (let n = 1; n <= 26; n++) {
+      if (n % 2) lines.push(`- heading "第${n}组"`)
+      lines.push(`- button "${n}作业 截止时间：2025/12/07 23:00" [ref=e${100 + n}]`,
+        `- button "展开详情" [ref=e${200 + n}]`)
+    }
+    lines.push('- button "截止时间：2025/12/07 23:00" [ref=e300]')
+    const clip = clipSnapshot(lines.join('\n'))
+    expect(clip).toMatchObject({ truncated: true, completeDates: 26 })
+    expect(clip.text.split('\n')).toHaveLength(80)
+    expect(clip.text).toContain('26作业 截止时间：2025/12/07 23:00')
+    expect(clip.text).toContain('第25组')
+    expect(clip.text.indexOf('第25组')).toBeLessThan(clip.text.indexOf('26作业'))
+    expect(clipSnapshot(lines.join('\n'), 20).completeDates).toBeUndefined()
+  })
+
   it('video 行排在目录和页脚前面', () => {
     const lines = [
       ...Array.from({ length: 90 }, (_, index) => `- link "页脚${index}" [ref=e${index}]`),
@@ -35,6 +52,18 @@ describe('page snapshot cache', () => {
     expect(found.hits[0].ref).toBe('e3')
     expect(found.hits[0].context).toContain('高等数学')
     expect(found.hits[0].context).toContain('下一页')
+  })
+
+  it('数字查询不误命中控件编号，合查标注没出现的字段，仍可显式查 ref', () => {
+    const banner = '- button "开通会员" [ref=e13]'
+    const text = [banner, '- button "第12项 截止时间：2025/12/07" [ref=e113]'].join('\n')
+    expect(findInSnapshot(text, '13').hits).toHaveLength(0)
+    const result = findInSnapshot(text, '13|知识图谱|期末|截止时间', true)
+    expect(result.hits.map(hit => hit.line)).toEqual([2])
+    expect(result.unmatchedInSnapshot).toEqual(['13', '知识图谱', '期末'])
+    expect(findInSnapshot(text, 'e13').hits[0].ref).toBe('e13')
+    expect(findInSnapshot(text, 'ref=e13', true).hits[0].ref).toBe('e13')
+    expect(findInSnapshot(text + '\n- button "第13项" [ref=e30]', '13').hits[0].ref).toBe('e30')
   })
 
   it('同页合查保留每个词的首个匹配，按页面顺序去重，最多八行', () => {

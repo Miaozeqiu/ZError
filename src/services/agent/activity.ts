@@ -94,7 +94,7 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
           ? `填写了，框里已有内容`
           : args?.selector ? `填写了 ${args.selector}` : '填写了输入框',
     ],
-    browser_scroll: ['正在滚动', '滚动失败', '滚动了页面'],
+    browser_scroll: ['正在滚动', '滚动失败', extra?.scrolled === false ? '滚动目标没有移动' : '滚动了页面'],
     browser_eval: ['正在执行脚本', '执行脚本失败', '在网页上执行了脚本'],
     browser_screenshot: ['正在截图', '截图失败', '拍了当前页'],
     browser_decode_chaoxing_font: ['正在读取混淆文字', '读取混淆文字失败', '读取了混淆文字'],

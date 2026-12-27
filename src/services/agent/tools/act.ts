@@ -72,7 +72,10 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const params = action === 'scroll' ? { x: delta(args.horizontal, 0), y: delta(args.amount, args.horizontal == null ? 600 : 0) }
       : action === 'drag' ? { mode: args.mode === 'pointer' ? 'pointer' : 'html' } : { value: args.value, values: args.values }
     const result = await ctx.runElementAction(browserId, action, params, locator, other)
-    return observedJson(browserId, result, locator?.frameId || locator?.frame || locator?.framePath)
+    const stationary = action === 'scroll' && result.ok === true && result.deltaX === 0 && result.deltaY === 0
+    const receipt = stationary ? { ...result, scrolled: false,
+      hint: '滚动目标没有移动。快照也包含已加载的屏外内容，不要反复滚动。查缺项用 browser_find；确需滚动时核对实际滚动容器。' } : result
+    return observedJson(browserId, receipt, locator?.frameId || locator?.frame || locator?.framePath)
   }
   if (name === 'browser_set_checked') {
     const from = await currentUrl(browserId)

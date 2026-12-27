@@ -150,6 +150,50 @@ describe('same task completion through the real chat loop and model runner', () 
     const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
     expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
   })
+  it('正文变化重新计数，同页连续三次等待超时后暂停，不让模型反复重读', async () => {
+    await init()
+    for (let i = 1; i <= 5; i++) {
+      api.execute.mockResolvedValueOnce(JSON.stringify({ url: 'https://example.test/list',
+        snapshot: (i < 3 ? '准备中' : '入口已显示') + ' [ref=e' + i + ']', busy: true, pageLoadTimedOut: true }))
+      api.fetch.mockResolvedValueOnce(tool('browser_get_page', 'read-' + i))
+    }
+    const pending = send('只读目录的正文，加载失败就告诉我')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const answer = store.activeChat.value!.messages.at(-1)!
+    expect(api.fetch).toHaveBeenCalledTimes(5)
+    expect(api.execute).toHaveBeenCalledTimes(5)
+    expect(answer.run?.status).toBe('blocked')
+    expect(answer.content).toContain('连续三次等待')
+    expect(answer.steps.every(step => step.name === 'browser_get_page' && step.status === 'done')).toBe(true)
+  })
+  it.each([false, true])('在流式展示、收尾和存档前核对网页日期，不新增操作或请求 (模型主动收尾 %s)', async explicit => {
+    await init()
+    const url = 'https://example.test/list'
+    const source = '项目甲 截止时间：2025/12/07 23:00'
+    const wrong = '项目甲的截止时间为 2025/12/14 23:00'
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, url, snapshot: source }))
+    api.fetch.mockResolvedValueOnce(tool('browser_navigate', 'open', { url }))
+    if (explicit) api.fetch.mockResolvedValueOnce(tool('browser_finish', 'receipt', { status: 'done', summary: wrong }))
+    const visible: string[] = []
+    api.fetch.mockResolvedValueOnce((async function* () {
+      for (const content of ['已查看清单。\n', '项目甲的截止时间为 2025/12/', '14 23:00']) {
+        yield { content }
+        await vi.advanceTimersByTimeAsync(20)
+        visible.push(store.activeChat.value!.messages.at(-1)?.content || '')
+      }
+    })())
+    const task = send('打开项目列表并告诉我截止日期')
+    await vi.advanceTimersByTimeAsync(0); await task
+    const answer = store.activeChat.value!.messages.at(-1)!
+    expect(answer.status).toBe('done')
+    expect(answer.content).toContain('2025/12/07 23:00')
+    expect(visible[0]).toContain('已查看清单')
+    expect(visible.join('')).not.toContain('2025/12/14')
+    expect(JSON.stringify([answer.content, answer.steps, answer.transcript])).not.toContain('12/14')
+    expect(answer.steps.map(step => step.name)).toEqual(['browser_navigate', 'browser_finish'])
+    expect(JSON.parse(answer.steps[1].result!).summary).toContain('2025/12/07 23:00')
+    expect(api.fetch).toHaveBeenCalledTimes(explicit ? 3 : 2)
+  })
   it('首页只提供已安装网站的浏览地址，导航后即移除提示并使用实时站点工具', async () => {
     await init()
     const repository = await import('../../src/services/agent/websiteRepository')

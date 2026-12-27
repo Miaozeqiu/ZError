@@ -156,6 +156,50 @@ describe('动作回执的实际观测', () => {
     }
   })
 
+  it('已跳到新地址但列表仍忙时等正文到达，不误报同页更新', async () => {
+    prepare()
+    const url = 'https://example.com/list'
+    let checks = 0
+    evaluate.mockImplementation(async (_id: string, script: string) => script.includes('document.readyState')
+      ? { url, ready: true, busy: ++checks < 6 } : '')
+    read.mockImplementation(async () => ({ url, snapshot: checks < 6 ? '加载中' : '- item "完整列表"' }))
+    const result = await observeAfterClick('observation', { ok: true }, 'https://example.com')
+    expect(result).toMatchObject({ navigated: true, snapshot: '- item "完整列表"' })
+    expect(result.busyCleared).toBeUndefined()
+    expect(checks).toBe(6)
+    expect(read).toHaveBeenCalledOnce()
+  })
+  it('主动读页已知加载中时，首次探测已经就绪就立即返回，无需再次跳转', async () => {
+    prepare()
+    evaluate.mockResolvedValue({ url: 'https://example.com', ready: true, busy: false })
+    expect((await waitForNavigation('observation', { from: 'https://example.com', settleBusy: 'pending' })).ok).toBe(true)
+    expect(evaluate).toHaveBeenCalledOnce()
+    expect(invoke).not.toHaveBeenCalled()
+  })
+  it.each([true, false])('隐藏且忙碌的文档只请求一次原生渲染，仍以新探测为准，渲染调用成功 %s', async ok => {
+    prepare()
+    const url = 'https://example.com/list'
+    let reads = 0
+    evaluate.mockImplementation(async () => ({ url, ready: true, needsPaint: true, busy: ++reads < 6 }))
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'browser_capabilities') return { renderPending: true }
+      if (!ok) throw new Error('render unavailable')
+      return { ok: true }
+    })
+    const result = await waitForNavigation('observation', { from: url, settleBusy: 'pending' })
+    expect(result).toMatchObject({ ok: true, busyCleared: true })
+    expect(reads).toBe(6)
+    const operations = invoke.mock.calls.filter(([command]) => command !== 'browser_capabilities')
+    expect(operations).toEqual([['browser_protocol', expect.objectContaining({ id: 'observation', op: 'render_pending', args: { url } })]])
+  })
+  it('前台页面和不适用的页面不申请隐藏渲染', async () => {
+    prepare()
+    let busy = 3
+    const url = 'https://example.com/list'
+    evaluate.mockImplementation(async () => ({ url, ready: true, needsPaint: false, busy: --busy > 0 }))
+    await waitForNavigation('observation', { from: url, settleBusy: 'pending' })
+    expect(invoke).not.toHaveBeenCalled()
+  })
   it('同页点击后的加载状态消失后才读取一次正文，不重放点击', async () => {
     prepare()
     let checks = 0

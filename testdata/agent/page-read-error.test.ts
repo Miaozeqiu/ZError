@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { handleNavTools } from '../../src/services/agent/tools/nav'
+import * as engine from '../../src/services/browser/engine'
 
 // 只验证快照和页面通道，避免真实 Open 请求影响结果或测试耗时。
 vi.mock('../../src/services/agent/websiteRepository', () => ({
@@ -15,6 +16,47 @@ const base = () => ({
 })
 
 describe('页面读取与通道错误', () => {
+  const busy = { url: 'https://example.com/list', snapshot: '- status "" [busy]', busy: true, refs: [{ id: 'e1' }] }
+  it('有控件但列表仍加载中时等待信号并返回新快照，只重读一次', async () => {
+    const ready = vi.spyOn(engine, 'waitForNavigation').mockResolvedValueOnce({ ok: true, url: busy.url })
+    try {
+      const readBrowserPage = vi.fn().mockResolvedValueOnce(busy).mockResolvedValue({ url: busy.url, snapshot: '列表详情' })
+      const page = JSON.parse((await handleNavTools({ ...base(), readBrowserPage }))!)
+      expect(page.snapshot).toBe('列表详情')
+      expect(page.busy).toBeUndefined()
+      expect(ready).toHaveBeenCalledWith('tab', expect.objectContaining({ from: busy.url, settleBusy: 'pending' }))
+      expect(readBrowserPage).toHaveBeenCalledTimes(2)
+    } finally { ready.mockRestore() }
+  })
+  it('持续忙碌时保留真实状态和提示，取消或切换标签不能重读旧页', async () => {
+    const ready = vi.spyOn(engine, 'waitForNavigation').mockResolvedValue({ ok: true, url: busy.url, reason: 'timeout' })
+    try {
+      const readBrowserPage = vi.fn().mockResolvedValue(busy)
+      const ctx = { ...base(), readBrowserPage }
+      const page = JSON.parse((await handleNavTools(ctx))!)
+      expect(page).toMatchObject({ busy: true, pageLoadTimedOut: true, hint: expect.stringContaining('不能据此判空') })
+      expect(page.hint).toContain('不要重放操作或连续读页')
+      expect(readBrowserPage).toHaveBeenCalledTimes(2)
+      let active = 'tab'
+      ready.mockImplementationOnce(async () => { active = 'other'; return { ok: false, url: busy.url } })
+      expect(JSON.parse((await handleNavTools({ ...ctx, currentBrowser: () => active }))!)).toMatchObject({ ok: false, requiresRefresh: true })
+      const stop = new AbortController()
+      ready.mockImplementationOnce(async () => { stop.abort(); return { ok: false, url: busy.url } })
+      await expect(handleNavTools({ ...ctx, signal: stop.signal })).rejects.toMatchObject({ name: 'AbortError' })
+      expect(readBrowserPage).toHaveBeenCalledTimes(4)
+    } finally { ready.mockRestore() }
+  })
+  it('登录保护、读取异常和权限拒绝都不因加载标记触发再次读取', async () => {
+    const ready = vi.spyOn(engine, 'waitForNavigation')
+    try {
+      for (const flags of [{ protectedSnapshot: true }, { captcha: true }, { httpStatus: 403 }, { error: '页面失效' }]) {
+        const readBrowserPage = vi.fn().mockResolvedValue({ ...busy, ...flags })
+        await handleNavTools({ ...base(), readBrowserPage })
+        expect(readBrowserPage).toHaveBeenCalledOnce()
+      }
+      expect(ready).not.toHaveBeenCalled()
+    } finally { ready.mockRestore() }
+  })
   it('新标签从空文档过渡到空壳后，单次读取返回实际页面和页面图谱', async () => {
     const url = 'https://example.com/course'
     const readBrowserPage = vi.fn()

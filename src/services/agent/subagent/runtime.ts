@@ -13,6 +13,7 @@ import { watch } from 'vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../chatLogin'
 import { pendingAgentApproval } from '../agentApproval'
 import { createRunController } from '../core/controller'
+import { createPendingPageLimit } from '../core/readProgress'
 import { taskStateContext } from '../core/taskContext'
 import { requestsLogin } from '../taskGoals'
 import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
@@ -177,6 +178,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   let siteActionFailures = 0
   let agreementDeclined = false
   let browserBlock: { reason: 'page_load_timeout' | 'task_blocked'; summary: string } | undefined
+  const pendingPageLimit = createPendingPageLimit()
   let acceptedSummary: string | undefined
   let skippedRounds = 0
   let receiptReply: string | undefined
@@ -419,6 +421,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         } else result = await dispatch()
         const receipt = parseToolArgs(result)
         if (receipt.reason === 'agreement_declined') agreementDeclined = true
+        if (pendingPageLimit(call.name, receipt, liveSession(parentSessionId || sessionId)?.browserId || '',
+          browserControlRevision(parentSessionId || sessionId))) {
+          browserBlock = { reason: 'page_load_timeout',
+            summary: '连续三次等待后，网页仍在加载，页面内容没有变化。已暂停重复读取，尚未核实的内容无法确认。页面加载完成后可以说“继续”。' }
+        }
         if (isWebsiteRuntimeToolName(call.name) || resumesWebsiteWorkflow) {
           const site = toolReceipt(receipt).result
           const timedOut = receipt.ok === false && receipt.reason === 'website_tool_timeout'
@@ -609,6 +616,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     if (abort.signal.aborted) {
       return { text: liveContent(), aborted: true }
     }
+    flushStreamHold()
     const liveNow = liveMessage()?.content || ''
     const enforcedReply = browserBlock?.summary || receiptReply || limitReply
     const assistantContent = enforcedReply ? joinRound(enforcedReply) : quietLogin ? stripMarks(finalText) : visibleText(liveNow)

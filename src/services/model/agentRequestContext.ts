@@ -1,11 +1,9 @@
 import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
 import { estimateImageTokens } from './imageBudget'
 import { projectToolResult } from './toolResultProjection'
+import { PAGE_TOOLS, retainPageExcerpts } from './browserEvidence'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
-const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_hover', 'browser_type',
-  'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework',
-  'browser_select_option', 'browser_scroll', 'browser_drag', 'browser_upload'])
 
 export const estimateRequestTextTokens = estimateTextTokens
 export const isToolImageMessage = (message: any) => message?.__agentToolImage === true
@@ -255,11 +253,23 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     return message
   })
   // Remove duplicate snapshots before deciding whether older receipts need trimming.
-  const unique = deduplicatePageSnapshots(next.slice())
-  if (estimateContextTokens(unique) <= budget) return unique
-  // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
-  next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
-    ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
-    : message)
-  return deduplicatePageSnapshots(priorTurn ? archiveOlderToolBatches(next, budget) : next)
+  let unique = deduplicatePageSnapshots(next.slice())
+  let tokens = estimateContextTokens(unique)
+  if (tokens > budget) {
+    // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
+    next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
+      ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
+      : message)
+    if (priorTurn) return deduplicatePageSnapshots(archiveOlderToolBatches(next, budget))
+    unique = deduplicatePageSnapshots(next)
+    tokens = estimateContextTokens(unique)
+  }
+  if (priorTurn || pages.length === 0 || tokens >= budget) return unique
+  let start = messages.length - 1
+  while (start >= 0) {
+    const row = messages[start]
+    if (row.role === 'user' && !image(row) && row.__agentContinuation !== true) break
+    start--
+  }
+  return retainPageExcerpts(messages, pages.filter(index => index > start), unique, budget - tokens)
 }

@@ -922,6 +922,7 @@ pub fn browser_capabilities() -> serde_json::Value {
     "nativeAppKitHover": cfg!(target_os = "macos") && !cef,
     "snapshotViaScript": !cef,
     "scriptFrameIdentities": cfg!(windows),
+    "renderPending": cfg!(windows),
     "pageScriptActions": !cef,
     "cdpInput": cfg!(windows),
   })
@@ -1387,6 +1388,22 @@ async fn dispatch_browser_protocol(
   #[cfg(windows)]
   match op.as_str() {
     "native_input" => return crate::webview2_input::dispatch(&app,&id,&args).await,
+    // Hidden WebView2 tabs can defer the first body paint indefinitely.
+    // Lease the renderer only, with the same ownership and secret guards
+    // as a screenshot. No pixels, input, focus or HWND changes are needed.
+    "render_pending" => {
+      let _operation = crate::webview2_secrets::lock(&id).await;
+      crate::secret_browser::guard(&app, &id).await?;
+      let view = find_browser(&app, &id)?;
+      let url = view.url().map_err(|e| e.to_string())?;
+      if !matches!(url.scheme(), "http" | "https") || args["url"].as_str() != Some(url.as_str()) {
+        return Ok(serde_json::json!({"ok":false, "requiresRefresh":true}));
+      }
+      if let Some(_render) = crate::webview2::enable_render(&view).await? {
+        tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+      }
+      return Ok(serde_json::json!({"ok":true}));
+    }
     "login_frame" => return crate::webview2_secrets::login_frame::dispatch(&app,&id,&args).await,
     "press" => return crate::webview2_input::press(&app,&id,args["key"].as_str().unwrap_or(""), crate::browser_keys::modifiers(&args["modifiers"])?).await,
     _ => (),

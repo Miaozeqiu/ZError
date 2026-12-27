@@ -75,22 +75,33 @@ const lineRank = (line: string) => {
   return 5
 }
 
+// Keep dated entries together with their headings before spending the line
+// limit on generic buttons. Do not count bare time labels as additional rows.
+const datedEntry = /^\s*- (?:button|link|item|row|text|treeitem|listitem) "[^"\n]{1,120}?(?:截止|到期|deadline|due\b)[^"\n]{0,20}\d{4}[年./-]\d{1,2}[月./-]\d{1,2}/i
+
 export const clipSnapshot = (text: string, limit = SNAP_LINE_LIMIT) => {
   const lines = String(text || '').split('\n').filter((line, index, all) => line || index < all.length - 1)
+  const dated = lines.length > limit ? lines.filter(line => datedEntry.test(line)).length : 0
   const ranked = lines
-    .map((line, index) => ({ line, index, rank: lineRank(line) }))
+    .map((line, index) => {
+      const rank = lineRank(line)
+      const priority = dated && datedEntry.test(line) ? 3 : dated && /^\s*- heading\b/.test(line) ? 4 : rank
+      return { line, index, rank: Math.min(rank, priority) }
+    })
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
   const truncated = ranked.length > limit
   const selected = ranked.slice(0, truncated ? Math.max(1, limit - 1) : ranked.length)
   // Preserve the association between a frame heading and its own content.
-  if (lines.some(line => /^\s*(?:- (?:iframe|item|row|text|graphic)\b|# frame\b)/.test(line))) selected.sort((a, b) => a.index - b.index)
+  if (dated || lines.some(line => /^\s*(?:- (?:iframe|item|row|text|graphic)\b|# frame\b)/.test(line))) selected.sort((a, b) => a.index - b.index)
   const kept = selected.map(item => item.line)
   if (!truncated) return { text: kept.join('\n'), truncated: false }
   const omittedTree = ranked.slice(kept.length).filter(item => /^\s*- treeitem\b/.test(item.line)).length
   const note = omittedTree > 0
     ? `省略了 ${omittedTree} 个 treeitem，用 browser_find 查`
     : `省略了 ${ranked.length - kept.length} 行，用 browser_find 查`
-  return { text: [...kept, note].join('\n'), truncated: true }
+  const completeDates = dated && kept.filter(line => datedEntry.test(line)).length === dated ? dated : undefined
+  const omission = completeDates && !omittedTree ? `省略了 ${ranked.length - kept.length} 行其他内容` : note
+  return { text: [...kept, omission].join('\n'), truncated: true, completeDates }
 }
 
 export type SnapHit = {
@@ -100,10 +111,17 @@ export type SnapHit = {
   ref?: string
 }
 
-export const findInSnapshot = (snapshot: string, query: string, regex = false) => {
+type SnapshotSearch = { hits: SnapHit[]; error?: string; unmatchedInSnapshot?: string[] }
+
+export const findInSnapshot = (snapshot: string, query: string, regex = false): SnapshotSearch => {
   const needle = String(query || '').trim()
   if (!needle) return { error: '缺少 query' as const, hits: [] as SnapHit[] }
   const lines = String(snapshot || '').split('\n')
+  // A search for a chapter, price or room number must not match the
+  // synthetic e-number on an unrelated control. Explicit ref lookups work.
+  const searchable = /\d/.test(needle) && !/ref\s*=|\be\d+\b/i.test(needle)
+    ? lines.map(line => line.replace(/\[ref=e\d+\]/gi, ' ')) : lines
+  const unmatchedInSnapshot: string[] = []
   let test: (line: string) => boolean
   const selected = new Set<number>()
   if (regex) {
@@ -118,8 +136,9 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false) =
       if (!flags.includes('y') && terms.length > 1 && terms.length <= 8 && terms.every(t => /^[\p{L}\p{N} _-]{1,64}$/u.test(t))) {
         for (const term of terms) {
           const word = new RegExp(term, flags.replace('g', ''))
-          const index = lines.findIndex(line => word.test(line))
+          const index = searchable.findIndex(line => word.test(line))
           if (index !== -1) selected.add(index)
+          else unmatchedInSnapshot.push(term)
         }
       }
       test = (line) => {
@@ -135,7 +154,7 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false) =
   }
   const hits: SnapHit[] = []
   for (let i = 0; i < lines.length && selected.size < 8; i++) {
-    if (test(lines[i])) selected.add(i)
+    if (test(searchable[i])) selected.add(i)
   }
   for (const i of [...selected].sort((a, b) => a - b)) {
     const start = Math.max(0, i - 2)
@@ -148,7 +167,7 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false) =
       ...(ref ? { ref } : {}),
     })
   }
-  return { hits }
+  return { hits, ...(unmatchedInSnapshot.length ? { unmatchedInSnapshot } : {}) }
 }
 
 export const actionSnapBudgetMs = () => ACTION_SNAP_MS

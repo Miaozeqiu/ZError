@@ -181,6 +181,21 @@ function __zeSemanticText(doc, path, controls, budget) {
           }
           if (controls.has(n)) {
             if (!row) flush();
+            // The 40-character locator label may end in the middle of a
+            // visible timestamp. Keep the complete date as row context only.
+            const ref = controls.get(n);
+            if (ref.name?.length === 40 && (ref.role === 'button' || ref.role === 'link') &&
+                !n.matches(skip) && !n.querySelector(skip) && !n.shadowRoot && __zePainted(n)) {
+              const label = String(n.innerText ?? (n.childElementCount ? '' : n.textContent)).replace(/\s+/g, ' ').trim();
+              if (label.startsWith(ref.name) && label.length > ref.name.length) {
+                const stamp = /\d{4}[年./-]\d{1,2}[月./-]\d{1,2}日?(?:[ T]\d{1,2}[:：]\d{2})?/.exec(label.slice(0, 80));
+                if (stamp && stamp.index < ref.name.length && stamp.index + stamp[0].length > ref.name.length) {
+                  const context = label.slice(0, stamp.index + stamp[0].length);
+                  if (context.length <= remaining) { ref.context = context; charge(context.length); }
+                  else budget.truncated = true;
+                }
+              }
+            }
             if (n.assignedSlot) {
               const index = anchors.findIndex(([node]) => node === n);
               cursor = Math.max(cursor, index + 1);
