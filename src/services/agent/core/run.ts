@@ -91,12 +91,14 @@ export const assertBudget = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN
 }
 export const browserMutation = (name: string) => /^browser_(package_act|click|click_text|hover|set_checked|type|press|navigate|reload|go_back|go_forward|home_shortcuts|open_tab|close_tab|scroll|select_option|drag|upload)$/.test(name)
 export const observationTool = (name: string) => /^browser_site_[a-z0-9_]+__[a-z][a-z0-9_]{0,23}$/.test(name) || /^(browser_package_read|browser_get_page|browser_screenshot)$/.test(name)
+export const OPERATION_EVIDENCE_TTL_MS = 120_000
 export const verifyOperation = (run: RunCheckpoint, id: string, browserId: string, outcome: string, evidenceId: string) => {
-  const op = run.operations.find(item => item.id === id && (item.state === 'pending' || item.state === 'uncertain'))
+  if (run.needsObservation || run.operations.some(item => item.state === 'pending')) return false
+  const op = run.operations.find(item => item.id === id && item.state === 'uncertain')
   const seen = run.observation
   if (!op || !seen || !browserId || !op.browserId || seen.id !== evidenceId || seen.browserId !== browserId || op.browserId !== browserId || seen.sequence <= op.sequence) return false
   const age = Date.now() - seen.at
-  if (!Number.isFinite(age) || age < 0 || age > 120_000) return false
+  if (!Number.isFinite(age) || age < 0 || age > OPERATION_EVIDENCE_TTL_MS) return false
   if (outcome !== 'completed' && outcome !== 'not_completed') return false
   op.state = outcome === 'completed' ? 'verified' : 'not_completed'
   return true

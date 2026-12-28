@@ -3,7 +3,13 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Webview};
 use zeroize::Zeroizing;
 
-const LOCATE: &str = include_str!("webview2_input.js");
+const LOCATE: &str = concat!(
+    "((loc, doc) => (",
+    include_str!("webview2_input.js"),
+    ")(loc, doc, ",
+    include_str!("webview2_input/shadow.js"),
+    "))"
+);
 const STALE: &str = "页面文档已变化，请重新读取后操作";
 mod child;
 mod navigation;
@@ -84,6 +90,17 @@ mod probe_tests {
         assert!(changed_click_target(2).is_err());
     }
 
+    #[test]
+    fn pointer_and_text_input_keep_the_renderer_active() {
+        for op in ["click", "dblclick", "rightclick", "hover", "check", "uncheck", "fill"] {
+            assert!(super::needs_render(op, &serde_json::Value::Null));
+        }
+        assert!(super::needs_render("element_action", &serde_json::json!({"action":"drag"})));
+        for op in ["ready", "element_action"] {
+            assert!(!super::needs_render(op, &serde_json::json!({"action":"select"})));
+        }
+    }
+
     #[tokio::test]
     async fn retries_only_one_timed_out_preflight_check() {
         let timeout = "Windows CDP 输入操作失败 [Runtime.callFunctionOn: timeout]";
@@ -130,8 +147,9 @@ async fn key(
 pub(crate) async fn press(app: &AppHandle, id: &str, name: &str, modifiers: u32) -> Result<Value, String> {
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
-    enable_focus(&view).await?;
     let spec = crate::browser_keys::resolve(name, modifiers)?;
+    let _render = crate::webview2::enable_render(&view).await?;
+    enable_focus(&view).await?;
     key(&view, &spec.name, &spec.code, spec.vk, spec.modifiers).await?;
     Ok(json!({"ok":true,"dispatched":true}))
 }
@@ -231,6 +249,26 @@ pub(crate) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
     }
 }
 
+async fn fill_selection(view: &Webview, object: &str, phase: &str) -> Result<Value, String> {
+    let response = cdp(view, "Runtime.callFunctionOn", json!({
+        "objectId": object, "functionDeclaration": include_str!("webview2_input/select_for_fill.js"),
+        "arguments": [{"value": phase}], "returnByValue": true
+    })).await?;
+    Ok(response["result"]["value"].clone())
+}
+
+fn selection_lost() -> Value {
+    json!({
+        "ok": false, "filled": false, "reason": "unstable", "requiresRefresh": true,
+        "dispatched": false, "retry": false, "error": "输入焦点或选区已变化，未输入文字。请重新读取原字段。"
+    })
+}
+
+fn needs_render(op: &str, args: &Value) -> bool {
+    matches!(op, "click" | "dblclick" | "rightclick" | "hover" | "check" | "uncheck" | "fill")
+        || (op == "element_action" && args["action"] == "drag")
+}
+
 async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value, String> {
     let op = args["op"].as_str().ok_or("缺少输入操作")?;
     if ![
@@ -254,6 +292,14 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
     }
     let _lock = crate::webview2_secrets::lock(id).await;
     let view = crate::app_browser::find_browser(app, id)?;
+    // A hidden WebView2 can acknowledge input without delivering events.
+    // Keep the renderer active through release or readback without showing
+    // the host window or switching the user's foreground application.
+    let _render = if needs_render(op, args) {
+        crate::webview2::enable_render(&view).await?
+    } else {
+        None
+    };
     enable_focus(&view).await?;
     if op == "fill" || op == "element_action" {
         crate::secret_browser::guard(app, id).await?;
@@ -285,7 +331,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         {
             return Err(STALE.into());
         }
-        if !["css", "text", "role", "label"].contains(&loc["by"].as_str().unwrap_or(""))
+        if !["css", "text", "role", "label", "shadow"].contains(&loc["by"].as_str().unwrap_or(""))
             || loc["value"]
                 .as_str()
                 .is_none_or(|v| v.is_empty() || v.len() > 4096)
@@ -302,7 +348,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         let result = act(&view, &doc, object, op, args).await;
         let _ = cdp(&view, "Runtime.releaseObject", json!({"objectId":object})).await;
         let value = result?;
-        if value["ok"] == true || value["dispatched"] == true {
+        if value["ok"] == true || value["dispatched"] == true || value["retry"] == false {
             return Ok(value);
         }
         if value["reason"] == "ambiguous" || value["reason"] == "disabled" {
@@ -315,6 +361,7 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
 
 // The caller holds the tab operation lock and has already checked its scoped document.
 pub(crate) async fn click_object(view: &Webview, object: &str) -> Result<Value, String> {
+    let _render = crate::webview2::enable_render(view).await?;
     enable_focus(view).await?;
     let allowed = cdp(view, "Runtime.callFunctionOn", json!({
         "objectId": object,
@@ -441,20 +488,23 @@ async fn act(
         }
         let text = args["text"].as_str().ok_or("缺少填写内容")?;
         crate::browser_cursor::show_webview_cursor(view, "type", x, y);
-        cdp(
-            view,
-            "Runtime.callFunctionOn",
-            json!({"objectId":object,"functionDeclaration":"function(){this.focus();}"}),
-        )
-        .await?;
-        verify(view, doc).await?;
-        key(view, "a", "KeyA", 65, 2).await?;
-        verify(view, doc).await?;
-        let focused=cdp(view,"Runtime.callFunctionOn",json!({"objectId":object,"functionDeclaration":"function(){return this.isConnected && this.ownerDocument.activeElement===this;}","returnByValue":true})).await?;
-        if focused["result"]["value"] != true {
-            return Err("输入焦点已变化，请重新读取页面".into());
+        let selection = fill_selection(view, object, "focus").await?;
+        if selection == "keyboard" {
+            verify(view, doc).await?;
+            key(view, "a", "KeyA", 65, 2).await?;
+        } else if selection != "range" {
+            return Ok(selection_lost());
         }
-        cdp(view, "Input.insertText", json!({"text":text})).await?;
+        verify(view, doc).await?;
+        if fill_selection(view, object, "verify").await? != selection {
+            return Ok(selection_lost());
+        }
+        // The input may already have been delivered on a transport error.
+        // Never fall back to another locator or repeat Input.insertText.
+        if cdp(view, "Input.insertText", json!({"text":text})).await.is_err() {
+            return Ok(json!({"ok":false,"filled":false,"dispatched":true,"retry":false,"reason":"unstable",
+                "error":"输入请求未能确认，请先核对原字段，不要重复填写。"}));
+        }
         let receipt = cdp(view,"Runtime.callFunctionOn",json!({
             "objectId":object,"functionDeclaration":include_str!("webview2_input/verify_fill.js"),
             "arguments":[{"value":text}],"returnByValue":true

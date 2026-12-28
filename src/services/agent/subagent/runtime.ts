@@ -1,6 +1,7 @@
 import { latestContextSample } from '../../model/contextBudget'
 import { createChatToolContext } from '../chatToolContextFactory'
 import { createHostToolRunner } from '../hostToolRunner'
+import { createTabReadback } from '../tabReadback'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
 import { LOAD_AGENT_TOOLS, loadAgentTools, modelAgentTools } from '../toolDiscovery'
 import { toolRegistry, validateToolCall } from '../core/tools'
@@ -13,11 +14,12 @@ import { watch } from 'vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../chatLogin'
 import { pendingAgentApproval } from '../agentApproval'
 import { createRunController } from '../core/controller'
+import { readOperationDocument } from '../operationDocument'
 import { createPendingPageLimit } from '../core/readProgress'
 import { taskStateContext } from '../core/taskContext'
 import { requestsLogin } from '../taskGoals'
 import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
-import { newRun, RunBudgetError } from '../core/run'
+import { browserMutation, newRun, RunBudgetError } from '../core/run'
 import { isBrowserSessionTool } from '../../model/toolScheduling'
 import { redactObject, redactText } from '../../security/secretRedaction'
 /** 组 prompt + runTextModel + executeChatTool。父入口和子 Agent 共用。 */
@@ -47,7 +49,8 @@ import { projectToolResult } from '../../model/toolResultProjection'
 import { isModelStopped, runTextModel, type ModelToolCall, type RunTextModelOptions } from '../../model/runner'
 import { parseToolArgs } from '../toolArgs'
 import { createBrowserControlGate } from '../browserControlGate'
-import { browserControlRevision } from '../../browser/control'
+import { browserControlRevision, userControlsBrowser } from '../../browser/control'
+import { openingObservation } from '../openingObservation'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
 import { isReadOnlyReviewGoal, reviewEvidence } from '../observationReview'
@@ -66,6 +69,7 @@ export type RunAgentTurnLoopInput = {
   tools: unknown[]
   deferTools?: boolean
   hasWebsiteEntry?: () => boolean
+  openingPage?: { id: string; url: string }
   liveTools?: () => unknown[] | Promise<unknown[]>
   liveContext?: () => string | Promise<string>
   maxRounds: number
@@ -129,6 +133,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   const currentCatalog = async () => await liveTools?.() ?? tools
   const pageUrl = () => peekAppBrowserUrl(liveSession(sessionId)?.browserId || '')
   const commandTools = hostCommandCatalog(currentCatalog)
+  const tabReadback = createTabReadback(() => ({
+    id: liveSession(sessionId)?.browserId || '', url: pageUrl(), revision: browserControlRevision(sessionId),
+  }), peekAppBrowserUrl)
   const goalId = liveMessage()?.run?.goalMessageId
   const goalText = liveSession(sessionId)?.messages.find(row => row.role === 'user' && row.id === goalId)?.content
   const run = createRunController({
@@ -136,6 +143,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     readOnlyReview: !!goalText && isReadOnlyReviewGoal(goalText),
     changed: checkpoint => { if (liveMessage()) patchMessage(sessionId, assistantId, { run: checkpoint }) },
     checkpoint: flushChatCheckpoint,
+    readOperationDocument,
     browserReadScope: id => ({ revision: browserControlRevision(parentSessionId || sessionId), url: peekAppBrowserUrl(id) }),
     popupNavigation: (opener, ref) => capturePopupNavigation(liveSession(parentSessionId || sessionId), opener, ref, peekAppBrowserUrl),
     validateTool: async call => {
@@ -180,6 +188,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   let browserBlock: { reason: 'page_load_timeout' | 'task_blocked'; summary: string } | undefined
   const pendingPageLimit = createPendingPageLimit()
   let acceptedSummary: string | undefined
+  let formNeedsReview = false
   let skippedRounds = 0
   let receiptReply: string | undefined
   let limitReply: string | undefined
@@ -307,8 +316,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     await flushChatCheckpoint()
     let startupContext = ''
 
+    const retrySchemas = new Set<string>()
     const projectTools = (available: unknown[], vision = false) => {
-      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl(), vision)
+      const selected = modelAgentTools([...toolRegistry(available).values()], liveSession(sessionId), undefined, installedWebsiteRuntimeTool, pageUrl(), vision, retrySchemas)
       // A unique installed entry is already in the live prompt. Defer discovery
       // on the first turn only. Keep every tool in the actual registry.
       if (!startupContext && input.hasWebsiteEntry?.() && !liveMessage()?.steps?.some(step => step.kind === 'tool')
@@ -344,6 +354,10 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           return receiptReply
         }
         if (run.atLimit()) return reportLimit()
+        if (!completion.terminal() && run.repeatedReadLimit()) {
+          limitReply = budgetSummary(taskSnapshot(), liveMessage()?.run, 'repeated_observation')
+          return limitReply
+        }
       },
       skipTool: call => {
         if (run.atLimit() && !isWebsiteHostCommand(call.name)) {
@@ -351,6 +365,14 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         }
         if (!isBrowserSessionTool(call.name)) return
         if (browserBlock) return JSON.stringify({ ok: false, dispatched: false, reason: browserBlock.reason, error: browserBlock.summary })
+        // A model may queue a submit or a query behind an invalid field.
+        // Skip it before registering a step, including on schema rejection.
+        // Readback is still allowed. Only a new model response can retry.
+        if (formNeedsReview && (browserMutation(call.name) || isWebsiteRuntimeToolName(call.name) ||
+          /^browser_(?:eval|speech_input|dialog|finish|select_tab)$/.test(call.name))) {
+          return JSON.stringify({ ok: false, dispatched: false, reason: 'form_changed',
+            hint: '前一项表单修改未确认，本轮后续操作未执行。先核对当前字段，再单独处理未完成项。' })
+        }
         if (acceptedSummary !== undefined) {
           return JSON.stringify({ ok: false, dispatched: false, reason: 'already_completed',
             hint: '网页任务已验收，请根据已有回执回答，不要再操作网页。' })
@@ -359,6 +381,16 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       systemPrompt,
       useAgentModel: true,
       agentTask: input.taskText ?? modelPrompt,
+      openingObservation: async () => {
+        if (!input.openingPage || startupContext || role !== 'parent' || parentSessionId || abort.signal.aborted ||
+          liveMessage()?.run?.needsObservation || liveMessage()?.steps?.length) return
+        const catalog = toolRegistry(await currentCatalog())
+        if (!catalog.has('browser_get_page') || [...catalog.keys()].some(isWebsiteRuntimeToolName)) return
+        return openingObservation(input.openingPage, () => ({
+          id: liveSession(sessionId)?.browserId || '', url: pageUrl(),
+          revision: browserControlRevision(sessionId), userControls: userControlsBrowser(sessionId),
+        }), id => hostTool('browser_get_page', {}, id))
+      },
       previousContext: latestContextSample(liveSession(sessionId)?.messages),
       onContextSample: sample => {
         if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
@@ -405,7 +437,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           ctx: await createChatToolContext({
             call, sessionId, assistantId, abort: abort.signal, browserEpoch,
             role, parentSessionId, parentAssistantId, parentStepId, jobId,
-            onBrowserNavigation, expectedBrowserId, onDrawingGraph,
+            onBrowserNavigation, expectedBrowserId: expectedBrowserId || call.hostReadTab, onDrawingGraph,
             invokeHostTool: (name, args) => hostTool(name, args),
           }),
         })))
@@ -437,6 +469,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
             browserBlock = { reason: 'page_load_timeout', summary }
           }
         }
+        if (role === 'parent' && !parentSessionId && !run.atLimit() &&
+          (call.name === 'browser_select_tab' || (call.name === 'browser_click' && receipt.popupNavigation))) {
+          const withPage = await tabReadback(call, receipt, id => hostTool('browser_get_page', {}, id))
+          if (withPage) return withPage
+        }
         const finished = call.name === 'browser_finish' ? receipt : null
         if (role === 'parent' && finished?.ok === true && finished.status === 'watching') {
           const continuation = await continueVideo()
@@ -447,7 +484,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       },
       onEvent: (event) => {
         if (abort.signal.aborted || liveMessage()?.status !== 'streaming') return
-        if (event.type === 'tool_rejected') { run.rejected(); return }
+        if (event.type === 'tool_rejected') {
+          run.rejected()
+          if (retrySchemas.size < 4) retrySchemas.add(event.name)
+          return
+        }
         if (event.type === 'tool_stalled') { run.repeatedRead(event.name); return }
         if (event.type === 'request') {
           activeModelRequests.set(assistantId, event.modelName)
@@ -462,6 +503,9 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         if (event.type === 'usage') { run.usage(event.outputTokens, event.reportedInputTokens); return }
         if (event.type === 'context_compacted') { run.compacted(event.beforeTokens, event.afterTokens); return }
         if (event.type === 'round_start') {
+          formNeedsReview = false
+          run.roundStart()
+          retrySchemas.clear()
           awaitingTool = false
           beginRound()
           waitForFirstToken(false)
@@ -545,6 +589,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
           }
           const receipt = receiptToolName(event.name, extra) || event.name === 'save_questions' || event.name === 'browser_get_page' ? toolReceipt(extra) : undefined
           const status: 'failed' | 'done' = event.error || failedToolReceipt(event.name, extra) ? 'failed' : 'done'
+          if (/^browser_(?:type|set_checked|select_option|speech_input|upload)$/.test(event.name) &&
+            (status === 'failed' || !extra || extra.dispatched === false || extra.snapshotStale || extra.snapshotError ||
+              extra.busy || extra.loading || extra.requiresRefresh || extra.resultUncertain || extra.pendingOperations?.length)) {
+            formNeedsReview = true
+          }
           debug({
             type: 'tool_end',
             name: event.name,

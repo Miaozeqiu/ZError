@@ -1,80 +1,76 @@
 #!/usr/bin/env node
-/** 从 logs/agent-chat 统计浏览器 Agent：轮数、工具失败、重复失败、结局。 */
-import { readdirSync, readFileSync } from 'node:fs'
+/** 统计已有日志中的网页操作回执，或汇总本机网页回归测试。 */
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createAgentMetrics, finishAgentMetrics, noteAgentRow } from './agent-metrics-core.mjs'
+import { browserToolSignal, createAgentMetrics, finishAgentMetrics, noteAgentRow } from './agent-metrics-core.mjs'
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const dir = resolve(root, 'logs/agent-chat')
-const files = readdirSync(dir).filter((name) => name.endsWith('-model-io.jsonl') || name.startsWith('browser-') && name.endsWith('.jsonl'))
-
-const sessions = new Map()
-const toolFails = new Map()
-let guardHits = 0
-let missingTools = 0
-const repeat = new Map()
-
-const known = new Set([
-  'browser_get_state', 'browser_site_graph', 'browser_get_page', 'browser_find',
-  'browser_navigate', 'browser_reload', 'browser_go_back', 'browser_go_forward',
-  'browser_click', 'browser_click_text', 'browser_type', 'browser_scroll',
-  'browser_eval', 'browser_screenshot', 'browser_watch', 'browser_wait',
-  'browser_todo', 'browser_task', 'browser_finish', 'browser_course_plan',
-])
-
-const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1)
-const agentMetrics = createAgentMetrics()
-
-for (const name of files) {
-  const lines = readFileSync(resolve(dir, name), 'utf8').split('\n').filter(Boolean)
-  for (const line of lines) {
-    let row
-    try { row = JSON.parse(line) } catch { continue }
-    noteAgentRow(agentMetrics, row, name)
-    const id = String(row.sessionId || row.session || name)
-    const bucket = sessions.get(id) || { rounds: 0, outcome: '', firstPlayRound: 0 }
-    if (row.kind === 'model_request') bucket.rounds += 1
-    const calls = row.toolCalls || row.tool_calls || []
-    for (const call of calls) {
-      const tool = String(call.name || '')
-      if (tool.startsWith('browser_') && !known.has(tool)) {
-        missingTools += 1
-        bump(toolFails, `${tool}:missing`)
-      }
-    }
-    const text = JSON.stringify(row)
-    if (/当前页 eval 只读|不要用页面脚本|已有解析卡/.test(text)) guardHits += 1
-    if (/ok"\s*:\s*false|ok":false|"error"/.test(text) && row.kind === 'model_request') {
-      const tool = text.match(/browser_[a-z0-9_]+/)?.[0]
-      if (tool) bump(toolFails, tool)
-    }
-    if (row.kind === 'model_response') {
-      const args = JSON.stringify(calls)
-      const key = `${id}:${args}`
-      if (args.includes('browser_') && repeat.has(key)) bump(repeat, 'dup')
-      repeat.set(key, true)
-    }
-    if (/finish\(done\)|"status":"done"|status=done/.test(text)) bucket.outcome = 'done'
-    else if (/blocked/.test(text) && !bucket.outcome) bucket.outcome = 'blocked'
-    else if (/已终止|AbortError|对话中断/.test(text)) bucket.outcome = bucket.outcome || 'terminated'
-    if (!bucket.firstPlayRound && /正在播|playing":true|"paused":false/.test(text)) {
-      bucket.firstPlayRound = bucket.rounds
-    }
-    sessions.set(id, bucket)
+if (process.argv[2] === '--web') {
+  const { webRunSummary, readWebResults } = await import('./agent-web/summary.mjs')
+  try {
+    const rows = process.argv.slice(3).flatMap(file => readWebResults(readFileSync(file, 'utf8')))
+    const report = webRunSummary(rows)
+    console.log(JSON.stringify(report, null, 2))
+    process.exitCode = report.passed === report.totalRuns ? 0 : 1
+  } catch {
+    console.error('无法读取回归结果。请提供 test-agent-web.mjs 输出的 JSONL 文件。')
+    process.exitCode = 2
   }
+} else {
+  reportLogs()
 }
 
-const outcomes = { done: 0, blocked: 0, terminated: 0, open: 0 }
-for (const bucket of sessions.values()) outcomes[bucket.outcome || 'open'] += 1
-const report = {
-  files: files.length,
-  sessions: sessions.size,
-  ...finishAgentMetrics(agentMetrics),
-  outcomes,
-  missingToolCalls: missingTools,
-  guardHits,
-  toolFails: Object.fromEntries([...toolFails.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)),
-  rounds: [...sessions.values()].map((item) => item.rounds).sort((a, b) => a - b),
+function reportLogs() {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const dir = resolve(root, 'logs/agent-chat')
+  const files = (existsSync(dir) ? readdirSync(dir) : []).filter(
+    name => name.endsWith('-model-io.jsonl') || (name.startsWith('browser-') && name.endsWith('.jsonl')),
+  )
+
+  const sessions = new Map()
+  const toolFails = new Map()
+  let guardHits = 0
+  let missingTools = 0
+
+  const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1)
+  const agentMetrics = createAgentMetrics()
+
+  for (const name of files) {
+    const lines = readFileSync(resolve(dir, name), 'utf8').split('\n').filter(Boolean)
+    for (const line of lines) {
+      let row
+      try {
+        row = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+      noteAgentRow(agentMetrics, row, name)
+      const id = String(row.sessionId || row.session || name)
+      const bucket = sessions.get(id) || { rounds: 0, outcome: '' }
+      if (row.kind === 'model_request') bucket.rounds += 1
+      const event = browserToolSignal(row)
+      if (event?.unavailable) missingTools += 1
+      if (event?.failed) bump(toolFails, event.name)
+      if (event?.outcome) bucket.outcome = event.outcome
+      if (row.type === 'tool_end' && /当前页 eval 只读|不要用页面脚本|已有解析卡/.test(String(row.error || '')))
+        guardHits += 1
+      if (row.type === 'turn_end' && ['stopped', 'interrupted'].includes(row.status)) bucket.outcome = 'terminated'
+      sessions.set(id, bucket)
+    }
+  }
+
+  const outcomes = { done: 0, blocked: 0, terminated: 0, open: 0 }
+  for (const bucket of sessions.values()) outcomes[bucket.outcome || 'open'] += 1
+  const report = {
+    files: files.length,
+    sessions: sessions.size,
+    ...finishAgentMetrics(agentMetrics),
+    outcomes,
+    missingToolCalls: missingTools,
+    guardHits,
+    toolFails: Object.fromEntries([...toolFails.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)),
+    rounds: [...sessions.values()].map(item => item.rounds).sort((a, b) => a - b),
+  }
+  console.log(JSON.stringify(report, null, 2))
 }
-console.log(JSON.stringify(report, null, 2))

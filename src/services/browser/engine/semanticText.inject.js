@@ -42,8 +42,49 @@ function __zeGeneratedLabel(el, pseudo) {
 // Static evidence never creates a ref or changes the locator or approval name.
 // Walk once in reading order. Split ordinary text at controls and block boundaries,
 // but keep table/list rows together to distinguish repeated link names.
-function __zeSemanticText(doc, path, controls, budget) {
+function __zeSemanticText(doc, path, controls, budget, regions) {
   const rows = 'tr, [role="row"], li, [role="listitem"], article, [role="article"]';
+  // Flattening a dated table into an unlabeled row loses the difference
+  // between publication, start and due dates. Retain short, visible column
+  // labels only inside the same simple table, without a second DOM walk.
+  const columns = new WeakMap();
+  function tableRow(root) {
+    const table = root.closest('table,[role="grid"],[role="table"],[role="treegrid"]');
+    if (!table) return;
+    const count = root.childElementCount;
+    if (!count || count > 32) { columns.delete(table); return; }
+    const cells = Array.from(root.children);
+    const heading = cells.every(el => el.matches('th:not([scope="row"]),[role="columnheader"]'));
+    if (!heading && !columns.has(table)) return;
+    if (cells.some((el, i) => !el.matches('td,th,[role="cell"],[role="gridcell"],[role="columnheader"],[role="rowheader"]') ||
+        el.matches('[rowspan]:not([rowspan="1"]),[colspan]:not([colspan="1"]),[aria-colspan],[aria-rowspan],[headers]') ||
+        (el.hasAttribute('aria-colindex') && Number(el.getAttribute('aria-colindex')) !== i + 1))) {
+      columns.delete(table);
+      return;
+    }
+    const values = cells.map(() => '');
+    return {
+      append(part, node) {
+        let el = node.nodeType === 1 ? node : node.parentElement;
+        while (el && el.parentElement !== root) el = el.parentElement;
+        const index = cells.indexOf(el);
+        if (index >= 0) values[index] += (values[index] ? ' ' : '') + part;
+      },
+      label(text) {
+        if (heading) columns.delete(table);
+        if (text.length > 240 || text.includes('|') || values.filter(Boolean).join(' ') !== text) return text;
+        if (heading) {
+          if (values.every(value => value.length <= 28) &&
+              values.some(value => /截止|到期|提交期限|\b(?:due|deadline)\b/i.test(value))) columns.set(table, values);
+          return text;
+        }
+        const headers = columns.get(table);
+        if (!headers || headers.length !== count) return text;
+        const labelled = values.map((value, i) => value && headers[i] ? headers[i] + '：' + value : value).filter(Boolean).join(' | ');
+        return labelled.length <= 240 ? labelled : text;
+      },
+    };
+  }
   const cards = new WeakMap();
   function isRow(el) {
     if (!el) return false;
@@ -64,33 +105,41 @@ function __zeSemanticText(doc, path, controls, budget) {
 
   const lines = [];
   const pseudo = doc.defaultView.CSS?.supports?.('content', '"label"');
-  const anchors = Array.from(controls);
+  const anchors = Array.from(controls).filter(([, ref]) => ref.locator?.by !== 'shadow');
   let cursor = 0;
-  let remaining = Math.min(4800, budget.chars);
+  // Only browser_find requests the extended walk. Its output stays in the
+  // browser cache. Both passes use the same visibility and control rules.
+  const rowLimit = budget.search ? 1600 : 100;
+  const visitLimit = budget.search ? 32000 : 5000;
+  let remaining = Math.min(budget.search ? 96000 : 4800, budget.chars);
   let visits = 0;
   function full() {
-    return remaining < 1 || lines.length >= 100 || visits >= 5000 || budget.nodes <= 0;
+    return remaining < 1 || lines.length >= rowLimit || visits >= visitLimit || budget.nodes <= 0;
   }
   function charge(n) {
     remaining -= n;
     budget.chars -= n;
   }
-  let term;
+  let term, rowIndex = 0;
   function emit(el, role, text, busy, root) {
     if (!text && !busy) return;
     if (full()) { budget.truncated = true; return; }
     const linked = targets.get(el);
     if (linked && !busy && text.length <= 120) {
+      // Buttons within one row share its visible context. Equal text in
+      // two real rows is still two entries. Never expose the DOM locator.
+      const index = role === 'item' || role === 'row' ? ++rowIndex : 0;
       for (const ref of linked) {
         if (text === ref.name) continue;
         if (remaining < text.length) { budget.truncated = true; break; }
         ref.context = text;
+        if (index) ref.rowIndex = index;
         charge(text.length);
       }
       return;
     }
-    // Only light DOM nodes have locators. Anchor shadow text to its outer
-    // host, since compareDocumentPosition across roots is arbitrary.
+    // Keep reading order relative to light DOM controls. Across shadow
+    // boundaries the browser's compareDocumentPosition order is arbitrary.
     let position = el;
     for (let tree = position.getRootNode(); tree.nodeType === 11 && tree.host; tree = position.getRootNode()) {
       position = tree.host;
@@ -114,7 +163,13 @@ function __zeSemanticText(doc, path, controls, budget) {
       return;
     }
     term = root.localName === 'dt' && !busy && role === 'text' ? root : undefined;
-    lines.push({ role, text, framePath: path, busy, before });
+    const line = { role, text, framePath: path, busy, before };
+    if (regions?.size) {
+      for (let node = position; node; node = node.parentElement) {
+        if (regions.has(node)) { line.region = regions.get(node); break; }
+      }
+    }
+    lines.push(line);
     charge(text.length + 16);
   }
 
@@ -123,8 +178,9 @@ function __zeSemanticText(doc, path, controls, budget) {
     let anchor;
     let busy = root.getAttribute('aria-busy') === 'true';
     const role = state ? 'status' : row ? (root.matches('tr, [role="row"]') ? 'row' : 'item') : 'text';
+    const cells = role === 'row' ? tableRow(root) : undefined;
     function flush() {
-      emit(row ? root : anchor || root, role, text, busy, root);
+      emit(row ? root : anchor || root, role, cells ? cells.label(text) : text, busy, root);
       text = '';
       anchor = undefined;
       busy = false;
@@ -132,6 +188,7 @@ function __zeSemanticText(doc, path, controls, budget) {
     function append(part, node) {
       if (!part) return;
       if (!anchor) anchor = node;
+      cells?.append(part, node);
       text += (text ? ' ' : '') + part;
       while (text.length > 240) {
         if (row) { text = text.slice(0, 239) + '…'; budget.truncated = true; break; }
@@ -151,7 +208,7 @@ function __zeSemanticText(doc, path, controls, budget) {
         append(__zeGeneratedLabel(el, '::before'), el);
       }
       // Follow the rendered tree exactly once, including slot fallbacks.
-      // Never invent a selector for controls inside a shadow root.
+      // Only use controls actually bound by the snapshot backend.
       const assigned = el.localName === 'slot' && el.assignedNodes?.();
       const children = assigned?.length ? assigned : (el.shadowRoot?.nodeType === 11 ? el.shadowRoot : el).childNodes;
       for (const n of children) {

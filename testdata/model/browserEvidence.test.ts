@@ -156,3 +156,42 @@ describe('deadline review', () => {
     expect(createDeadlineReview().check('截止时间 2025/12/14')).toContain('12/14')
   })
 })
+
+describe('active and previous browser views', () => {
+  it('retires superseded references and input values, preserving historical facts and audit IDs in their own tool pair', () => {
+    const old = '- heading "面板" [ref=e1]\n- textbox "查询" [ref=e2] value="输入内容"\n- row "过去展示 3 件"\n- row "过去展示 3 件"'
+    const latest = '- heading "面板" [ref=e1]\n- button "删除" [ref=e2]\n- row "现在展示 4 件"'
+    const messages = [row('then',{snapshot:old, observation_id:'then'}),row('now',{snapshot:latest})]
+    const original = JSON.stringify(messages)
+    const output = compactAgentRequestMessages(messages)
+    const prior = JSON.parse(output[0].content)
+    expect(prior.observation_id).toBe('then')
+    expect(prior.previousSnapshot).not.toMatch(/ref=|输入内容/)
+    expect(prior.previousSnapshot.match(/过去展示 3 件/g)).toHaveLength(2)
+    expect(JSON.parse(output[1].content).snapshot).toBe(latest)
+    expect(JSON.stringify(messages)).toBe(original)
+  })
+  it('does not retire the only live references after a failed read, find, or across user turns', () => {
+    const old = row('old',{snapshot:'- button "面板" [ref=e1]'})
+    for (const newer of [row('fail',{ok:false,snapshot:'错误'}), row('busy',{busy:true,snapshot:'正在加载'}),
+      find('find'),{role:'user',content:'另一个任务'}]) {
+      const out = compactAgentRequestMessages([old,newer])
+      expect(JSON.parse(out[0].content).snapshot).toContain('ref=e1')
+    }
+  })
+  it('uses a bounded preview of a long already clipped static table, keeping the header and controls', () => {
+    const rows = Array.from({length:112},(_,i)=>'- row "编号-'+i+' '+ '很长的项目说明'.repeat(6)+'"')
+    const make = (suffix:string) => ['- heading "地点" [ref=e1]', '- row "编号 项目" ',...rows,'- button "继续" [ref=e2]',suffix].join('\n')
+    for(const clipped of [false,true]) {
+      const text = make(clipped ? '部分正文已省略，用 browser_find 按关键词查找。' : '')
+      const result = JSON.parse(compactAgentRequestMessages([row('table',{snapshot:text})])[0].content)
+      expect(result.snapshot).toContain('编号 项目')
+      expect(result.snapshot).toContain('ref=e2')
+      if(clipped) {
+        expect(result.snapshotTruncated).toBe(true)
+        expect(result.hint).toContain('browser_find')
+        expect(result.snapshot.length).toBeLessThan(1800)
+      } else expect(result.snapshot).toBe(text)
+    }
+  })
+})

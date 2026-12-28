@@ -1,4 +1,5 @@
 import type { PageRef } from './refs'
+import type { ScrollRegion } from './scrollRegions'
 import { observeBrowserVerification } from './verificationHandoff'
 
 export const PAGE_SNAP_FRESH_MS = 4000
@@ -18,12 +19,23 @@ export type CachedPageSnap = {
   captcha?: boolean
   protectedSnapshot?: boolean
   hasGraphics?: boolean
+  textTruncated?: boolean
+  searchExpanded?: boolean
+  /** Per-snapshot control-to-row identity. Never sent to the model. */
+  sourceRows?: ReadonlyMap<string, { key: string; text: string }>
+  scrollRegions?: ScrollRegion[]
+  framesCapped?: boolean
   httpStatus?: 403
-  /** Top-level document only. Not exported to model-facing tool receipts. */
+  /** Any top-level document, for invalidating queued actions only. */
+  documentStamp?: number
+  /** Direct successful top-level navigation only. Not exported to model-facing tool receipts. */
   navigationStamp?: number
 }
 
 const snaps = new Map<string, CachedPageSnap>()
+// Offsets are local to a specific enumeration. Expiry may refresh the same
+// page, but navigating or inserting a row must invalidate its next offset.
+export const searchWindows = new WeakMap<CachedPageSnap, { query: string; regex: boolean; nextOffset: number }>()
 let genSeq = 0
 const activeGen = new Map<string, number>()
 /** 快照编号变化不是页面内容变化。保留勾选、禁用、文字等实际状态的差异。 */
@@ -48,7 +60,14 @@ export const rememberPageSnap = (
   gen?: number,
 ) => {
   if (gen != null && activeGen.get(id) !== gen) return false
-  snaps.set(id, { ...snap, at: Date.now() })
+  const previous = snaps.get(id)
+  const current = { ...snap, at: Date.now() }
+  const window = previous && searchWindows.get(previous)
+  if (previous && window && previous.url === snap.url && previous.documentStamp === snap.documentStamp &&
+    previous.snapshot === snap.snapshot && previous.framesCapped === snap.framesCapped && previous.textTruncated === snap.textTruncated) {
+    searchWindows.set(current, window)
+  }
+  snaps.set(id, current)
   observeBrowserVerification(id, snap)
   return true
 }
@@ -65,9 +84,17 @@ export const pageSnapAge = (id: string) => {
   return Date.now() - snap.at
 }
 
+// A text-only observation legitimately has an empty ref registry. Do not
+// immediately repeat it while adding the live controls to the same request.
+export const freshTextOnlyPage = (id: string, url: string) => {
+  const page = snaps.get(id)
+  return Boolean(page && page.url === url && !page.refs.length && page.snapshot.trim() && !page.busy &&
+    !page.sensitive && !page.captcha && !page.protectedSnapshot && !page.httpStatus && pageSnapAge(id) < 1000)
+}
+
 const lineRank = (line: string) => {
   if (/^\s*- (video|audio) /.test(line)) return -1
-  if (/^\s*#|^\s*- (iframe|status)\b/.test(line)) return 0
+  if (/^\s*#|^\s*- (iframe|status|region)\b/.test(line)) return 0
   if (/^\s*- (row|item|text)\b/.test(line) && !line.includes('[ref=')) return 6
   if (/\btreeitem\b|\blistitem\b|\boption\b|\brow\b/.test(line)) return 1
   if (/\btextbox\b|\bsearchbox\b|\bcombobox\b/.test(line)) return 2
@@ -111,16 +138,44 @@ export type SnapHit = {
   ref?: string
 }
 
-type SnapshotSearch = { hits: SnapHit[]; error?: string; unmatchedInSnapshot?: string[] }
+type SearchOptions = { offset?: number; limit?: number; context?: number }
+type SnapshotSearch = {
+  hits: SnapHit[]
+  error?: string
+  unmatchedInSnapshot?: string[]
+  matchCount?: number
+  rowCount?: number
+  lastRow?: string
+  nextOffset?: number
+  lastMatch?: Pick<SnapHit, 'line' | 'text'>
+}
 
-export const findInSnapshot = (snapshot: string, query: string, regex = false): SnapshotSearch => {
+export const withoutInputValues = (text: string) => text.replace(/(\[ref=e\d+\]) value="(?:[^"\\]|\\.)*"/g, '$1')
+
+export const findInSnapshot = (
+  snapshot: string, query: string, regex = false, options: SearchOptions = {}, sourceRows?: CachedPageSnap['sourceRows'],
+): SnapshotSearch => {
+  const { offset = 0, limit = 8, context = 2 } = options
+  if (![offset, limit, context].every(Number.isSafeInteger) || offset < 0 || limit < 1 || limit > 24 || context < 0 || context > 3) {
+    return { error: '查找参数超出范围', hits: [] }
+  }
   const needle = String(query || '').trim()
   if (!needle) return { error: '缺少 query' as const, hits: [] as SnapHit[] }
-  const lines = String(snapshot || '').split('\n')
+  // Keep names and refs, but never quote an entered query as evidence
+  // that the page returned it. Also strip it from neighbouring context.
+  const lines = withoutInputValues(String(snapshot || '')).split('\n')
   // A search for a chapter, price or room number must not match the
   // synthetic e-number on an unrelated control. Explicit ref lookups work.
-  const searchable = /\d/.test(needle) && !/ref\s*=|\be\d+\b/i.test(needle)
-    ? lines.map(line => line.replace(/\[ref=e\d+\]/gi, ' ')) : lines
+  const includeRef = /ref\s*=|^e\d+$/i.test(needle)
+  const includeRegion = /region\s*=|^s\d+$/i.test(needle)
+  const searchable = lines.map(line => {
+    if (/^\s*(?:部分正文已省略|省略了 \d+ |- \/region\b|# frame\b)/.test(line)) return ''
+    // Coordinates and ref/region IDs are generated by the host. Keep the
+    // label searchable and return the complete locator with a genuine match.
+    if (!includeRegion) line = line.replace(/ \[region=s[a-z0-9]+\].*$/i, '')
+    if (!/frame\s*=/.test(needle)) line = line.replace(/ \[frame=[^\]]+\](?: cross-origin)?/g, '')
+    return includeRef ? line : line.replace(/\[ref=e\d+\]/gi, ' ')
+  })
   const unmatchedInSnapshot: string[] = []
   let test: (line: string) => boolean
   const selected = new Set<number>()
@@ -153,12 +208,28 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false): 
     test = (line) => line.toLowerCase().includes(want)
   }
   const hits: SnapHit[] = []
-  for (let i = 0; i < lines.length && selected.size < 8; i++) {
-    if (test(searchable[i])) selected.add(i)
+  // Reserve one hit per plain alternative. Use the same enumeration for
+  // every page so a late match on the first page cannot hide another row.
+  let last = -1
+  // Only promote a hit count to a row count if every match is in actual
+  // visible row text. Buttons, mixed headlines and pattern searches keep
+  // their normal line semantics. Count before pagination.
+  let rows = !regex && sourceRows?.size ? new Set<string>() : undefined
+  let lastRow: string | undefined
+  for (let i = 0; i < lines.length; i++) {
+    if (!searchable[i] || !test(searchable[i])) continue
+    selected.add(i)
+    last = i
+    if (!rows) continue
+    const ref = lines[i].match(/\[ref=(e\d+)\]/)?.[1]
+    const info = ref ? sourceRows?.get(ref) : undefined
+    if (!info || !test(info.text)) { rows = undefined; continue }
+    rows.add(info.key)
+    lastRow = info.text
   }
-  for (const i of [...selected].sort((a, b) => a - b)) {
-    const start = Math.max(0, i - 2)
-    const end = Math.min(lines.length, i + 3)
+  for (const i of [...selected].slice(offset, offset + limit).sort((a, b) => a - b)) {
+    const start = Math.max(0, i - context)
+    const end = Math.min(lines.length, i + context + 1)
     const ref = lines[i].match(/\[ref=(e\d+)\]/i)?.[1]
     hits.push({
       line: i + 1,
@@ -167,7 +238,14 @@ export const findInSnapshot = (snapshot: string, query: string, regex = false): 
       ...(ref ? { ref } : {}),
     })
   }
-  return { hits, ...(unmatchedInSnapshot.length ? { unmatchedInSnapshot } : {}) }
+  const nextOffset = offset + hits.length
+  return {
+    hits, matchCount: selected.size,
+    ...(rows?.size && lastRow ? { rowCount: rows.size, lastRow } : {}),
+    ...(nextOffset < selected.size ? { nextOffset,
+      ...(last >= 0 && !hits.some(hit => hit.line === last + 1) ? { lastMatch: { line: last + 1, text: lines[last] } } : {}) } : {}),
+    ...(unmatchedInSnapshot.length ? { unmatchedInSnapshot } : {}),
+  }
 }
 
 export const actionSnapBudgetMs = () => ACTION_SNAP_MS

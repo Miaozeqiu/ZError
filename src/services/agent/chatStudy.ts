@@ -7,6 +7,7 @@ import {
   listAppBrowsers,
   peekAppBrowserUrl,
 } from '../browser/appBrowser'
+import { freshTextOnlyPage } from '../browser/engine/pageSnap'
 import { siteGraphAgentSnap } from '../browser/siteGraph'
 import { hasUsableVisionModel, modelConfigManager, modelHasVision } from '../model/config'
 import { estimateImageTokens } from '../model/imageBudget'
@@ -53,7 +54,7 @@ export const loadLiveExploreRefs = async (browserId: string, url: string) => {
   // 模型刚从 get_state / get_page 拿到的 e3 必须还能点到同一个元素。
   // 每轮再拍一次 CDP 会重编号，点「登录」会点到备案号。
   const cached = listCachedPageRefs(browserId)
-  if (cached.length || isEvalActBusy(browserId)) return cached
+  if (cached.length || isEvalActBusy(browserId) || freshTextOnlyPage(browserId, url)) return cached
   const { readBrowserPage } = await import('../browser/appBrowser')
   let timer = 0
   try {

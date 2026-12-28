@@ -413,6 +413,8 @@ export const readBrowserFrameSrcs = async (id: string) => {
 }
 
 export type ReadPageOptions = {
+  /** 仅供查找时扩大可见正文范围，避免把全文放入对话。 */
+  search?: boolean
   controlEpoch?: number
   /** 只附带网址里包含这段的那个子 frame（动作后）。 */
   frame?: string
@@ -433,7 +435,8 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
     const capabilities = await browserCapabilities()
     if (capabilities.snapshotViaScript) {
       const page = await readPageSnapshot(id, {
-        gen, controlEpoch: opts.controlEpoch,
+        gen, search: opts.search, controlEpoch: opts.controlEpoch,
+        shadowControls: capabilities.cdpInput,
         frameQuery: capabilities.scriptFrameIdentities
           ? { frame: opts.frame, maxFrames: opts.acted ? 2 : (opts.maxFrames ?? 8) }
           : undefined,
@@ -481,6 +484,8 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
       url: page.url,
       title: page.title,
       snapshot: page.snapshot,
+      captcha: page.captcha,
+      framesCapped: page.framesCapped,
       refs,
     }, gen)) {
       return { ...page, snapshot: '', refs: publicRefs([]), error: '页面快照已过期，请重新读取。' }

@@ -1,4 +1,4 @@
-// Per-turn hints only. No page text, tool arguments or fingerprints go into a checkpoint.
+// Per-turn detection only. No page text, tool arguments or fingerprints go into a checkpoint.
 // A match must never authorize an action, suppress verification or prove completion.
 const maxPeriod = 3
 const fingerprint = (value: string) => {
@@ -72,6 +72,24 @@ export const createSnapshotProgress = () => {
   }
 }
 
+// Charge a round only when every observation in the model response was
+// already repeated three times. A mixed batch, an action or a real wait
+// breaks the streak. Never cancel an in-flight read or skip a queued check.
+export const createRepeatedRoundLimit = () => {
+  let previous = 0, repeated = false, changed = false
+  return {
+    begin() {
+      previous = repeated && !changed ? previous + 1 : 0
+      repeated = changed = false
+    },
+    record(duplicate: boolean) {
+      if (duplicate) repeated = true
+      else changed = true
+    },
+    reached: () => repeated && !changed && previous >= 3,
+  }
+}
+
 export const createReadProgress = () => {
   const recent: string[] = []
   let scope = '', repository = ''
@@ -80,11 +98,21 @@ export const createReadProgress = () => {
     reset,
     observe(name: string, args: Record<string, unknown>, receipt: Record<string, any>, identity: string) {
       if (!identity || args.refresh || args.force_refresh || args.wait || waiting(receipt)
-        || receipt.empty || receipt.snapshotStale || receipt.resultUncertain || receipt.pendingOperations?.length) return reset()
+        || receipt.empty || receipt.snapshotStale || receipt.resultUncertain || receipt.pendingOperations?.length
+        || receipt.snapshotError || receipt.requiresRefresh || receipt.tabChanged || receipt.captcha
+        || receipt.sensitive || receipt.protectedSnapshot || receipt.denied || receipt.error || receipt.ok === false
+        || receipt.httpStatus || receipt.workflow_id || receipt.result?.workflowPending) return reset()
       let evidence: string
       if (name === 'browser_get_page' && typeof receipt.snapshot === 'string' && receipt.snapshot.trim()) {
         evidence = JSON.stringify([receipt.url, receipt.frameId, receipt.loaderId, receipt.accountPage,
           receipt.snapshot.replace(/ref=e\d+/g, 'ref=[current]')])
+      } else if (name === 'browser_find' && receipt.ok && receipt.url && Array.isArray(receipt.hits)
+        && Number.isSafeInteger(receipt.matchCount)) {
+        // No match is evidence about this query and range only. Search is
+        // never an observation for verification of an uncertain write.
+        const rows = receipt.hits.map((hit: any) => [hit?.line, hit?.text, hit?.context])
+        evidence = JSON.stringify([receipt.url, receipt.matchCount, receipt.nextOffset, receipt.partial,
+          rows, receipt.lastMatch, receipt.domHits]).replace(/ref=e\d+/g, 'ref=[current]')
       } else {
         const data = receipt.result
         if (receipt.ok !== true || receipt.observed !== true || receipt.read_only !== true

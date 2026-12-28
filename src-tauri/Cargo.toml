@@ -105,3 +105,11 @@ tauri-plugin-updater = "2.0"
 # 上游 https://github.com/tauri-apps/wry/issues/1763 尚未修复，这里用本地打过补丁的 wry。
 [patch.crates-io]
 wry = { path = "vendor/wry" }
+
+# tauri dev 的每个网页写操作都会保存检查点。只优化处理长工具
+# 回执和存储编码的依赖，保留宿主调试信息、脱敏与同步落盘。
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package."base64@0.22"]
+opt-level = 3

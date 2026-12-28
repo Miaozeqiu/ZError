@@ -1,4 +1,5 @@
-export type BrowserLocatorBy = 'css' | 'text' | 'role' | 'label'
+// Shadow bindings are generated only by the WebView2 snapshot, never selectors.
+export type BrowserLocatorBy = 'css' | 'text' | 'role' | 'label' | 'shadow'
 
 export type BrowserLocator = {
   by: BrowserLocatorBy

@@ -5,6 +5,7 @@ import { estimateTextTokens } from '../model/contextBudget'
 import { modelHasVision } from '../model/configTypes'
 import { visualObservationHint } from './visualObservation'
 import { recoveryMode, requestsLogin } from './taskGoals'
+import { asksAboutPage } from './openingObservation'
 import { newRun, classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
@@ -277,6 +278,12 @@ export const sendChatMessage = async (
       tools: currentTools(),
       deferTools: true,
       hasWebsiteEntry: entry && !attachments?.length ? entryAvailable : undefined,
+      openingPage: browserId && currentUrl && !checkpoint && !changedGoal && !options?.kind && !options?.steer &&
+        !quizOptionQuotes?.length && asksAboutPage({
+          url: currentUrl, text: content, hasAttachments: !!attachments?.length || !!current.attachments?.length,
+          hasPriorContext: !!history.length || !!compacted.summary || !!overlay,
+        })
+        ? { id: browserId, url: currentUrl } : undefined,
       liveTools: currentTools,
       liveContext: async () => {
         const current = sessions.value.find(item => item.id === sessionId)

@@ -112,6 +112,39 @@ describe('动作回执的实际观测', () => {
     prepare()
     rememberPageSnap('observation', { url, title: '', snapshot: original, refs: [] })
   }
+  it.each(['正在查询，请稍候…', '加载中...', 'Loading…'])('新出现独立状态 %s 时等到正文，未重复发起点击', async marker => {
+    prepareMore()
+    const dom = new JSDOM('<p>' + marker + '</p>', { url, runScripts: 'outside-only' })
+    try {
+      const el = dom.window.document.querySelector('p')!
+      el.getBoundingClientRect = () => ({ width: 200, height: 24 } as DOMRect)
+      let polls = 0
+      evaluate.mockImplementation(async (_id, script) => {
+        if (!script.includes('document.readyState')) return ''
+        if (script.includes(marker) && ++polls === 3) el.textContent = '正文'
+        return { ...dom.window.eval(script), url }
+      })
+      read.mockResolvedValueOnce({ url, snapshot: '- text "' + marker + '"' }).mockResolvedValueOnce({ url, snapshot: '- text "正文"' })
+      const result = await observeAfterClick('observation', { ok: true }, url)
+      expect(result).toMatchObject({ ok:true, snapshot:'- text "正文"', busyCleared:true })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(polls).toBe(3)
+    } finally { dom.window.close() }
+  })
+  it.each(['- text "长文内提到正在查询，请稍候…"', '- button "查询中" [ref=e2]', '- text "查询"'])('不轮询静态说明或操作标签 %#', async snapshot => {
+    prepareMore()
+    read.mockResolvedValueOnce({ url, snapshot })
+    await observeAfterClick('observation', { ok: true }, url)
+    expect(read).toHaveBeenCalledOnce()
+  })
+  it('持续显示文字占位时不能把占位当作结果', async () => {
+    prepareMore()
+    read.mockResolvedValue({ url, snapshot: '- text "正在查询，请稍候…"' })
+    const result = await observeAfterClick('observation', { ok: true }, url)
+    expect(result.busy).toBe(true)
+    expect(result.busyCleared).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
   it('只出现按钮禁用时，补一次只读观察并交回更新后的内容', async () => {
     prepareMore()
     read.mockResolvedValueOnce({ url, snapshot: disabled }).mockResolvedValueOnce({ url, snapshot: '- item "新记录"' })
@@ -191,6 +224,22 @@ describe('动作回执的实际观测', () => {
     expect(reads).toBe(6)
     const operations = invoke.mock.calls.filter(([command]) => command !== 'browser_capabilities')
     expect(operations).toEqual([['browser_protocol', expect.objectContaining({ id: 'observation', op: 'render_pending', args: { url } })]])
+  })
+  it.each(['hidden', 'visible', 'switched', 'other URL'])('滚动后仅为同一隐藏页面请求一次渲染，随后再核对监听器结果 %s', async mode => {
+    prepare()
+    const page = 'https://example.com/list'
+    const url = mode === 'other URL' ? page + '?tab=next' : page
+    let count = 0
+    evaluate.mockImplementation(async () => {
+      count++
+      return { url, ready:true, needsPaint:mode !== 'visible', busy:count === 2 }
+    })
+    invoke.mockImplementation(async command => command === 'browser_capabilities' ? { renderPending:true } : { ok:true })
+    await waitForNavigation('observation', { from:page, settleBusy:'pending', afterScroll:true,
+      currentBrowser:()=> mode === 'switched' && count ? 'new' : 'observation' })
+    const paints = invoke.mock.calls.filter(([,args])=>args?.op === 'render_pending')
+    expect(paints).toHaveLength(mode === 'hidden' ? 1 : 0)
+    expect(count).toBe(mode === 'hidden' ? 3 : 1)
   })
   it('前台页面和不适用的页面不申请隐藏渲染', async () => {
     prepare()

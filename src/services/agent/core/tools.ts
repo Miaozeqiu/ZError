@@ -11,9 +11,16 @@ export const toolRegistry = (definitions: unknown[]) => {
   return registry
 }
 const validate = (value: unknown, schema: Record<string, any>, path: string): string | undefined => {
-  if (schema.enum && !schema.enum.some((item: unknown) => JSON.stringify(item) === JSON.stringify(value))) return `${path} 不在允许值中`
-  if (schema.anyOf && !schema.anyOf.some((part: any) => !validate(value, part, path))) return `${path} 不符合任一允许格式`
-  const kind = schema.type
+  if (schema.enum && !schema.enum.some((item: unknown) => JSON.stringify(item) === JSON.stringify(value))) {
+    const choices = JSON.stringify(schema.enum)
+    return `${path} 不在允许值中` + (choices.length <= 200 ? '，可选 ' + choices : '')
+  }
+  if (schema.anyOf && !schema.anyOf.some((part: any) => !validate(value, part, path))) {
+    const choices = schema.anyOf.map((part: any) => part.required?.join('、') || part.type).filter(Boolean)
+    return `${path} 不符合任一允许格式` + (choices.length ? '，请提供 ' + choices.join(' 或 ').slice(0, 240) : '')
+  }
+  // JSON Schema permits a branch with only "required" on a parent object.
+  const kind = schema.type ?? (schema.required && value && typeof value === 'object' && !Array.isArray(value) ? 'object' : undefined)
   if (kind === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return `${path} 必须是对象`
     const row = value as Record<string, unknown>
@@ -24,13 +31,24 @@ const validate = (value: unknown, schema: Record<string, any>, path: string): st
     }
   } else if (kind === 'array') {
     if (!Array.isArray(value)) return `${path} 必须是数组`
-    if (value.length < (schema.minItems ?? 0) || value.length > (schema.maxItems ?? Infinity)) return `${path} 数量超出范围`
+    if (value.length < (schema.minItems ?? 0) || value.length > (schema.maxItems ?? Infinity)) {
+      return `${path} 数量超出范围（${schema.minItems ?? 0} 至 ${schema.maxItems ?? '不限'} 项）`
+    }
+    if (schema.uniqueItems && new Set(value.map(item => JSON.stringify(item))).size < value.length) return `${path} 不允许重复项`
     for (let index = 0; index < value.length; index++) { const error = validate(value[index], schema.items || {}, `${path}[${index}]`); if (error) return error }
   } else if (kind === 'null' && value !== null) return `${path} 必须是 null`
   else if (kind === 'string' && typeof value !== 'string') return `${path} 必须是字符串`
   else if (kind === 'boolean' && typeof value !== 'boolean') return `${path} 必须是布尔值`
   else if ((kind === 'number' || kind === 'integer') && (typeof value !== 'number' || !Number.isFinite(value) || (kind === 'integer' && !Number.isInteger(value)))) return `${path} 必须是有效数字`
-  if (typeof value === 'number' && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) return `${path} 数值超出范围`
+  if (typeof value === 'number' && (value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity))) {
+    return `${path} 数值超出范围（${schema.minimum ?? '不限'} 至 ${schema.maximum ?? '不限'}）`
+  }
+  if (typeof value === 'string' && (schema.minLength != null || schema.maxLength != null)) {
+    const length = Array.from(value).length
+    if (length < (schema.minLength ?? 0) || length > (schema.maxLength ?? Infinity)) {
+      return `${path} 长度超出范围（${schema.minLength ?? 0} 至 ${schema.maxLength ?? '不限'} 个字符）`
+    }
+  }
   return undefined
 }
 const argumentRecoveryHint = (schema: Record<string, any>) => {

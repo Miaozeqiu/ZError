@@ -86,12 +86,23 @@ const pageUrl = async (id: string) => {
 
 // Include this small read in the existing navigation probe. Never dispatch
 // another click, and don't wait for unrelated background network activity.
-const visibleBusy = `(function(){
+const visibleBusy = (marker?: string) => `(function(){
   function shown(el) {
     if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
     var style = getComputedStyle(el);
     return style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity || 1) > 0 &&
       (!el.checkVisibility || el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}));
+  }
+  var marker = ${JSON.stringify(marker || '')};
+  if (marker) {
+    var texts = document.createTreeWalker(document.body || document.documentElement, 4);
+    var node, budget = 3000;
+    while (budget-- > 0 && (node = texts.nextNode())) {
+      if (node.data.length > 120 || node.data.trim().replace(/\\s+/g, ' ') !== marker) continue;
+      var parent = node.parentElement;
+      if (parent && !parent.closest('button,a,textarea,select,script,style,[contenteditable]') &&
+          shown(parent) && parent.getBoundingClientRect().width > 1) return true;
+    }
   }
   return Array.prototype.some.call(document.querySelectorAll('[aria-busy="true"]'), function(el) {
     var box = el.getBoundingClientRect();
@@ -108,11 +119,11 @@ const visibleBusy = `(function(){
   });
 })()`
 
-const pageReady = async (id: string, checkBusy = false) => {
+const pageReady = async (id: string, checkBusy = false, marker?: string, afterScroll = false) => {
   const raw = await evalBrowserView(id, `(function(){
-    var busy = ${checkBusy ? visibleBusy : 'false'};
+    var busy = ${checkBusy ? visibleBusy(marker) : 'false'};
     return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: busy,
-      needsPaint: busy && document.visibilityState === 'hidden' &&
+      needsPaint: (busy || ${afterScroll}) && document.visibilityState === 'hidden' &&
         !document.querySelector('input[type="password"], video, audio, [autocomplete="one-time-code"]') };
   })()`).catch(() => null)
   if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string; busy?: boolean; needsPaint?: boolean }
@@ -121,7 +132,7 @@ const pageReady = async (id: string, checkBusy = false) => {
 
 export const waitForNavigation = async (
   id: string,
-  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean | 'pending'; signal?: AbortSignal; currentBrowser?: () => string },
+  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean | 'pending'; marker?: string; afterScroll?: boolean; signal?: AbortSignal; currentBrowser?: () => string },
 ) => {
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? WAIT_TIMEOUT_MS))
   const started = Date.now()
@@ -135,28 +146,30 @@ export const waitForNavigation = async (
   while (Date.now() - started < (waitingForContent ? busyLimit : timeout)) {
     input.signal?.throwIfAborted()
     if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
-    const ready = await pageReady(id, Boolean(input.settleBusy))
+    const ready = await pageReady(id, Boolean(input.settleBusy), input.marker, input.afterScroll)
     input.signal?.throwIfAborted()
     if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
     url = ready.url || await pageUrl(id)
     const bare = url.split('#')[0]
     // A new route may already be interactive while its list is loading.
     // Only a fresh snapshot can confirm the contents, never the URL change.
+    // A hidden WebView2 may defer both the very first paint and scroll
+    // events. A changed scrollTop does not imply the list listener ran.
+    // Lease one render for the same URL; never dispatch a synthetic event.
+    const scrollPaint = input.afterScroll && ready.url === input.from
+    if (!triedPaint && ready.ready && ready.needsPaint && ready.url && /^https?:\/\//i.test(ready.url) &&
+      (scrollPaint || (input.settleBusy && ready.busy && Date.now() - started >= 300))) {
+      triedPaint = true
+      const { renderPending } = await browserCapabilities()
+      input.signal?.throwIfAborted()
+      if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
+      if (renderPending) {
+        await callProtocol(id, 'render_pending', { url: ready.url }).catch(() => null)
+        continue
+      }
+    }
     if (input.settleBusy && ready.busy === true) {
       waitingForContent = true
-      // A hidden WebView2 may stop at the first animation frame. Give a
-      // stalled page one chance to paint, then still require a fresh read.
-      if (!triedPaint && ready.ready && ready.needsPaint && ready.url && /^https?:\/\//i.test(ready.url)
-        && Date.now() - started >= 300) {
-        triedPaint = true
-        const { renderPending } = await browserCapabilities()
-        input.signal?.throwIfAborted()
-        if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
-        if (renderPending) {
-          await callProtocol(id, 'render_pending', { url: ready.url }).catch(() => null)
-          continue
-        }
-      }
       await waitMs(Date.now() - started < 2400 ? 300 : 600)
       continue
     }
@@ -448,6 +461,17 @@ const readFocus = async (id: string) => {
   return typeof raw === 'string' ? raw : ''
 }
 
+// Plain live messages are common on pages without ARIA. Consider only a
+// newly appeared short, standalone status, never prose, links or user input.
+function newLoadingText(before: string, after: string) {
+  const old = new Set(before.split('\n'))
+  const loading = /^(?:(?:正在)?(?:查询|加载|读取|获取|刷新)(?:数据|内容|列表|结果)?中?(?:[，, ]*请稍[候后等])?|请稍[候等]|(?:loading|fetching|please wait)(?: (?:data|results))?)[.…。 ]*$/i
+  for (const line of after.split('\n')) {
+    const text = line.match(/^- (?:text|status) "([^"\\]{2,48})"$/)?.[1]
+    if (text && !old.has(line) && loading.test(text) && /正在|中|请稍|[.…。]|loading|fetching|please wait/i.test(text)) return text
+  }
+}
+
 // Some pages disable "more" during a fetch without setting aria-busy.
 // The only difference must be the host's marker on a single button line.
 function onlyButtonDisabled(before: string, after: string) {
@@ -523,6 +547,25 @@ export const observeAfterClick = async (
   let seen = await attachActionSnapshot(id, base, frame)
   if (switched()) return result
   if (result.ok) {
+    const pending = !result.requiresRefresh && !previous?.busy && previous?.url === fromUrl &&
+      !seen.navigated && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh &&
+      seen.url === fromUrl && !seen.httpStatus && newLoadingText(beforeSnap, String(seen.snapshot || ''))
+    if (pending) {
+      const atMarker = cachedPageSnap(id)
+      if (atMarker?.url === fromUrl && !atMarker.sensitive && !atMarker.captcha && !atMarker.protectedSnapshot) {
+        const nav = await waitForNavigation(id, { from: fromUrl, settleBusy: 'pending', marker: pending, signal, currentBrowser })
+        signal?.throwIfAborted()
+        if (switched()) return result
+        if (cachedPageSnap(id) !== atMarker) return { ...base, snapshotStale: true, requiresRefresh: true }
+        seen = await attachActionSnapshot(id, base, frame)
+        signal?.throwIfAborted()
+        if (switched()) return result
+        if (seen.url === fromUrl && newLoadingText(beforeSnap, String(seen.snapshot || ''))) {
+          seen.busy = true
+          seen.hint = '内容仍在加载，稍后只读核对，不要重复操作。'
+        } else if (nav.busyCleared && !nav.reason && seen.url === fromUrl) busyCleared = true
+      }
+    }
     const transition = (page: ActResult) => !page.navigated && !page.busy && !page.snapshotStale &&
       !page.snapshotError && !page.snapshotTruncated && !page.requiresRefresh && page.url === fromUrl &&
       onlyButtonDisabled(beforeSnap, String(page.snapshot || ''))

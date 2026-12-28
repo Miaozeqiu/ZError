@@ -54,7 +54,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
   { type: 'function', function: { name: 'browser_request_credentials', description: 'HTTPS 登录页先选对登录方式，再取凭据引用。自动识别可见的内嵌登录框，优先用返回的 form 引用填写和点击。用户取消即停。',
     parameters: { type: 'object', properties: { replace_rejected: { type: 'boolean', description: '凭据被拒或需重填时启用' } }, additionalProperties: false },
   } },
-  { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
+  { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后用 selectedPage 或重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
   { type: 'function', function: { name: 'browser_open_tab', description: '在当前对话新建标签，打开指定 HTTP(S) 地址并切换过去。', parameters: { type: 'object', additionalProperties: false, properties: { url: { type: 'string' } }, required: ['url'] } } },
   { type: 'function', function: { name: 'browser_close_tab', description: '关闭当前对话中的一个标签。用 browser_run_status 查标签 ID。', parameters: { type: 'object', additionalProperties: false, properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
   { type: 'function', function: { name: 'browser_upload', description: '请用户在系统选择器中选一个文件，交给当前网页的文件输入框。', parameters: { type: 'object', additionalProperties: false, properties: target } } },
@@ -66,7 +66,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
   }, required: ['action'] } } },
   { type: 'function', function: { name: 'browser_run_status', description: '查看当前运行状态、预算、故障码和不含敏感正文的诊断轨迹。', parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'browser_verify_operation', description: '网页操作结果不确定时，先用 browser_select_tab 切回操作回执中的 browserId，读取新页面或截图后登记结果。新标签、旧快照和点击成功都不能代替原标签的回执。', parameters: {
-    type: 'object', properties: { operation_id: { type: 'string' }, observation_id: { type: 'string' }, outcome: { type: 'string', enum: ['completed', 'not_completed'] }, evidence: { type: 'string', description: '新页面中证明已完成或未完成的具体状态；不写账号密码。' } }, required: ['operation_id', 'observation_id', 'outcome', 'evidence'],
+    type: 'object', properties: { operation_id: { type: 'string' }, observation_id: { type: 'string' }, outcome: { type: 'string', enum: ['completed', 'not_completed'] }, evidence: { type: 'string', description: '直接摘录新页面的结果原文或网站字段，保留否定词与完整回执号。not_completed 必须有明确失败或未完成状态，超时、空列表和编号均不足。截图请描述可见结果。不得引用账号、密码、输入值或按钮。' } }, required: ['operation_id', 'observation_id', 'outcome', 'evidence'],
   } } },
   {
     type: 'function',
@@ -170,12 +170,15 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_find',
-      description: '查快照与 ref，最多 8 条。缺项合查用 query="负责人|日期|截止", regex=true。',
+      description: '查本页含摘要外长表，返回命中行数和末项。同一行多控件时看 rowCount 和 lastRow。翻页用 nextOffset。',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string' },
           regex: { type: 'boolean' },
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 24 },
+          context: { type: 'integer', minimum: 0, maximum: 3 },
         },
         required: ['query'],
       },
@@ -269,7 +272,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       } },
     },
   },
-  { type: 'function', function: { name: 'browser_select_option', description: '设置原生下拉框。单选用 value，多选用 values，接受选项的完整名称或值。', parameters: { type: 'object', additionalProperties: false, properties: {
+  { type: 'function', function: { name: 'browser_select_option', description: '设置原生下拉框。单选 value，多选 values，接受完整名称或值。若控件和选项已列出，直接用 ref。多个独立的查询筛选框可在同一轮分别选择，核对结果后再查询。联动框逐步选择。', parameters: { type: 'object', additionalProperties: false, properties: {
     ...target, value: { type: 'string' }, values: { type: 'array', maxItems: 50, items: { type: 'string' } },
   } } } },
   { type: 'function', function: { name: 'browser_drag', description: '把一个元素拖到同一文档的另一个元素。排序或滑块用 pointer，原生 HTML 拖放区用 html。', parameters: { type: 'object', additionalProperties: false, properties: { from_ref: { type: 'string' }, to_ref: { type: 'string' }, mode: { type: 'string', enum: ['html', 'pointer'] } }, required: ['from_ref', 'to_ref'] } } },
@@ -307,10 +310,14 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_scroll',
-      description: '按像素滚动页面或容器，默认下移 600。',
+      description: '默认翻动整个页面，内层列表加 region。用 amount 移动像素，或用 edge=start/end 到顶/底。默认下移 600px。',
       parameters: {
         type: 'object',
-        properties: { ...target, amount: { type: 'integer' }, horizontal: { type: 'integer' } },
+        properties: {
+          ...target, amount: { type: 'integer' }, horizontal: { type: 'integer' },
+          region: { type: 'string' },
+          edge: { type: 'string', enum: ['start', 'end'] },
+        },
       },
     },
   },

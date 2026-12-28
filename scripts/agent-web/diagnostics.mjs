@@ -37,7 +37,7 @@ export function describeApproval(state) {
 
 // The runner returns argument validation errors as text. Only recognize
 // complete host messages. Keep user values, schema keys and URLs out of logs.
-function validationHint(result) {
+export function validationHint(result) {
   if (typeof result !== 'string' || !result.startsWith('Error: ')) return
   if (result === 'Error: 当前页面、会话或权限下无此工具，请使用最新工具列表。') return 'unavailable'
   const end = result.indexOf('。本次工具调用未执行。请按本工具的参数定义修正后再调用。')
@@ -46,7 +46,7 @@ function validationHint(result) {
   if (issue === '工具参数不是合法 JSON') return 'invalid_json'
   if (!/^参数[. ]/.test(issue)) return
   if (issue.endsWith(' 缺失')) return 'missing_field'
-  if (issue.endsWith(' 不在允许值中')) return 'invalid_choice'
+  if (/ 不在允许值中(?:，可选 \[.*\])?$/.test(issue)) return 'invalid_choice'
   if (issue.endsWith(' 未声明')) return 'undeclared_field'
   if (/ 必须是(?:对象|数组|字符串|布尔值|有效数字| null)$/.test(issue)) return 'invalid_type'
 }

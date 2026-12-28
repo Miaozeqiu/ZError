@@ -117,8 +117,12 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
       const fresh = !result.snapshotStale && !result.empty && !result.busy && result.observation_id === step.id
         && Number.isFinite(result.observed_at) && now - result.observed_at <= 120_000 && result.observed_at <= now
       if (name === 'browser_click') {
-        const proof = result.linkNavigation || result.disclosure
+        const proof = result.linkNavigation || result.disclosure || result.panelView
         if (proof) {
+          if (result.panelView && (result.linkNavigation || result.disclosure || popup || !proof.revealed ||
+            result.requiresRefresh || result.snapshotStale || result.busy || result.loading || result.snapshotError ||
+            result.challenge || result.loginRequired || result.pendingOperations?.length ||
+            /(?:不(?:要|许|得|用|能)?|无需|禁止|别|勿)(?:再|去|自动)?(?:切换|换栏|换页)|(?:然后|接着|再|顺便|并|同时)(?:替我|帮我|去)?(?:报名|预[定约]|加入|购买|支付|投票|参加|退出|发布|选课|退课)/.test(goal))) return
           if (result.linkNavigation) {
             if (stay || popup || result.disclosure || result.navigated !== true
               || /(?:然后|接着|再|顺便|并|同时|帮我)(?:替我|帮我|去)?(?:报名|预[定约]|加入|购买|支付|投票|参加|退出|发布|选课|退课)/.test(goal)) return

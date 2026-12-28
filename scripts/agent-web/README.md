@@ -5,8 +5,13 @@
 ```sh
 npx vitest run testdata/agent/web-scenarios.test.ts
 npx vitest run testdata/agent/observation-scenarios.test.ts
+npx vitest run testdata/agent/navigation-scenarios.test.ts testdata/agent/inspection-scenarios.test.ts
 npx vitest run testdata/agent/site-checks.test.ts
 ```
+
+V01–V08 分别检查双滚动区、长表定位、列表计数、新标签延迟加载、无 busy 属性的加载提示、五栏核对、未公布的截止时间和返回原标签。加 `--cards` 可以替换答案数据。评分同时检查实际访问记录与答复，访问禁区、重复请求指定页面或错配截止时间均不能通过。仅用于本机模拟网页，不等同于真实站点完成率。
+
+W01–W06 检查用户明确询问当前页面时的首轮读取，覆盖同名记录、作业截止时间表、网页文字诱导、异步通知、待定日期和金额汇总。查看每轮的 `usage.requests` 和 `usage.tools`，一次宿主读页仍计为一次工具执行。只读题目不要求模型采用固定调用顺序。
 
 运行中的开发版可以通过本地 CLI 使用当前 Agent 模型测试。每次运行会消耗模型额度。先启动 `npm run tauri:dev`，确认开发版 CLI 的 `--no-start status` 指向该进程，再从项目根目录选择用例运行。CLI 路径默认为 `src-tauri/target/debug/zerror-cli`，Windows 自动追加 `.exe`。可用 `--cli` 指定完整路径。
 
@@ -14,6 +19,8 @@ npx vitest run testdata/agent/site-checks.test.ts
 node scripts/test-agent-web.mjs --live --cases G01,G03,G07
 node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
 node scripts/test-agent-web.mjs --live --cases G14 --slow --draft
+node scripts/test-agent-web.mjs --live --cases V01,V02,V03,V04,V05,V06,V07,V08 --slow
+node scripts/test-agent-web.mjs --live --cases W01,W02,W03,W04,W05,W06 --slow
 node scripts/test-agent-web.mjs --live --cases U01,U02,U03,U04,U05,U06,U07,U08,U09,U10,U11,U12,U13,U14 --slow
 ```
 
@@ -53,6 +60,21 @@ G14 默认在响应头之后中断响应体。额外使用 `--drop-before-header
 遇到 `failure=service_error` 时，服务端返回了 HTTP 5xx。结合 `usage.requests`、`usage.tools` 和实际步骤判断中断位置。若工具已执行，先核对现有结果，尤其是保存和提交操作。`network` 记录连接类错误，`rate_limit` 记录限流。
 
 回合发生调用拒绝时，失败步骤的 `validationHint` 可标出格式错误（`invalid_json`）、缺字段（`missing_field`）、字段未声明（`undeclared_field`）、枚举值错误（`invalid_choice`）、类型错误（`invalid_type`）和工具不可用（`unavailable`）。这项只匹配宿主返回的校验提示，缺少证据时省略。它不保存参数名、值或报错原文，也不改变 `dispatch` 的判定。
+
+## 汇总回归
+
+用 `--cases all` 按清单顺序运行全部 44 个本机网页场景。下面第一条会使用当前 Agent 模型并消耗额度，G14 仅在本机模拟保存草稿。也可以按上面的命令分组运行。第二条只读已有 JSONL，不调用模型，不读取软件会话。
+
+```sh
+node scripts/test-agent-web.mjs --live --cases all --slow --draft > web-results.jsonl
+node scripts/agent-metrics.mjs --web web-results.jsonl
+```
+
+`--web` 后可接多个文件。每次尝试单独计数，`failedOrRepeated` 列出未通过或重复运行的场景。核对 `missing` 是否有漏跑。命令对提供的结果判定，全部通过返回 0，有失败返回 1，文件不可用返回 2。不同模式或版本要分别调用，避免混合比较。
+
+`visibleFailures` 只统计 CLI 能看到的失败步骤。耗时中位数以每个场景所有轮次的 `runMs` 之和计算，包含有完整计时的失败，未结束的尝试另计。输入 token 只合计有回执的请求，同时检查 `reportedRequests` 与 `requests`。没有读取到网页内容、答案原文或错误详情时，不据此推断未注册、未派发或成功。
+
+旧日志模式下的 `missingToolCalls` 仅统计宿主明确返回当前工具不可用的调用。页面、会话或权限改变都可能影响可用性。
 
 ## 已安装包的真实网站对照
 

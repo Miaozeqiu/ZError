@@ -83,11 +83,15 @@ const finish = (result: ActResult, locator: BrowserLocator): ActResult => {
     }
   }
   const reason = result.reason || 'not_found'
+  if (locator.by === 'shadow' && reason === 'invalid' && result.dispatched === false && !result.error) {
+    return { ...result, ok: false, retry: false, requiresRefresh: true, error: '原组件控件已变化或无法定位，请重新读取页面。' }
+  }
   if (result.requiresRefresh) return { ...result, ok: false, reason: 'invalid', retry: false }
   const hint = result.cover ? `，挡住的是「${result.cover}」` : ''
   const names = (result.candidates || []).map((item) => item.text).filter(Boolean)
   const also = names.length ? `。候选：${names.join('、')}` : ''
-  const where = locator.by === 'role' && locator.name
+  const where = locator.by === 'shadow' ? `组件控件「${locator.name || locator.role || '未命名'}」`
+    : locator.by === 'role' && locator.name
     ? `${locator.value}「${locator.name}」`
     : locator.name
       ? `输入框「${locator.name}」`
@@ -98,7 +102,7 @@ const finish = (result: ActResult, locator: BrowserLocator): ActResult => {
     ok: false,
     reason,
     ...(result.dispatched != null ? { dispatched: result.dispatched } : {}),
-    error: `${result.error || REASON_TEXT[reason] || '操作失败'}：${where}${hint}${also}`,
+    error: `${(result.error || REASON_TEXT[reason] || '操作失败').replace(/。$/, '')}：${where}${hint}${also}`,
     cover: result.cover,
     candidates: result.candidates,
     text: result.text,
@@ -267,6 +271,9 @@ export const actOnBrowser = async (
   if (!tried.length) return { ok: false, reason: 'invalid', error: '缺少定位条件' }
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? ACT_TIMEOUT_MS))
   const caps = await browserCapabilities()
+  if (!caps.cdpInput && tried.some(item => item.by === 'shadow')) {
+    return { ok: false, reason: 'invalid', dispatched: false, retry: false, requiresRefresh: true, error: '浏览器已变化，请重新读取组件控件。' }
+  }
   if (caps.cdpInput) {
     return finish(asResult(await callProtocol(id, 'native_input', { op: input.op, locators: tried, text: input.text, timeout }).catch(error => ({ ok: false, reason: 'unstable', retry: false, error: String(error) }))), locator)
   }

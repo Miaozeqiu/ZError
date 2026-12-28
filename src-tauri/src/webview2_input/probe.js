@@ -6,7 +6,18 @@ function(checkLink){
   const r=this.getBoundingClientRect();
   let x=r.left+r.width/2,y=r.top+r.height/2,win=this.ownerDocument.defaultView;
   if(r.width<1||r.height<1||this.ownerDocument.defaultView.getComputedStyle(this).visibility==='hidden') return {ok:false,reason:'hidden'};
-  const hit=win.document.elementFromPoint(x,y);
+  let hit=win.document.elementFromPoint(x,y);
+  const roots=[];
+  for (let root=this.getRootNode?.(); root?.host; root=root.host.getRootNode()) roots.push(root);
+  const pin=win.__zeShadowInputPins?.get?.(this);
+  if ((roots.length && !pin) || (pin && !pin())) return {ok:false,reason:'invalid',retry:false,requiresRefresh:true};
+  // At document level a hit in an open component resolves to its host.
+  // Verify every outer layer before accepting the inner point.
+  while(roots.length) {
+    const root=roots.pop();
+    if (hit!==root.host) return {ok:false,reason:'covered'};
+    hit=root.elementFromPoint?.(x,y);
+  }
   if(!hit || !(hit===this || this.contains(hit))) return {ok:false,reason:'covered'};
   try {
     while(win!==top){
@@ -19,7 +30,7 @@ function(checkLink){
   }catch { return {ok:false,reason:'invalid'}; }
   // Only the native click path requests a binding. A ready probe never returns
   // the label, destination or any other attribute to callers.
-  const menu = checkLink && this.ownerDocument === top.document && top.frames.length > 0 &&
+  const menu = checkLink && !pin && this.ownerDocument === top.document && top.frames.length > 0 &&
     this.matches('a:not([role]),a[role=""],[role="tab"],[role="link"],[role="menuitem"]') &&
     !this.isContentEditable && !this.hasAttribute('aria-checked') &&
     !this.closest('[data-zerror-private]') && !this.querySelector('input,textarea,[data-zerror-private]');

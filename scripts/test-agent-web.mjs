@@ -6,16 +6,15 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { describeApproval, describeTurn } from './agent-web/diagnostics.mjs'
-import { groups, scenario } from './agent-web/scenarios.mjs'
-import { groups as observationGroups, scenario as observationScenario } from './agent-web/observation-scenarios.mjs'
+import { cases } from './agent-web/cases.mjs'
 
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, slow: { type: 'boolean' }, cards: { type: 'boolean' }, 'drop-before-headers': { type: 'boolean' },
   draft: { type: 'boolean' }, cases: { type: 'string' }, cli: { type: 'string' },
 } })
-const selected = values.cases?.split(',') || []
-if (!values.live || !selected.length || selected.some(id => !groups.includes(id) && !observationGroups.includes(id))) {
-  console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U14，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
+const selected = values.cases === 'all' ? [...cases.keys()] : values.cases?.split(',') || []
+if (!values.live || !selected.length || selected.some(id => !cases.has(id))) {
+  console.error('请用 --live --cases G01,U05 指定场景。支持 G01 到 G16、U01 到 U14、V01 到 V08、W01 到 W06，可加 --cards 或 --slow。测试消耗当前 Agent 模型的额度。')
   process.exit(2)
 }
 const call = websiteTestCli(values.cli)
@@ -25,7 +24,7 @@ const page = body => `<!doctype html><html lang="zh"><meta charset="utf-8"><titl
     article{display:flex;gap:20px;border-bottom:1px solid #ccc}iframe{width:100%;height:310px}
   </style><body>${body}</body></html>`
 async function exercise(group) {
-  const scenarioRun = observationGroups.includes(group) ? observationScenario(group, values) : scenario(group, values)
+  const scenarioRun = cases.get(group)(group, values)
   const report = { group, cards: !!values.cards, slow: !!values.slow, turns: [], events: scenarioRun.events }
   if (group === 'G14') report.draft = !!values.draft
   const sessions = await call('agent.list')

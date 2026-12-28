@@ -50,7 +50,8 @@ function includeTemplateTools(selected: Set<string>) {
 
 // 宿主注册表决定工具能否执行；此处只筛选本次提供给模型的参数定义。
 export function modelAgentTools<T extends NamedTool>(available: T[], session?: AgentChatSession | null,
-  draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup, pageUrl = '', vision = false) {
+  draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup, pageUrl = '', vision = false,
+  retry: ReadonlySet<string> = new Set()) {
   const selected = new Set(core)
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
@@ -167,6 +168,9 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     selected.add('get_file_info')
     selected.add('read_range')
   }
+  // A validation failure should not cost a separate schema lookup. Resolve
+  // the name against the current registry; never restore a stale definition.
+  for (const name of retry) if (name !== LOAD_AGENT_TOOLS) selected.add(name)
   includeTemplateTools(selected)
   const directory = new Set<string>()
   const registry = new Map(available.map(tool => [tool.function.name, tool]))

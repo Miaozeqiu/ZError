@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { clipSnapshot, findInSnapshot } from '../../src/services/browser/engine/pageSnap'
+import { cachedPageSnap, clipSnapshot, findInSnapshot, freshTextOnlyPage, invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 describe('page snapshot cache', () => {
+  it('短期复用无控件正文，不把加载中、空白、过期或新网址当作刚读过的页面', () => {
+    const id = 'text-only'
+    const url = 'https://example.test/info'
+    const fields = { url, snapshot: '- text "场次安排"', refs: [], title: '' }
+    try {
+      rememberPageSnap(id, fields)
+      expect(freshTextOnlyPage(id, url)).toBe(true)
+      expect(freshTextOnlyPage(id, url + '/other')).toBe(false)
+      cachedPageSnap(id)!.at -= 2000
+      expect(freshTextOnlyPage(id, url)).toBe(false)
+      for (const state of [{ busy: true }, { snapshot: ' ' }, { httpStatus: 403 as const }, { sensitive: true }]) {
+        rememberPageSnap(id, { ...fields, ...state })
+        expect(freshTextOnlyPage(id, url)).toBe(false)
+      }
+    } finally { invalidatePageSnap(id) }
+  })
+
   it('超过 80 行就截断', () => {
     const lines = Array.from({ length: 100 }, (_, index) => `- button "第${index}项" [ref=e${index + 1}]`)
     const clip = clipSnapshot(lines.join('\n'))

@@ -8,7 +8,8 @@ import { explainEvalError, videoSnapshotNote } from '../../browser/eval'
 import { cachedPageSnap, invalidatePageSnap } from '../../browser/engine/pageSnap'
 import { isNativeSelectRef, rememberPageRefs } from '../../browser/engine/refs'
 import { BROWSER_KEY_MODIFIERS, BROWSER_PRESS_KEYS } from '../toolDefs/browserPrimitiveTools'
-import { attachActionSnapshot } from '../../browser/engine/wait'
+import { attachActionSnapshot, waitForNavigation } from '../../browser/engine/wait'
+import { scrollRegionScript } from '../../browser/engine/scrollRegions'
 import { hoverScreenshotPoint } from '../../browser/engine/pointer'
 import { hasWrittenLogin, recordLoginFill } from '../../browser/engine/loginFrame'
 
@@ -65,13 +66,44 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const invalid = (error: string) => JSON.stringify({ ok: false, reason: 'invalid', error })
     if (action === 'select' && (typeof args.value === 'string') === Array.isArray(args.values)) return invalid('请选择 value 或 values 中的一项')
     if ((ref && (selector || frame)) || (frame && !selector) || (action !== 'scroll' && !ref && !selector)) return invalid('请使用当前快照的 ref，或使用已核实的 selector 和可选 frame')
+    const scopedScroll = action === 'scroll' && (args.region != null || args.edge != null)
+    if (scopedScroll && ((args.region != null && !args.region) || ref || selector || frame ||
+      (args.edge != null && (!['start', 'end'].includes(args.edge) || args.amount != null)))) {
+      return invalid('纵向滚动只用 edge=start/end 或 amount 其中一项。滚动内层列表时另传 region。')
+    }
     const locator: BrowserLocator | undefined = ref ? await resolveRefLocator(browserId, ref) : selector ? { by: 'css', value: selector, frame } : undefined
     const other: BrowserLocator | undefined = action === 'drag' ? await resolveRefLocator(browserId, String(args.to_ref || '')) : undefined
     if ((ref && !locator) || (action === 'drag' && !other)) return observedJson(browserId, { ok: false, reason: 'invalid', requiresRefresh: true, error: '拖放或控件的 ref 已失效，请使用新快照' })
     const delta = (amount: unknown, fallback: number) => Number.isFinite(Number(amount)) ? Math.max(-20000, Math.min(20000, Number(amount))) : fallback
     const params = action === 'scroll' ? { x: delta(args.horizontal, 0), y: delta(args.amount, args.horizontal == null ? 600 : 0) }
       : action === 'drag' ? { mode: args.mode === 'pointer' ? 'pointer' : 'html' } : { value: args.value, values: args.values }
-    const result = await ctx.runElementAction(browserId, action, params, locator, other)
+    const snap = action === 'scroll' ? cachedPageSnap(browserId) : null
+    const stale = () => JSON.stringify({ ok: false, reason: 'stale', requiresRefresh: true, error: '滚动区域已变化，先读取当前页。' })
+    const switched = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
+    let result
+    if (scopedScroll) {
+      const { region: id, edge } = args
+      // Only an explicitly unscoped edge targets the root. An unknown or
+      // stale region must never fall back to scrolling the whole document.
+      const region = id === undefined ? null : snap?.scrollRegions?.find(r => r.id === id)
+      ctx.signal?.throwIfAborted()
+      if (!snap || region === undefined || snap.protectedSnapshot || snap.sensitive || snap.captcha || snap.httpStatus || switched()) return stale()
+      result = asObject(await ctx.evalBrowserView(browserId, scrollRegionScript(region, snap.url, params.x!, params.y!, edge)))
+      ctx.signal?.throwIfAborted()
+      if (switched()) return stale()
+      if (!result.ok) return JSON.stringify(result)
+    } else {
+      result = await ctx.runElementAction(browserId, action, params, locator, other)
+    }
+    if (snap && result.ok && (result.deltaY || result.deltaX) && !snap.protectedSnapshot && !snap.sensitive && !snap.captcha) {
+      // Let a passive listener start a request; do not repeat the action.
+      await ctx.waitMs(120)
+      await waitForNavigation(browserId, {
+        from: snap.url, settleBusy: 'pending', afterScroll: true, signal: ctx.signal, currentBrowser: ctx.currentBrowser,
+      })
+      ctx.signal?.throwIfAborted()
+      if (switched()) return stale()
+    }
     const stationary = action === 'scroll' && result.ok === true && result.deltaX === 0 && result.deltaY === 0
     const receipt = stationary ? { ...result, scrolled: false,
       hint: '滚动目标没有移动。快照也包含已加载的屏外内容，不要反复滚动。查缺项用 browser_find；确需滚动时核对实际滚动容器。' } : result

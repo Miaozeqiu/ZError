@@ -2,23 +2,28 @@ import { SAME_ORIGIN_FRAMES, asObject, evalBrowserView } from '../eval'
 import { documentRecord } from '../documents'
 import { loginNotice, loginRefs, readLoginFrame } from './loginFrame'
 import { callProtocol } from '../protocol'
-import { disclosureDocuments, linkDestinations, popupDestinations, rememberPageRefs, type PageRef } from './refs'
+import { disclosureDocuments, linkDestinations, popupDestinations, viewSwitches, rememberPageRefs, type PageRef } from './refs'
 import { beginPageSnap, rememberPageSnap } from './pageSnap'
 import menuTriggers from './menuTriggers.inject.js?raw'
 import visibleDom from './visibleDom.inject.js?raw'
 import nativeSelect from './nativeSelect.inject.js?raw'
 import semanticText from './semanticText.inject.js?raw'
+import regionScan from './scrollRegions.inject.js?raw'
+import { snapshotRegions, type ScrollRegion } from './scrollRegions'
 import discovery from './discovery.inject.js?raw'
+import shadowControl from '../../../../src-tauri/src/webview2_input/shadow.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
-export const SNAPSHOT_SCRIPT = `(function(){
+const snapshotScript = (search: boolean, shadow = false) => `(function(){
 ${SAME_ORIGIN_FRAMES}
 ${menuTriggers}
 ${visibleDom}
 ${nativeSelect}
 ${semanticText}
+${regionScan}
 ${discovery}
+const __zeShadowControl = ${shadow ? shadowControl : 'null'};
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -63,8 +68,10 @@ function __zeLabel(el){
   var t = '';
   if (ph && titled && ph !== titled && (tag === 'input' || tag === 'textarea')) t = ph;
   else t = titled;
+  // An editable value is not a control name or an independent search result.
+  var editable = tag === 'textarea' || (tag === 'input' && !/^(submit|button|image|reset)$/.test(type));
   if (!t && !skipValue) {
-    try { t = ph || (el.shadowRoot ? '' : el.innerText || el.textContent || el.value || ''); } catch (e2) {}
+    try { t = ph || (editable || el.shadowRoot ? '' : el.innerText || el.textContent || el.value || ''); } catch (e2) {}
   }
   t = String(t || '').replace(/\\s+/g, ' ').trim();
   if (t && t !== 'on' && t === ph) return t.slice(0, 80);
@@ -232,7 +239,7 @@ function __zeTakeRefs(buckets){
   for (var n = 0; n < chosen.length; n++) chosen[n].id = 'e' + (n + 1);
   return chosen;
 }
-function __zeScanFrame(win, path, controls){
+function __zeScanFrame(win, path, controls, scope, roots){
   var doc = null;
   try { doc = win.document; } catch (e) { return []; }
   if (!doc) return [];
@@ -283,6 +290,7 @@ function __zeScanFrame(win, path, controls){
     var tag = String(el.tagName || '').toLowerCase();
     // A titled iframe names a document, not a button in its parent.
     if (tag === 'iframe' || tag === 'frame' || !__zeExposed(el)) continue;
+    if (scope.has(el) && !el.matches('[role="button"],[role="link"],[role="tab"],[onclick]')) continue;
     const card = cards.get(el);
     const search = __zeSearchName(el);
     const cover = search && __zeVisible(el) && __zeSearchCover(el);
@@ -355,6 +363,15 @@ function __zeScanFrame(win, path, controls){
     var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
     refs.push({ id: id, role: role, name: name || role, value: value, locator: locator, checked: checked, disabled: disabled, framePath: path, frameLabel: frameHint });
     if (tag === 'select') Object.assign(refs[refs.length - 1], __zeSelectInfo(el, optionBudget));
+    // An ordinary view button can change a same-document panel. Form
+    // controls, toggles, download links and explicit actions don't qualify.
+    if (!path && !disabled && tag === 'button' && (role === 'button' || role === 'tab') &&
+        !el.form && !el.closest('form, a, label, [role=form], [contenteditable]') &&
+        !el.matches('[type=submit i],[type=reset i],[form],[formaction],[formmethod],[name],[value],[aria-pressed],[aria-haspopup],[aria-expanded],[data-action],[data-url],[popovertarget]') &&
+        !el.querySelector('input,select,textarea,a,[contenteditable]') && name === __zeChromeWord(el.innerText || el.textContent)) {
+      refs[refs.length - 1].viewOrigin = doc.defaultView.performance.timeOrigin;
+      refs[refs.length - 1].viewPath = __zePath(el, Infinity);
+    }
     if (__zeDisclosure(el)) {
       var disclosure = refs[refs.length - 1];
       disclosure.expanded = el.parentElement.open;
@@ -386,7 +403,7 @@ function __zeScanFrame(win, path, controls){
     var extra = doc.querySelectorAll('label, span, em, i, b, p, li, [data-url], [data-id], [class*="nav"], [class*="check"], [class*="Check"], [class*="auto"], [class*="remember"], [style*="cursor: pointer"]');
     for (var x = 0; x < extra.length && refs.length < ${SNAPSHOT_LIMIT}; x++) {
       var node = extra[x];
-      if (__zeResultFragment(node, panels)) continue;
+      if (scope.has(node) || __zeResultFragment(node, panels)) continue;
       if (node.closest('select') || node.closest('label')?.control?.localName === 'select') continue;
       var hook = String(node.getAttribute('data-url') || node.getAttribute('onclick') || node.getAttribute('href') || '');
       var chromeName = __zeChromeName(node);
@@ -429,6 +446,30 @@ function __zeScanFrame(win, path, controls){
     }
   } catch (e5) {}
   __zeAssignNth(refs, controls);
+  // Keep normal role ordinals stable. Only the WebView2 host can resolve
+  // these private bindings. Never offer a light-DOM fallback for them.
+  if (__zeShadowControl && !sensitive && roots.length) {
+    let budget = 600;
+    for (const root of roots) {
+      if (budget <= 0 || refs.length >= cap) break;
+      for (const node of root.querySelectorAll('button, input, textarea, select, a[href], details > summary, [role]')) {
+        if (--budget < 0 || refs.length >= cap) break;
+        if (!__zePainted(node)) continue;
+        const bound = __zeShadowControl(doc, node);
+        if (!bound) continue;
+        const { role, name, value } = bound;
+        const locator = { by:'shadow', value, name };
+        if (path) locator.framePath = path;
+        const ref = { id:'e' + (refs.length + 1), role, name, locator, framePath:path, frameLabel:frameHint,
+          disabled:node.matches(':disabled,[aria-disabled="true"]') };
+        if (role === 'checkbox' || role === 'radio') ref.checked = !!node.checked;
+        if (node.localName === 'select') Object.assign(ref, __zeSelectInfo(node, optionBudget));
+        if (node.localName === 'a' && node.target === '_blank') ref.opensTab = true;
+        refs.push(ref);
+        controls.set(node, ref);
+      }
+    }
+  }
   return refs;
 }
 // Rich-text editors put their entire bootstrap script in iframe.src. Keep
@@ -441,13 +482,16 @@ function __zeFrameSrc(value){
 // The text walk stops at controls and can exhaust its budget before reaching
 // a sign-in widget. Check open component trees separately before suggesting
 // screenshots. If the bounded scan is incomplete, withhold the suggestion.
-function __zeSensitive(root, depth = 0) {
+function __zeSensitive(root, roots, depth = 0) {
   if (depth > 60) return true;
   if (root.querySelector('input[type="password"], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]')) return true;
   const walker = (root.ownerDocument || root).createTreeWalker(root, 1);
   for (let el; (el = walker.nextNode());) {
     if (--sensitiveBudget < 0) return true;
-    if (el.shadowRoot?.nodeType === 11 && __zeSensitive(el.shadowRoot, depth + 1)) return true;
+    if (el.shadowRoot?.nodeType === 11) {
+      if (__zeShadowControl && roots.length < 128) roots.push(el.shadowRoot);
+      if (__zeSensitive(el.shadowRoot, roots, depth + 1)) return true;
+    }
   }
   return false;
 }
@@ -460,10 +504,25 @@ function __zeWalkFrames(win, path, depth, buckets, frames){
   var hint = '';
   try { hint = __zeFrameHint(win); } catch (eHint) {}
   var controls = new Map();
-  sensitive ||= __zeSensitive(doc);
-  buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path, controls) });
+  const roots = [];
+  sensitive ||= __zeSensitive(doc, roots);
+  if (sensitive && textBudget.search) {
+    textBudget.search = false;
+    textBudget.nodes = Math.min(600, textBudget.nodes);
+    textBudget.chars = Math.min(7200, textBudget.chars);
+  }
+  var scope = new Map();
+  if (!sensitive) {
+    try {
+      __zeScrollRegions(doc, path, regionBudget, (el, region) => {
+        regions.push(region);
+        scope.set(el, region.id);
+      });
+    } catch (eRegion) {}
+  }
+  buckets.push({ path: path, label: hint, refs: __zeScanFrame(win, path, controls, scope, roots) });
   if (textBudget.chars > 0 && textBudget.nodes > 0) {
-    try { lines.push(...__zeSemanticText(doc, path, controls, textBudget)); } catch (eText) {}
+    try { lines.push(...__zeSemanticText(doc, path, controls, textBudget, scope)); } catch (eText) {}
   }
   var list = [];
   try { list = doc.querySelectorAll('iframe, frame'); } catch (eList) { return; }
@@ -508,8 +567,9 @@ var iframes = [];
 var lines = [];
 var sensitive = false;
 var sensitiveBudget = 12000;
+var regions = [], regionBudget = { left: 6, nodes: 2400 };
 var optionBudget = { chars: 2400 };
-var textBudget = { chars: 7200, nodes: 600, graphics: 8, generated: 120, truncated: false };
+var textBudget = { search: ${search}, chars: ${search ? 96000 : 7200}, nodes: ${search ? 3200 : 600}, graphics: 8, generated: 120, truncated: false };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
 var title = String(document.title || '');
@@ -518,7 +578,7 @@ var bodyText = '';
 try { bodyText = String((document.body && document.body.innerText) || ''); } catch (eBody) {}
 var captcha = !!(document.querySelector('#ucode, .yzmInp, form[action*="processVerify"], img[src*="processVerify"]')
   || /请输入图片中的验证码|【\\s*9010\\s*】/.test(bodyText));
-window.__ZE_SNAP_REFS__ = refs;
+window.__ZE_SNAP_REFS__ = __zeShadowControl ? refs.filter(ref => ref.locator.by !== 'shadow') : refs;
 var httpStatus, navigationStamp;
 try {
   var navigation = window.performance.getEntriesByType('navigation')[0];
@@ -529,8 +589,12 @@ try {
         && navigation.responseStatus < 300) navigationStamp = window.performance.timeOrigin;
   }
 } catch (ePerformance) {}
-return { url: location.href, title: title, httpStatus: httpStatus, navigationStamp: navigationStamp, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated };
+return { url: location.href, title: title, httpStatus: httpStatus, documentStamp: window.performance.timeOrigin, navigationStamp: navigationStamp, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated, regions: sensitive || captcha ? [] : regions };
 })()`
+
+export const SNAPSHOT_SCRIPT = snapshotScript(false)
+export const SEARCH_SNAPSHOT_SCRIPT = snapshotScript(true)
+export const windowsSnapshotScript = (search = false) => snapshotScript(search, true)
 
 export type SnapFrameInfo = {
   path: string
@@ -542,10 +606,10 @@ export type SnapFrameInfo = {
   hidden?: boolean
 }
 
-export type SnapshotLine = { role: string; text: string; framePath: string; busy?: boolean; before?: number }
+export type SnapshotLine = { role: string; text: string; framePath: string; busy?: boolean; before?: number; region?: string }
 
 // A literal reference in untrusted page text must not become a browser_find target.
-const pageText = (text: string) => JSON.stringify(text).replace(/\[(?=(?:ref|frame)=)/gi, '\\u005b')
+const pageText = (text: string) => JSON.stringify(text).replace(/\[(?=(?:ref|frame|region)=)/gi, '\\u005b')
 
 const refLine = (ref: PageRef) => {
   const name = ref.name ? ` ${pageText(ref.name)}` : ''
@@ -561,7 +625,7 @@ const refLine = (ref: PageRef) => {
 
 const frameLabelOf = (frame: SnapFrameInfo) => frame.mid || frame.id || frame.name || frame.src || frame.path
 
-export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = [], content: SnapshotLine[] = []) => {
+export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = [], content: SnapshotLine[] = [], regions: ScrollRegion[] = []) => {
   const groups = new Map<string, PageRef[]>()
   for (const ref of refs) {
     const key = ref.framePath || ''
@@ -576,13 +640,27 @@ export const formatAriaSnapshot = (refs: PageRef[], frames: SnapFrameInfo[] = []
     emitted.add(path)
     const list = groups.get(path) || []
     const blocks = content.filter(item => item.framePath === path)
-    if (!list.length && !path && !blocks.length) return
+    const scopes = regions.filter(region => region.framePath === path)
+    if (!list.length && !path && !blocks.length && !scopes.length) return
     if (path) lines.push(`- iframe ${pageText(label || path)} [frame=${path}]`)
     const indent = path ? '  ' : ''
+    const regionLine = (region: ScrollRegion) => indent + '- region ' +
+      pageText(region.label || '滚动区') + ' [region=' + region.id + '] x=' + region.x + ' y=' + region.y +
+      ' 纵向=' + region.top + '/' + region.max + ' browser_scroll(region, edge=end 或 amount)'
+    let lastScope: string | undefined
+    for (const scope of scopes) {
+      if (!blocks.some(line => line.region === scope.id)) lines.push(regionLine(scope))
+    }
     let index = 0
     for (let i = 0; i <= list.length; i++) {
       while (index < blocks.length && (i === list.length || (blocks[index].before ?? Infinity) <= i + 1)) {
         const block = blocks[index++]
+        if (block.region !== lastScope) {
+          const scope = scopes.find(region => region.id === block.region)
+          if (scope) lines.push(regionLine(scope))
+          else if (lastScope && scopes.length) lines.push(indent + '- /region')
+          lastScope = scope?.id
+        }
         lines.push(`${indent}- ${block.role} ${pageText(block.text)}${block.busy ? ' [busy]' : ''}`)
       }
       if (i < list.length) lines.push(indent + refLine(list[i]))
@@ -677,6 +755,8 @@ const isProtectedDocumentError = (error: unknown) =>
 
 export const readPageSnapshot = async (browserId: string, options: {
   gen?: number
+  search?: boolean
+  shadowControls?: boolean
   controlEpoch?: number
   frameQuery?: { frame?: string; maxFrames: number }
 } = {}) => {
@@ -684,7 +764,9 @@ export const readPageSnapshot = async (browserId: string, options: {
   const control = options.controlEpoch == null ? undefined : { expectedEpoch: options.controlEpoch }
   let raw: Record<string, unknown>
   try {
-    raw = asObject(await evalBrowserView(browserId, SNAPSHOT_SCRIPT, control))
+    const script = options.shadowControls ? windowsSnapshotScript(options.search)
+      : options.search ? SEARCH_SNAPSHOT_SCRIPT : SNAPSHOT_SCRIPT
+    raw = asObject(await evalBrowserView(browserId, script, control))
   } catch (error) {
     if (!isProtectedDocumentError(error)) throw error
     const page = await readProtectedSnapshot(browserId, control, Boolean(options.frameQuery))
@@ -694,6 +776,7 @@ export const readPageSnapshot = async (browserId: string, options: {
     rememberPageRefs(browserId, page.refs)
     return page
   }
+  const sourceRows = new Map<string, { key: string; text: string }>()
   const refs: PageRef[] = (Array.isArray(raw.refs) ? raw.refs : []).map((item, index) => {
     const row = asObject(item)
     const locator = asObject(row.locator)
@@ -725,6 +808,14 @@ export const readPageSnapshot = async (browserId: string, options: {
         role: String(row.role || ''),
       },
     } satisfies PageRef
+    if (ref.context && typeof row.rowIndex === 'number' && Number.isSafeInteger(row.rowIndex) && row.rowIndex > 0) {
+      sourceRows.set(ref.id, { key: (ref.framePath || '') + ':' + row.rowIndex, text: ref.context })
+    }
+    if ((ref.role === 'button' || ref.role === 'tab') && !ref.disabled && !ref.framePath &&
+      typeof row.viewOrigin === 'number' && row.viewOrigin > 0 && Number.isFinite(row.viewOrigin) &&
+      typeof row.viewPath === 'string' && row.viewPath.length > 0 && row.viewPath.length <= 800) {
+      viewSwitches.set(ref, { origin: row.viewOrigin, path: row.viewPath })
+    }
     if (ref.role === 'link' && ref.opensTab && !ref.disabled && !ref.framePath && typeof row.popupUrl === 'string') {
       popupDestinations.set(ref, row.popupUrl)
     }
@@ -764,7 +855,11 @@ export const readPageSnapshot = async (browserId: string, options: {
   const activeLogin = login && frames.some(f => f.frameId === login.binding.frameId && f.loaderId === login.binding.loaderId)
     ? login : undefined
   const fields = activeLogin ? loginRefs(activeLogin) : []
-  const content = (Array.isArray(raw.lines) ? raw.lines : []).slice(0, 300).map(item => {
+  const regions = activeLogin || raw.sensitive || raw.captcha || raw.httpStatus ? [] : snapshotRegions(raw.regions)
+  const rows = Array.isArray(raw.lines) ? raw.lines : []
+  const maxLines = options.search && !raw.sensitive ? 1600 : 300
+  const textTruncated = raw.textTruncated === true || rows.length > maxLines
+  const content = rows.slice(0, maxLines).map(item => {
     const row = asObject(item)
     const role = String(row.role || '')
     return {
@@ -772,6 +867,7 @@ export const readPageSnapshot = async (browserId: string, options: {
       text: String(row.text || '').slice(0, 240),
       framePath: String(row.framePath || ''),
       busy: row.busy === true,
+      region: typeof row.region === 'string' ? row.region : undefined,
       before: Number(row.before) > 0 ? Number(row.before) : undefined,
     }
   })
@@ -785,12 +881,14 @@ export const readPageSnapshot = async (browserId: string, options: {
     framesCapped: identities?.framesCapped === true,
     refs: fields.length ? [...fields, ...refs] : refs,
     snapshot: [activeLogin && (loginNotice(activeLogin) || '内嵌登录表单，先核对登录方式，再用 browser_request_credentials。'),
-      formatAriaSnapshot(fields), formatAriaSnapshot(refs, iframes, content)].filter(Boolean).join('\n') +
-      (raw.textTruncated === true ? '\n部分正文已省略，当前内容可能不完整。' : ''),
+      formatAriaSnapshot(fields), formatAriaSnapshot(refs, iframes, content, regions)].filter(Boolean).join('\n') +
+      (textTruncated ? '\n部分正文已省略，用 browser_find 按关键词查找。' : ''),
     ...(content.some(item => item.busy) ? { busy: true } : {}),
   }
   if (!rememberPageSnap(browserId, {
-    ...page, sensitive: raw.sensitive === true || Boolean(activeLogin), hasGraphics: content.some(item => item.role === 'graphic'),
+    ...page, sourceRows, scrollRegions: regions, textTruncated, searchExpanded: options.search, sensitive: raw.sensitive === true || Boolean(activeLogin), hasGraphics: content.some(item => item.role === 'graphic'),
+    ...(typeof raw.documentStamp === 'number' && Number.isFinite(raw.documentStamp) && raw.documentStamp > 0
+      ? { documentStamp: raw.documentStamp } : {}),
     ...(typeof raw.navigationStamp === 'number' && Number.isFinite(raw.navigationStamp) && raw.navigationStamp > 0
       ? { navigationStamp: raw.navigationStamp } : {}),
   }, generation)) {

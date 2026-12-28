@@ -1,7 +1,7 @@
 import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
 import { estimateImageTokens } from './imageBudget'
 import { projectToolResult } from './toolResultProjection'
-import { PAGE_TOOLS, retainPageExcerpts } from './browserEvidence'
+import { PAGE_TOOLS, retainPageExcerpts, retirePageHandles, tablePreview } from './browserEvidence'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
 
@@ -59,6 +59,7 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
     const summary = Object.fromEntries(['ok', 'error', 'reason', 'url', 'title', 'navigated', 'opened', 'course', 'assignment', 'path', 'frame', 'empty', 'captcha', 'observation_id', 'operation_id', 'resultUncertain', 'pendingOperations'].filter(key => next[key] !== undefined).map(key => [key, next[key]]))
     return JSON.stringify({ ...summary, history_ref: reference, history: '定位控件用最新快照。' })
   }
+  tablePreview(next)
   return JSON.stringify(next)
 }
 const historicalContent = projectToolResult
@@ -264,12 +265,13 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     unique = deduplicatePageSnapshots(next)
     tokens = estimateContextTokens(unique)
   }
-  if (priorTurn || pages.length === 0 || tokens >= budget) return unique
+  if (priorTurn || pages.length === 0) return unique
+  if (tokens >= budget) return retirePageHandles(unique)
   let start = messages.length - 1
   while (start >= 0) {
     const row = messages[start]
     if (row.role === 'user' && !image(row) && row.__agentContinuation !== true) break
     start--
   }
-  return retainPageExcerpts(messages, pages.filter(index => index > start), unique, budget - tokens)
+  return retirePageHandles(retainPageExcerpts(messages, pages.filter(index => index > start), unique, budget - tokens))
 }

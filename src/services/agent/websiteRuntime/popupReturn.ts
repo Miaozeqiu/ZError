@@ -41,5 +41,5 @@ export function sitePopupHint(session: Tabs | undefined, peek: (id: string) => s
   const host = websitePrimaryHost(origin.url)
   if (!host || host !== websitePrimaryHost(peek(origin.child))) return ''
   return '【站点标签】当前是新标签，先在本页核对详情。如需原列表，用 browser_select_tab(' +
-    JSON.stringify({ browser_id:origin.opener }) + ') 返回来源标签，再用站点工具或 browser_get_page 读取最新结果。不要重开网址或沿用旧计数。'
+    JSON.stringify({ browser_id:origin.opener }) + ') 返回来源标签，先看 selectedPage，缺少内容再用站点工具或 browser_get_page。不要重开网址或沿用旧计数。'
 }

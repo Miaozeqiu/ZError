@@ -20,6 +20,8 @@ export type PageRef = {
 // receipts. A destination expires with the exact snapshot that supplied it.
 export const popupDestinations = new WeakMap<PageRef, string>()
 export const linkDestinations = new WeakMap<PageRef, string>()
+// Private identity for a view switch. Never a locator or authorization.
+export const viewSwitches = new WeakMap<PageRef, { origin: number; path: string }>()
 // An aria-expanded attribute alone does not identify a native disclosure.
 // Keep the document stamp and visibility check local to the actual snapshot.
 export const disclosureDocuments = new WeakMap<PageRef, { origin: number; hasBody: boolean }>()

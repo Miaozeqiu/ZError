@@ -5,6 +5,7 @@ import { browserMutation, RunBudgetError, unverifiedOperations, type RunCheckpoi
 import { isWebsiteRuntimeToolName, websiteUrlInScope } from './websiteRuntime/protocol'
 import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
 import { logoutEvidence, webOrigin } from './logoutObservation'
+import { verifiedPopupReturn } from './tabReadback'
 
 export type AgentTaskOutcome = 'completed' | 'blocked' | 'incomplete'
 export type CompletionStep = { id: string; name: string; status: string; result?: string; arguments?: string; receipt?: ToolReceipt }
@@ -173,8 +174,10 @@ export function pendingActionContext(state: GoalSnapshot) {
 }
 
 // A limit report is local and non-authoritative. Never echo model guesses, URLs or page text.
-export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint) {
-  const parts = ['已达到本轮执行上限，任务尚未完成。']
+export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint, cause?: 'repeated_observation') {
+  const parts = [cause === 'repeated_observation'
+    ? '连续多轮读取都没有获得新信息，已停止重复查询。任务尚未完成。'
+    : '已达到本轮执行上限，任务尚未完成。']
   const pending = pendingActionContext(state)
   if (unverifiedOperations(run).length) {
     parts.push('有已发出但未确认结果的操作。继续时会先核对原页面，不会自动重发。')
@@ -206,8 +209,10 @@ export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint) {
   }
   const remaining = state.todos.filter(item => item.status === 'pending').length
   if (remaining) parts.push(`清单还有 ${remaining} 项待处理。`)
-  // No recoverable checkpoint: retain the original error and failed status.
-  if (parts.length === 1) return
+  // A plain page or a search can loop without producing a package
+  // checkpoint or a checklist. Stop that loop too, but do not promise a
+  // resumable cursor. For other limits retain the original hard error.
+  if (parts.length === 1) return cause === 'repeated_observation' ? parts[0] : undefined
   parts.push('发送“继续”可以从已保留的进度接着处理。')
   return parts.join('')
 }
@@ -242,7 +247,8 @@ export function canReviewFinalReply(state: TaskSnapshot) {
   // tab switch or a failed follow-up still cannot confirm an older action.
   const subsequent = steps.slice(steps.lastIndexOf(action))
   const popupRead = action.name === 'browser_click' && object(action.result).popupNavigation
-    && state.reviewRequested && state.reviewObservationId && subsequent.at(-1)?.id === state.reviewObservationId
+    && ((state.reviewRequested && state.reviewObservationId && subsequent.at(-1)?.id === state.reviewObservationId)
+      || (!state.reviewRequested && verifiedPopupReturn(subsequent, state.browserId, state.url)))
   if (subsequent.some(step => {
     const result = object(step.result)
     return step.status === 'failed' || result.ok === false || result.error || result.denied || (step.name === 'browser_select_tab' && !popupRead)

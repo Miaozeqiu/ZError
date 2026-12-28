@@ -150,6 +150,31 @@ describe('same task completion through the real chat loop and model runner', () 
     const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
     expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
   })
+  it('用户明确查询当前页时，首个请求含一次真实工具回执，日期核对和历史记录都能使用', async () => {
+    await init()
+    api.disabledTools.add('browser_site_academy__login')
+    api.disabledTools.add('browser_site_academy__study')
+    const url = 'https://example.test/list'
+    api.pageUrl.mockReturnValue(url)
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, url,
+      snapshot: '- heading "报名" [ref=e1]\n- text "报名截止时间：2026/04/18 19:30"\n- textbox "姓名" [ref=e2] value="测试私密输入"' }))
+    api.fetch.mockResolvedValueOnce({ content: '报名截止时间为 2026/04/19 19:30。' })
+    const pending = send('查看当前页面，报名截止时间是什么？')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.fetch).toHaveBeenCalledTimes(1)
+    const messages = JSON.parse(api.fetch.mock.calls[0][1].body).messages
+    const index = messages.findIndex((row: any) => row.role === 'tool' && row.name === 'browser_get_page')
+    expect(index).toBeGreaterThan(0)
+    expect(messages[index - 1].tool_calls[0].id).toBe(messages[index].tool_call_id)
+    expect(messages[index].content).toContain('2026/04/18 19:30')
+    expect(JSON.stringify(messages)).not.toContain('测试私密输入')
+    const answer = store.activeChat.value!.messages.at(-1)!
+    expect(answer.steps.filter(step => step.name === 'browser_get_page')).toHaveLength(1)
+    expect(answer.content).toContain('2026/04/18 19:30')
+    expect(answer.content).not.toContain('2026/04/19')
+    expect(answer.status).toBe('done')
+    expect(answer.run?.status).toBe('completed')
+  })
   it('正文变化重新计数，同页连续三次等待超时后暂停，不让模型反复重读', async () => {
     await init()
     for (let i = 1; i <= 5; i++) {
@@ -298,6 +323,28 @@ describe('same task completion through the real chat loop and model runner', () 
     const step = store.activeChat.value!.messages.at(-1)?.steps[0]
     expect(step?.status).toBe('failed')
     expect(step?.result).toContain('to_ref')
+    expect(api.execute.mock.calls.some(([call]) => call.name === 'browser_drag')).toBe(false)
+  })
+  it('参数缺失后下一轮直接提供最新的完整定义，之后不再额外保留', async () => {
+    await init()
+    const schemas: any[][] = []
+    const replies = [
+      tool('browser_drag', 'no-destination', { from_ref: 'e1' }),
+      tool('browser_get_page', 'inspect'),
+      { content: '未找到目的地，没有拖动。' },
+    ]
+    api.fetch.mockImplementation(async (_url, options) => {
+      schemas.push(JSON.parse(options.body).tools)
+      return replies.shift()
+    })
+    api.execute.mockResolvedValueOnce('{"ok":true,"snapshot":"没有目的地"}')
+      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done"}')
+    const pending = send('拖动到目标')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const drag = (index: number) => schemas[index].find(item => item.function.name === 'browser_drag')
+    expect(drag(0)).toBeUndefined()
+    expect(drag(1)?.function.parameters.required).toEqual(['from_ref', 'to_ref'])
+    expect(drag(2)).toBeUndefined()
     expect(api.execute.mock.calls.some(([call]) => call.name === 'browser_drag')).toBe(false)
   })
   it('模型收到工具定义后权限发生变化，执行时仍拒绝派发', async () => {
@@ -894,6 +941,50 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     expect(turn.message.content).toContain('1024 字节')
   })
 
+  it.each(['invalid', 'rejected', 'unsettled'])('表单字段 %s 后不派发同轮点击，保留核对与下一轮修正能力', async reason => {
+    const form = tool('browser_select_option', 'field', reason === 'invalid'
+      ? { ref: 'e1', values: '上海' } : { ref: 'e1', value: '上海' })
+    form.tool_calls.push(
+      ...tool('browser_click', 'wrong', { ref: 'e2' }).tool_calls,
+      ...tool('browser_get_page', 'verify').tool_calls,
+    )
+    api.execute.mockImplementation(async (call: { name: string; id: string }) => {
+      if (call.name === 'browser_select_option') return JSON.stringify(reason === 'unsettled'
+        ? { ok: true, snapshotStale: true } : { ok: false, dispatched: false, error: '选项不存在' })
+      if (call.name === 'browser_get_page') return JSON.stringify({ ok: true, snapshot: '- button "切换视图" [ref=e3]' })
+      return '{"ok":true}'
+    })
+    await sendTurn('选择演示项后再查询，若失败则核对页面', [
+      form, tool('browser_click', 'corrected', { ref: 'e3' }), { content: '已核对。' },
+    ])
+    const sent = api.execute.mock.calls.map(([call]) => call)
+    expect(sent.filter(call => call.name === 'browser_click').map(call => JSON.parse(call.arguments).ref)).toEqual(['e3'])
+    expect(sent.some(call => call.name === 'browser_get_page')).toBe(true)
+    const skipped = JSON.parse(api.fetch.mock.calls[1][1].body).messages.find((m: any) => m.tool_call_id === 'wrong')
+    expect(JSON.parse(skipped.content)).toMatchObject({ dispatched: false, reason: 'form_changed' })
+  })
+
+  it('陌生网页没有清单或适配包时，也会停止多轮原样读取，不把结果说成已完成', async () => {
+    api.execute.mockResolvedValue(JSON.stringify({ ok: true, url: 'https://academy.example/chapter', snapshot: '- row "第一项 普通记录"' }))
+    const turn = await sendTurn('核对资料编号对应的第二个项目', [
+      ...Array.from({ length: 8 }, (_, i) => tool('browser_get_page', 'page-' + i)),
+      { content: '已经找到第二项。' },
+    ])
+    expect(api.execute).toHaveBeenCalledTimes(6)
+    expect(turn.message).toMatchObject({ taskOutcome: 'incomplete', run: { usage: { failures: 0, repeatedObservations: 4 } } })
+    expect(turn.message.content).toContain('已停止重复查询')
+    expect(turn.message.content).not.toMatch(/普通记录|已经找到|已保留的进度/)
+  })
+
+  it('已有提醒仍反复读取同一列表时停止空转，不伪造完成或失败', async () => {
+    api.execute.mockResolvedValue(receipt({ items: [{ id: 'A', title: '测试项目甲' }] }))
+    const turn = await sendTurn('核对列表中的第二个项目', Array.from({ length: 10 }, (_, i) => tool(study, 'list-' + i)))
+    expect(api.fetch).toHaveBeenCalledTimes(6)
+    expect(api.execute).toHaveBeenCalledTimes(6)
+    expect(turn.message).toMatchObject({ taskOutcome: 'incomplete', run: { usage: { failures: 0, repeatedObservations: 4 } } })
+    expect(turn.message.content).toContain('已停止重复查询')
+    expect(turn.message.content).not.toContain('测试项目甲')
+  })
   it('重复站点列表经长结果裁剪后仍带进展提醒，允许根据最新观察汇报', async () => {
     const listing = receipt({ items: [{ id: 'A', title: '课程'.repeat(9500) }] })
     api.execute.mockResolvedValueOnce(listing).mockResolvedValueOnce(listing).mockResolvedValueOnce(listing)

@@ -1,6 +1,6 @@
 //! Preserve same-origin native actions and allow plain text in a verified same-site child. The caller holds
 //! the tab lock, has checked the credential guard and owns the automation epoch.
-use super::{cdp, key, Value, Webview, LOCATE, STALE};
+use super::{cdp, Value, Webview, LOCATE, STALE};
 use crate::app_browser::windows_frames::{find_hint, read, select, Frame};
 use serde_json::json;
 
@@ -151,7 +151,9 @@ impl Binding<'_> {
         crate::browser_cursor::show_webview_cursor(self.view, "type", point.0, point.1);
         cdp(self.view, "DOM.focus", json!({"objectId":self.target})).await?;
         self.stable(point, "focused").await?;
-        key(self.view, "a", "KeyA", 65, 2).await?;
+        if super::fill_selection(self.view, self.target, "select").await? != "range" {
+            return Ok(super::selection_lost());
+        }
         self.stable(point, "selected").await?;
         cdp(self.view, "Input.insertText", json!({"text":text})).await?;
         self.verify().await?;

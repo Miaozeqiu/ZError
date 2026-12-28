@@ -127,6 +127,43 @@ describe('durable task lifecycle', () => {
     expect(read().usage.noProgress).toBe(0)
     controller.dispose()
   })
+  it('alternating page reads and searches converge without promoting a search to a verified observation', async () => {
+    const { controller, read } = setup()
+    for (let i = 0; i < 9; i++) {
+      controller.roundStart()
+      const search = i % 2 === 0
+      const row = search ? { ok: true, url: 'https://demo.test', hits: [], matchCount: 0 } : { snapshot: '相同的正文' }
+      const result = JSON.parse(await controller.execute(call('x' + i, search ? 'browser_find' : 'browser_get_page',
+        search ? { query: '词语' } : {}), async () => JSON.stringify(row)))
+      if (search) expect(result.observation_id).toBeUndefined()
+      if (i >= 5) expect(result.recovery).toMatchObject({ code: 'repeated_observation', period: 2 })
+      expect(controller.repeatedReadLimit()).toBe(i === 8)
+    }
+    expect(read().observation?.id).toBe('x7')
+    expect(read().usage).toMatchObject({ failures: 0, tools: 9 })
+    expect(JSON.stringify(read())).not.toMatch(/词语|相同的正文/)
+    // A useful second request in the final batch must still run.
+    await controller.execute(call('new', 'browser_find', { query: '其他' }),
+      async () => '{"ok":true,"url":"https://demo.test","hits":[],"matchCount":0}')
+    expect(controller.repeatedReadLimit()).toBe(false)
+    controller.dispose()
+  })
+
+  it.each(['batch', 'offset', 'changed', 'busy', 'protected', 'real-wait', 'new-result'])(
+    'progress, genuine waits and a large single batch never consume repeated round budget (%s)', async mode => {
+      const { controller } = setup()
+      for (let i = 0; i < 12; i++) {
+        if (mode !== 'batch' || i === 0) controller.roundStart()
+        const query = { query: '项', offset: mode === 'offset' ? i : 0 }
+        const data = { ok: true, url: 'https://demo.test', busy: mode === 'busy', protectedSnapshot: mode === 'protected',
+          hits: [{ line: 1, text: mode === 'changed' ? String(i) : '正文' }], matchCount: mode === 'new-result' ? i + 1 : 1 }
+        await controller.execute(call('read-' + i, 'browser_find', query), async () => JSON.stringify(data))
+        if (mode === 'real-wait') await controller.execute(call('wait-' + i, 'browser_wait'), async () => '{"ok":true}')
+        expect(controller.repeatedReadLimit()).toBe(false)
+      }
+      controller.dispose()
+    })
+
   it.each([1, 2, 3])('按实际证据识别周期为 %i 的只读循环，不把提醒记成工具失败或完成', async period => {
     const { controller, read } = setup()
     const names = ['browser_site_demo__catalog', 'browser_get_page', 'browser_site_demo__list_homework']
@@ -462,12 +499,47 @@ describe('durable task lifecycle', () => {
     expect(test.read().needsObservation).toBe(true)
     expect(test.read().operations[0].state).toBe('uncertain')
   })
+  it('重用运行编号时，读页不能改写旧操作或提前解锁重复点击', async () => {
+    const before = setup()
+    await before.controller.execute(call('action', 'browser_click'), async () => '{"ok":true}')
+    const test = setup(interruptRun(before.read()))
+    const original = test.read().operations[0]
+    const read = await test.controller.execute(call('read', 'browser_get_page'), async () => '{"snapshot":"已提交"}')
+    expect(JSON.parse(read).pendingOperations[0].id).toBe(original.id)
+    expect(test.read().operations).toEqual([original])
+    const repeat = vi.fn(async () => '{"ok":true}')
+    expect(JSON.parse(await test.controller.execute(call('retry', 'browser_click'), repeat)).ok).toBe(false)
+    expect(repeat).not.toHaveBeenCalled()
+    test.controller.dispose()
+  })
+
+  it.each(['done', 'throw', 'storage'])('恢复后处理弹窗遇到同名操作，不覆盖或删除待核验记录 %s', async mode => {
+    const before = setup()
+    await before.controller.execute(call('first', 'browser_click'), async () => '{"ok":true}')
+    const test = setup(interruptRun(before.read()))
+    const original = test.read().operations[0]
+    if (mode === 'storage') test.checkpoint.mockRejectedValueOnce(new Error('storage'))
+    const dialog = test.controller.execute(call('answer', 'browser_dialog', { action: 'dismiss' }), async () => {
+      if (mode === 'throw') throw new Error('throw')
+      return '{"ok":true}'
+    })
+    if (mode === 'done') await dialog
+    else await expect(dialog).rejects.toThrow(mode)
+    expect(test.read().operations[0]).toEqual(original)
+    if (mode === 'storage') expect(test.read().operations).toHaveLength(1)
+    else {
+      expect(test.read().operations[1].id).not.toBe(original.id)
+      expect(test.read().operations[1].state).toBe(mode === 'done' ? 'dispatched' : 'uncertain')
+    }
+    test.controller.dispose()
+  })
   it('restart requires a new observation and re-verification, without replaying old refs', async () => {
     const before = setup(); await before.controller.execute(call('op', 'browser_click'), async () => '{"ok":true}')
     const test = setup(interruptRun(before.read())); const act = vi.fn(async () => '{"ok":true}')
     expect(JSON.parse(await test.controller.execute(call('again', 'browser_click'), act)).ok).toBe(false)
     await test.controller.execute(call('fresh', 'browser_get_page'), async () => '{"ok":true,"snapshot":"unsent form"}')
-    await test.controller.execute(call('verify', 'browser_verify_operation', { operation_id: test.read().operations[0].id, observation_id: 'fresh', outcome: 'not_completed', evidence: 'still unsent' }), act)
+    const verified = JSON.parse(await test.controller.execute(call('verify', 'browser_verify_operation', { operation_id: test.read().operations[0].id, observation_id: 'fresh', outcome: 'not_completed', evidence: 'still unsent' }), act))
+    expect(verified, verified.error).toMatchObject({ ok: true, outcome: 'not_completed' })
     await test.controller.execute(call('retry', 'browser_click'), act)
     expect(act).toHaveBeenCalledOnce()
   })

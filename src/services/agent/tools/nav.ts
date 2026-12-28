@@ -1,7 +1,7 @@
 import { coursePlanFor, coursePlanSummary } from '../../browser/coursePlan'
 import { experienceHostForPage } from '../websiteRepository'
 import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
-import { ACCESS_DENIED_HINT } from '../../browser/engine/pageSnap'
+import { ACCESS_DENIED_HINT, searchWindows } from '../../browser/engine/pageSnap'
 
 import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS, waitForNavigation } from '../../browser/engine'
 
@@ -305,24 +305,43 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     const query = String(args.query || args.text || '').trim()
     const regex = args.regex === true
     if (!query) return JSON.stringify({ ok: false, error: '缺少 query' })
-    let snap = cachedPageSnap(browserId)
-    if (!snap?.snapshot || pageSnapAge(browserId) > PAGE_SNAP_FRESH_MS) {
-      const page = await readBrowserPage(browserId, { maxFrames: 8 }).catch(() => null)
-      snap = cachedPageSnap(browserId) || (page ? {
-        at: Date.now(),
-        url: String(page.url || ''),
-        title: String(page.title || ''),
-        snapshot: String(page.snapshot || ''),
-        refs: [],
-      } : null)
+    const changed = () => JSON.stringify({ ok: false, reason: 'stale', requiresRefresh: true,
+      error: '页面已变化或未能读取新快照。请在当前标签重新读取，不沿用旧结果。' })
+    const switched = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
+    const before = cachedPageSnap(browserId)
+    const restricted = (page: typeof before) => !!(page?.sensitive || page?.captcha || page?.protectedSnapshot || page?.httpStatus || page?.busy)
+    if (switched()) return changed()
+    const expired = !before?.snapshot || pageSnapAge(browserId) > PAGE_SNAP_FRESH_MS
+    const expand = before?.textTruncated && !before.searchExpanded && !restricted(before)
+    let snap = before
+    if (expired || expand) {
+      const page = await readBrowserPage(browserId, { maxFrames: 8, search: !restricted(before) }).catch(() => null)
+      ctx.signal?.throwIfAborted()
+      snap = cachedPageSnap(browserId)
+      // A failed refresh may leave the old cache in place for diagnostics.
+      // That cache cannot supply hits or prove absence in the new document.
+      if (switched() || !page || page.ok === false || page.error || page.denied || page.snapshotStale || page.requiresRefresh || snap === before ||
+        (snap && page.url && page.url !== snap.url)) return changed()
     }
     if (!snap?.snapshot) {
       return JSON.stringify({ ok: false, error: '还没有快照。先 get_page。', url: snap?.url })
     }
-    const found = findInSnapshot(snap.snapshot, query, regex)
+    if (currentUrl) {
+      const url = await currentUrl(browserId)
+      if (switched() || !url || url !== snap.url || cachedPageSnap(browserId) !== snap) return changed()
+    }
+    if (args.offset) {
+      const cursor = searchWindows.get(snap)
+      if (restricted(snap) || !cursor || cursor.query !== query || cursor.regex !== regex || cursor.nextOffset !== args.offset) {
+        return JSON.stringify({ ok: false, reason: 'stale', requiresRefresh: true,
+          error: '页面、查询或命中位置已改变。不要合并旧结果，请从 offset=0 重新查找。' })
+      }
+    }
+    const found = findInSnapshot(snap.snapshot, query, regex, args, restricted(snap) ? undefined : snap.sourceRows)
     if (found.error) return JSON.stringify({ ok: false, error: found.error })
     let domHits: Array<{ text: string; role: string; frame: string }> = []
-    if (!found.hits.length) {
+    const partial = restricted(snap) || snap.textTruncated || snap.framesCapped || /\[frame=[^\]]+\] cross-origin/.test(snap.snapshot)
+    if (!found.matchCount && !regex && !args.offset && !restricted(snap) && evalBrowserView) {
       const script = `(function(){
         ${visibleDom}
         var q = ${JSON.stringify(query.toLowerCase())};
@@ -353,18 +372,26 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       const raw = await evalBrowserView(browserId, script).catch(() => null)
       if (Array.isArray(raw)) domHits = raw.filter((item) => item && typeof item.text === 'string')
     }
+    ctx.signal?.throwIfAborted()
+    if (switched() || cachedPageSnap(browserId) !== snap) return changed()
+    if (found.nextOffset && !restricted(snap)) searchWindows.set(snap, { query, regex, nextOffset: found.nextOffset })
+    else searchWindows.delete(snap)
     return JSON.stringify({
-      ok: true,
-      url: snap.url,
-      query,
-      hits: found.hits,
-      unmatchedInSnapshot: found.unmatchedInSnapshot,
+      ok: true, browser_id: browserId, url: snap.url, query, ...found,
+      ...(partial ? { partial: true, busy: snap.busy, sensitive: snap.sensitive, captcha: snap.captcha,
+        protectedSnapshot: snap.protectedSnapshot, httpStatus: snap.httpStatus } : {}),
       domHits: domHits.length ? domHits : undefined,
-      hint: domHits.length
-        ? '快照里没有这句，页面上有。用 browser_click_text 点 text，同文案用 nth。'
-        : found.unmatchedInSnapshot?.length || !found.hits.length
-          ? '未命中的内容已查过当前完整快照，包括动作回执省略的行。只说明本页未见，不能据此判断未加载内容。不必原样反复查找或滚动。'
-          : undefined,
+      hint: [
+        partial ? '仅统计本次可读范围，未匹配不能判空。' : '',
+        domHits.length ? '快照外另有可见控件命中。用 browser_click_text 点 text，同文案用 nth。'
+          : !partial && (found.unmatchedInSnapshot?.length || !found.matchCount)
+            ? '已查过当前快照中包括动作回执省略的行。只说明本页未见，不能判断尚未加载的内容。' : '',
+        found.rowCount != null
+          ? 'rowCount 是本次可读范围内命中的列表或表格行数，同一行有多个控件只计一次。lastRow 为最后一行。' +
+            (partial ? '范围不完整，不能当作整页总数。' : '只问本页数量和末项可直接按此回答。')
+          : found.nextOffset != null ? 'matchCount 是快照命中行数，非业务条数。lastMatch 是最后命中行。' : '',
+        found.nextOffset != null ? '需中间行可用相同查询和 offset=nextOffset。' : '',
+      ].filter(Boolean).join(' ') || undefined,
     })
   }
   return null

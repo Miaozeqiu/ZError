@@ -1,4 +1,4 @@
-(function (loc, documentOnly = false) {
+(function (loc, documentOnly = false, shadowControl) {
   const fail = reason => ({ reason });
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
   const label = el => compact(el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id=>el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim() || el.labels?.[0]?.textContent || el.getAttribute('placeholder') || el.textContent);
@@ -34,6 +34,24 @@
       if ((!loc.framePath || loc.framePath === path) && (!hint || hint === win.name || hint === win.frameElement?.id || win.location.href.includes(hint))) docs.push(win.document);
       for (let i=0;i<win.frames.length;i++) walk(win.frames[i], path ? path+'/'+i : String(i), depth+1);
     } catch {}
+  }
+  if (loc.by === 'shadow') {
+    // Only a bound ref from a single same-origin document is eligible.
+    // Never search the main document or another frame by label on a miss.
+    if (!shadowControl || documentOnly || loc.frame || loc.fileInput || loc.nth || loc.backend ||
+        loc.frameId || loc.loaderId || typeof loc.value !== 'string') return fail('invalid');
+    let win = window;
+    try {
+      const path = loc.framePath ? loc.framePath.split('/') : [];
+      if (path.length > 4) return fail('invalid');
+      for (const index of path) {
+        if (!/^\d+$/.test(index)) return fail('invalid');
+        win = win.frames[Number(index)];
+        if (!win?.frameElement || !painted(win.frameElement)) return fail('hidden');
+      }
+      const target = shadowControl(win.document, loc.value);
+      return target && painted(target) ? target : fail('invalid');
+    } catch { return fail('invalid'); }
   }
   if (documentOnly) docs.push(documentOnly === true ? document : documentOnly);
   else walk(window, '', 0);

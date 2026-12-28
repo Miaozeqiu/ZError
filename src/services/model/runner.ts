@@ -23,6 +23,8 @@ export interface ModelToolCall {
   id: string
   name: string
   arguments: string
+  /** Host-only constraint on an inline tab read, never taken from model arguments. */
+  hostReadTab?: string
 }
 
 export type ModelRunEvent =
@@ -76,6 +78,8 @@ export interface RunTextModelOptions {
   /** A host-enforced reply after all queued tool receipts have been recorded. */
   replyAfterTools?: (allSkipped: boolean) => string | undefined
   compactBrowserContext?: boolean
+  /** A real host read from this turn, projected as a tool pair, never as system instructions. */
+  openingObservation?: () => Promise<{ id: string; result: string; current: () => boolean } | undefined>
   timeoutMs?: number
   tools?: any[]
   systemPrompt?: string
@@ -597,6 +601,8 @@ export async function runTextModel(
       armTimeout()
       fullResponse = ''
       onDelta?.('')
+      const opening = round === 0 && options?.compactBrowserContext ? await options.openingObservation?.() : undefined
+      throwIfStopped()
       const removedContext = await applyLiveContext(input.messages, options?.liveContext)
       if (removedContext >= 0 && removedContext < transcriptFrom) transcriptFrom--
       if (options?.liveTools) {
@@ -605,6 +611,14 @@ export async function runTextModel(
           input.tools = nextTools
           toolsSnapshot = nextTools
         }
+      }
+      if (opening?.current() && toolRegistry(input.tools).has('browser_get_page')) {
+        const name = 'browser_get_page'
+        input.messages.push(
+          { role: 'assistant', content: '', tool_calls: [{ id: opening.id, type: 'function', function: { name, arguments: '{}' } }] },
+          { role: 'tool', name, tool_call_id: opening.id, content: opening.result },
+        )
+        deadlineReview?.observe(name, opening.result)
       }
       input.messages = await redactMessages(input.messages)
       options?.onEvent?.({ type: 'round_start' })
