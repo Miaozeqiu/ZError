@@ -17,10 +17,10 @@ import { createRunController } from '../core/controller'
 import { readOperationDocument } from '../operationDocument'
 import { createPendingPageLimit } from '../core/readProgress'
 import { taskStateContext } from '../core/taskContext'
-import { requestsLogin } from '../taskGoals'
+import { requestsLogin, taskGoalText } from '../taskGoals'
 import { failedToolReceipt, receiptToolName, toolReceipt } from '../core/receipt'
 import { browserMutation, newRun, RunBudgetError } from '../core/run'
-import { isBrowserSessionTool } from '../../model/toolScheduling'
+import { isBrowserSessionTool } from '../toolPolicy'
 import { redactObject, redactText } from '../../security/secretRedaction'
 /** 组 prompt + runTextModel + executeChatTool。父入口和子 Agent 共用。 */
 import type { ImportStepPreview } from '../../app/importTasks'
@@ -51,9 +51,11 @@ import { parseToolArgs } from '../toolArgs'
 import { createBrowserControlGate } from '../browserControlGate'
 import { browserControlRevision, userControlsBrowser } from '../../browser/control'
 import { openingObservation } from '../openingObservation'
+import { createWebReplyReview, imageUnavailableHint } from '../replyReview'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
 import { isReadOnlyReviewGoal, reviewEvidence } from '../observationReview'
+import { browserWorkEvidence } from '../finishGate'
 import { budgetSummary, canReviewFinalReply, createTaskCompletionCheck, priorActionReceipts, type AgentTaskOutcome } from '../taskCompletion'
 
 export type RunAgentTurnLoopInput = {
@@ -136,8 +138,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
   const tabReadback = createTabReadback(() => ({
     id: liveSession(sessionId)?.browserId || '', url: pageUrl(), revision: browserControlRevision(sessionId),
   }), peekAppBrowserUrl)
-  const goalId = liveMessage()?.run?.goalMessageId
-  const goalText = liveSession(sessionId)?.messages.find(row => row.role === 'user' && row.id === goalId)?.content
+  const goalText = taskGoalText(liveSession(sessionId)?.messages || [], assistantId)
   const run = createRunController({
     run: liveMessage()?.run || newRun(assistantId),
     readOnlyReview: !!goalText && isReadOnlyReviewGoal(goalText),
@@ -176,8 +177,10 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     const steps = message?.steps || []
     const browserId = liveSession(parentSessionId || sessionId)?.browserId || ''
     const url = browserId ? peekAppBrowserUrl(browserId) : ''
-    return { prior, goalText, todos: message?.todos || [], steps, browserId, url,
-      ...reviewEvidence(goalText, steps, browserId, url) }
+    const review = reviewEvidence(goalText, steps, browserId, url)
+    return { prior, goalText, todos: message?.todos || [], steps, browserId, url, ...review,
+      ...(review.reviewObservationId && steps.some(step => isWebsiteRuntimeToolName(step.name))
+        ? browserWorkEvidence(browserId, parentSessionId || sessionId) : {}) }
   }
   const completion = createTaskCompletionCheck(taskSnapshot)
   const visibleText = (text?: string) => Boolean(String(text || '').replace(/\u200B/g, '').trim())
@@ -331,6 +334,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       const catalog = [...toolRegistry(await currentCatalog()).values()]
       return input.deferTools ? projectTools(catalog, features?.vision) : catalog
     }
+    const agentTask = input.taskText ?? modelPrompt
     const modelOptions: RunTextModelOptions = {
       timeoutMs,
       validateTools: true,
@@ -380,7 +384,11 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       },
       systemPrompt,
       useAgentModel: true,
-      agentTask: input.taskText ?? modelPrompt,
+      agentTask,
+      // A local turn can open a browser midway. Review activates only
+      // after an actual page observation, never from the request alone.
+      replyReview: createWebReplyReview(agentTask),
+      imageUnavailableHint,
       openingObservation: async () => {
         if (!input.openingPage || startupContext || role !== 'parent' || parentSessionId || abort.signal.aborted ||
           liveMessage()?.run?.needsObservation || liveMessage()?.steps?.length) return

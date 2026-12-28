@@ -92,8 +92,8 @@ const PAGE_KIND_ZH: Record<BrowserPageKind, string> = {
 }
 
 const INTENT_ZH: Record<BrowserTaskIntent, string> = {
-  play: '刷课',
-  homework: '写作业',
+  play: '视频或章节',
+  homework: '作业或测验',
   unknown: '',
 }
 
@@ -260,7 +260,7 @@ export const formatBrowserLiveContext = (input: {
   )
   const goal = [
     INTENT_ZH[snap.intent] || '',
-    snap.focus ? `课=${snap.focus}` : '',
+    snap.focus ? `对象=${snap.focus}` : '',
   ].filter(Boolean).join(' · ')
   const eventZh = input.panel?.event
     ? (PANEL_EVENT_ZH[input.panel.event] || input.panel.event)

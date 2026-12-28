@@ -21,7 +21,8 @@ import { requestAgentApproval } from './agentApproval'
 import { noteFailAttempt, shouldBlockRepeatFail } from './failGate'
 import { loginRetryHint, priorActionReceipts } from './taskCompletion'
 import { accountControl, hasLogoutControl, observeAccountPage, webOrigin } from './logoutObservation'
-import { logoutGoal } from './taskGoals'
+import { logoutGoal, taskGoalText } from './taskGoals'
+import { clickExclusion, excludedControls } from './clickExclusion'
 import { stepReceipt } from './core/receipt'
 import { listCachedPageRefs } from '../browser/engine/refs'
 import { cachedPageSnap } from '../browser/engine/pageSnap'
@@ -167,6 +168,11 @@ export const executeChatTool = async (input: {
 
   if (call.name === 'browser_package_read' || call.name === 'browser_package_act') {
     const { executeWebsiteHostTool } = await import('./websiteRuntime/hostTools')
+    if (call.name === 'browser_package_act' && args.action === 'click') {
+      const { liveSession } = await import('./chatStore')
+      const goal = taskGoalText(liveSession(ctx.parentSessionId || ctx.sessionId)?.messages || [], ctx.parentAssistantId || ctx.assistantId)
+      return executeWebsiteHostTool(call.name, args, ctx, browserId, clickExclusion(goal))
+    }
     return executeWebsiteHostTool(call.name, args, ctx, browserId)
   }
 
@@ -378,8 +384,10 @@ export const executeChatTool = async (input: {
       const session = liveSession(ctx.sessionId)
       const current = session?.messages.find(message => message.id === ctx.assistantId)
       const currentSteps = current?.steps || []
-      const goal = session?.messages.find(message => message.role === 'user' && message.id === current?.run?.goalMessageId)
-      const logout = logoutGoal(goal?.content)
+      const goalText = taskGoalText(session?.messages || [], ctx.assistantId)
+      const excluded = clickExclusion(ctx.parentSessionId && ctx.parentAssistantId
+        ? taskGoalText(liveSession(ctx.parentSessionId)?.messages || [], ctx.parentAssistantId) : goalText)
+      const logout = logoutGoal(goalText)
       noteToolRoundForTodo(
         gateSession,
         Boolean((ctx.getTodos?.() || []).length),
@@ -392,7 +400,7 @@ export const executeChatTool = async (input: {
           steps: currentSteps,
           prior: priorActionReceipts(session, ctx.assistantId),
           completion: args.completion,
-          goalText: goal?.content,
+          goalText,
         })
         const judged = judgeFinish(String(args.status || ''), String(args.summary || ''), evidence)
         if (!judged.ok) return JSON.stringify({ ok: false, finished: false, error: 'error' in judged ? judged.error : '还不能收工' })
@@ -430,6 +438,7 @@ export const executeChatTool = async (input: {
       }
       const execute = () => executeBrowserTool({
         name: call.name,
+        excluded,
         args,
         browserId,
         sessionId: gateSession,
@@ -449,6 +458,10 @@ export const executeChatTool = async (input: {
         const parsed = JSON.parse(raw) as Record<string, unknown>
         ok = parsed.ok !== false && !parsed.error
         if (call.name === 'browser_get_page' && ok && !parsed.empty && !parsed.snapshotStale && typeof parsed.snapshot === 'string' && parsed.snapshot.trim()) {
+          if (excluded && excludedControls(excluded, listCachedPageRefs(browserId)).blocked) {
+            parsed.hint = ['页面含有用户明确排除的操作。仅查看所需信息，不要触发被排除的控件。', parsed.hint].filter(Boolean).join(' ')
+            raw = JSON.stringify(parsed)
+          }
           const accountOrigin = webOrigin(parsed.url)
           if (accountOrigin) raw = JSON.stringify({ ...parsed, accountOrigin, accountPage: observeAccountPage(parsed.snapshot, !logout) })
         }

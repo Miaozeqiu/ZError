@@ -6,13 +6,13 @@ import { isWebsiteRuntimeToolName, websiteUrlInScope } from './websiteRuntime/pr
 import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
 import { logoutEvidence, webOrigin } from './logoutObservation'
 import { verifiedPopupReturn } from './tabReadback'
+import { completionIssue, type CompletionEvidence } from './completionEvidence'
 
 export type AgentTaskOutcome = 'completed' | 'blocked' | 'incomplete'
 export type CompletionStep = { id: string; name: string; status: string; result?: string; arguments?: string; receipt?: ToolReceipt }
-type TaskSnapshot = {
+type TaskSnapshot = CompletionEvidence & {
   prior?: CompletionStep[]; goalText?: string; todos: AgentTodoItem[]; steps: CompletionStep[]
-  browserId?: string; url?: string; reviewRequested?: boolean; reviewObservationId?: string
-  accessDenied?: boolean
+  browserId?: string; url?: string
 }
 
 const object = (raw?: string): Record<string, unknown> => {
@@ -221,16 +221,33 @@ export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint, cause?: 
 export function completionRequirements(state: GoalSnapshot) {
   const { saves, logins, workflows, missingSave } = pendingActions(state)
   const unresolved: 'incomplete' | 'blocked' | undefined = saves.size || missingSave ? 'incomplete' : logins.size ? 'blocked' : undefined
-  return { unresolved, packagePending: workflows.size > 0 }
+  return {
+    unresolved, packagePending: workflows.size > 0,
+    agreementDeclined: state.steps.some(step => object(step.result).reason === 'agreement_declined'),
+    logoutError: logoutEvidence(state.goalText, state.steps, state.browserId, state.url),
+  }
 }
 
-function unmetGoal(state: TaskSnapshot) {
-  if (state.steps.some(step => object(step.result).reason === 'agreement_declined')) return 'blocked'
-  if (logoutEvidence(state.goalText, state.steps, state.browserId, state.url)) return 'incomplete'
-  const { unresolved, packagePending } = completionRequirements(state)
-  if (unresolved) return unresolved
-  if (state.accessDenied) return 'blocked'
-  if ((state.reviewRequested || packagePending) && !state.reviewObservationId) return 'incomplete'
+const unmetGoal = (state: TaskSnapshot) => completionIssue({ ...state, ...completionRequirements(state) })?.outcome
+
+// A website read can answer a question just like browser_get_page. The
+// observation has already been checked against the tab, time and installation.
+// Never extend that shortcut to navigation, authentication or other actions.
+function verifiedSiteRead(state: TaskSnapshot) {
+  if (!state.reviewRequested || !state.reviewObservationId || !state.browserId || !state.url) return false
+  let proven = false
+  for (const step of state.steps) {
+    if (step.status !== 'done') return false
+    if (!needsReceipt(step)) continue
+    if (!isWebsiteRuntimeToolName(step.name)) return false
+    const host = step.receipt
+    if (!host?.ok || !host.observed || !host.read_only || host.navigation_only || host.authentication_only
+      || host.observed_browser_id !== state.browserId || host.observation_id !== step.id || !host.repository?.sha256
+      || host.workflowPending || host.result?.workflowPending || host.result?.watching || host.result?.challenge
+      || host.result?.noProgress || host.result?.status === 'pending' || host.result?.ok === false) return false
+    if (step.id === state.reviewObservationId) proven = true
+  }
+  return proven
 }
 
 // A plain final reply proposes completion. Only submit it to the normal finish
@@ -240,6 +257,7 @@ export function canReviewFinalReply(state: TaskSnapshot) {
   if (unmetGoal(state)) return false
   if (todos.some(item => item.status === 'pending') || steps.some(step => step.status === 'running')) return false
   if (logoutGoal(state.goalText)) return true
+  if (verifiedSiteRead(state)) return false
   const actions = steps.filter(step => needsReceipt(step) && step.name !== 'browser_todo')
   const action = actions.at(-1)
   if (!action || action.name === 'browser_finish') return false
@@ -287,9 +305,11 @@ export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
       const finish = currentTaskFinish(state)
       if (finish) { outcome = finish === 'done' ? 'completed' : 'blocked'; return }
       const pending = state.todos.filter(item => item.status === 'pending')
-      const unresolved = unmetGoal(state)
-      const logoutError = logoutEvidence(state.goalText, state.steps, state.browserId, state.url)
+      const requirements = completionRequirements(state)
+      const unresolved = completionIssue({ ...state, ...requirements })?.outcome
+      const { logoutError } = requirements
       if (unresolved && !continuation && (unresolved === 'blocked' || (!logoutError && !pending.length))) { outcome = unresolved; return }
+      if (!continuation && !pending.length && !unresolved && verifiedSiteRead(state)) { outcome = 'completed'; return }
       if (!logoutError && !continuation && !pending.length && !state.steps.some(needsReceipt)) {
         const calls = state.steps.filter(step => step.name !== 'load_agent_tools' || step.status === 'failed')
         if (calls.length && calls.every(step => step.status === 'failed')) outcome = 'blocked'

@@ -569,9 +569,17 @@ var sensitive = false;
 var sensitiveBudget = 12000;
 var regions = [], regionBudget = { left: 6, nodes: 2400 };
 var optionBudget = { chars: 2400 };
-var textBudget = { search: ${search}, chars: ${search ? 96000 : 7200}, nodes: ${search ? 3200 : 600}, graphics: 8, generated: 120, truncated: false };
+var textBudget = { search: ${search}, chars: ${search ? 96000 : 7200}, nodes: ${search ? 3200 : 600}, graphics: 8, generated: 120, truncated: false, cardHeadings: new WeakMap() };
 __zeWalkFrames(window, '', 0, buckets, iframes);
 var refs = __zeTakeRefs(buckets);
+// Keep the standalone evidence if the frame quota omitted its heading.
+const kept = new Set(refs);
+lines = lines.filter(line => {
+  const heading = textBudget.cardHeadings.get(line);
+  if (!kept.has(heading) || heading.context) return true;
+  heading.cardText = line.text;
+  return false;
+});
 var title = String(document.title || '');
 if (title.indexOf('ZRRESULT:') === 0) title = '';
 var bodyText = '';
@@ -611,7 +619,10 @@ export type SnapshotLine = { role: string; text: string; framePath: string; busy
 // A literal reference in untrusted page text must not become a browser_find target.
 const pageText = (text: string) => JSON.stringify(text).replace(/\[(?=(?:ref|frame|region)=)/gi, '\\u005b')
 
-const refLine = (ref: PageRef) => {
+const refLine = (ref: PageRef & { cardText?: string }) => {
+  // A passive card is one piece of evidence. Keep the heading in the
+  // locator index but do not propose it as a clickable target.
+  if (ref.role === 'heading' && ref.cardText) return '- item ' + pageText(ref.name + ' ' + ref.cardText)
   const name = ref.name ? ` ${pageText(ref.name)}` : ''
   const value = ref.value ? ` value=${pageText(ref.value)}` : ''
   const check = ref.checked == null ? '' : ref.checked ? ' [checked]' : ' [unchecked]'
@@ -795,6 +806,7 @@ export const readPageSnapshot = async (browserId: string, options: {
       } } : {}),
       ...(row.opensTab === true ? { opensTab: true } : {}),
       ...(row.context ? { context: String(row.context).slice(0, 120) } : {}),
+      ...(row.role === 'heading' && typeof row.cardText === 'string' ? { cardText: row.cardText.slice(0, 120) } : {}),
       ...(row.framePath ? { framePath: String(row.framePath) } : {}),
       ...(row.role === 'checkbox' || row.role === 'radio' ? { checked: Boolean(row.checked) } : {}),
       locator: {

@@ -2,22 +2,10 @@ import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { PASSIVE_WEBSITE_COMMANDS } from './websiteRuntime/protocol'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
 import { singleClickRef } from './core/clickReview'
-import { cachedPageSnap, clipSnapshot } from '../browser/engine/pageSnap'
+import { cachedPageSnap, clipSnapshot, snapshotContentChanged } from '../browser/engine/pageSnap'
 import type { ImportTaskStep } from '../app/importTasks'
-
-/** 只识别用户当前明确提出的只读复核要求，不根据助手总结推断。 */
-export const isReadOnlyReviewGoal = (goal: string): boolean => {
-  const quiz = /(?:章节|本节|本章|小节).{0,10}(?:测验|测试)/.test(goal)
-  const explicit = /(?:只|仅)(?:读|核对|复核|查看|查询|检查|看)/.test(goal)
-  if ((!explicit && !quiz) || !/核对|复核|查看|查询|读取|检查|分析|观察|看(?:一?下|看)|只看|仅看|读题/.test(goal)) return false
-  const action = '(?:播放|刷课|刷完|看完|播完|答题|作答|提交|保存|暂存|修改|改动|填写|补填|做题|做完|输入|点击|勾选|删除|上传|下载|登录)'
-  const active = goal.replace(new RegExp('(?:不要|不必|无需|不用|禁止|不能|不|别)(?:再|去|做|进行)?' + action + '(?:(?:、|或|和|以及)' + action + ')*', 'g'), '')
-    .replace(new RegExp('(?:已经|已|尚未|未)' + action, 'g'), '')
-    .replace(/(?:作答|答题|填写|提交|暂存)(?:情况|状态|记录|结果|进度|详情)/g, '')
-    .replace(/(?:已经|已)完成/g, '')
-  return !new RegExp(action + '|完成(?:章节|课程|视频|作业|测验|任务|\\s*\\d)').test(active)
-    && !(quiz && /(?:^|[^未不])(?:完成|做|参加)(?:一下|下)?[^，。！？；]{0,14}(?:测验|测试)/.test(active))
-}
+import { isReadOnlyReviewGoal } from './taskGoals'
+export { isReadOnlyReviewGoal } from './taskGoals'
 
 // A rejected top-level document can answer a permission check, but it
 // cannot prove the caller has obtained the requested restricted content.
@@ -84,6 +72,7 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
   const auxiliary = /^(?:load_agent_tools|read_agent_skill|read_agent_skill_file|list_agent_skills|search_conversation_history|read_conversation_history|browser_get_state|browser_find|browser_run_status)$/
   const stay = /(?:不(?:要|得|能|许|用|允许)?|别|禁止|勿)(?:再|去)?(?:跳转|切换|导航|离开|换页|翻页|进入其他|打开(?:新标签|链接))|(?:只|仅)(?:在|看|查看|核对|复核|读取|检查)当前(?:页|标签|窗口|小节)/.test(goal)
   let latest: string | undefined
+  let lastPage: { id: string; snapshot: string } | undefined
   let popup: { from: string; to: string; read: boolean } | undefined
   const awaitingLogin = new Set<string>()
   for (const step of steps) {
@@ -102,8 +91,10 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
           ['not_found', 'covered', 'stale', 'ambiguous'].includes(failed.reason)
         const unread = name === 'browser_get_page' &&
           (failed.recovery?.code === 'network' || failed.reason === 'timeout')
+        const staleRead = name === 'browser_find' && failed.reason === 'stale' && failed.requiresRefresh === true &&
+          failed.snapshotStale === true && ['queue', 'evaluation'].includes(failed.snapshotTimeout)
         const waited = name === 'browser_wait' && failed.reason === 'timeout' && !JSON.parse(step.arguments || '{}').fn
-        if (!missed && !unread && !waited) return
+        if (!missed && !unread && !staleRead && !waited) return
         if (popup) popup.read = false
         latest = undefined
         continue
@@ -114,7 +105,8 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
     try {
       const result = JSON.parse(step.result || '{}')
       if (!result || result.ok === false || result.error || result.denied || result.resultUncertain) return
-      const fresh = !result.snapshotStale && !result.empty && !result.busy && result.observation_id === step.id
+      const fresh = !result.snapshotStale && !result.empty && !result.busy && !result.loading && !result.pageLoadTimedOut
+        && !result.requiresRefresh && !result.snapshotError && !result.pendingOperations?.length && result.observation_id === step.id
         && Number.isFinite(result.observed_at) && now - result.observed_at <= 120_000 && result.observed_at <= now
       if (name === 'browser_click') {
         const proof = result.linkNavigation || result.disclosure || result.panelView
@@ -153,6 +145,12 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
           const { fn } = JSON.parse(step.arguments || '{}')
           if (fn && !isReadOnlyBrowserScript(fn)) return
         }
+        const proof = result.stationaryReview
+        if (name === 'browser_scroll' && latest && lastPage?.id === latest && proof?.page === latest
+          && proof.call === step.id && proof.browserId === browserId && result.url === url
+          && result.scrolled === false && result.deltaX === 0 && result.deltaY === 0
+          && typeof result.snapshot === 'string' && result.snapshot.trim()
+          && !snapshotContentChanged(lastPage.snapshot, result.snapshot)) continue
         latest = undefined
         continue
       }
@@ -226,9 +224,20 @@ export const reviewObservationId = (goal: string | undefined, steps: ImportTaskS
           } else if (result.read_only !== true || result.navigation_only === true) return
           if (result.observed !== true) return
         }
+        // A loading / pending read supersedes earlier data. A later settled
+        // observation can still answer the question. The status of an item
+        // in the returned list is not the status of the tool invocation.
+        const data = result.result
+        if (result.status === 'pending' || result.watching || result.challenge
+          || data?.status === 'pending' || data?.watching || data?.loading || data?.challenge) {
+          latest = undefined
+          continue
+        }
       }
       latest = fresh && result.observed_browser_id === browserId
         && (!result.url || String(result.url).split('#')[0] === url.split('#')[0]) ? step.id : undefined
+      if (name === 'browser_get_page' && latest && result.url === url && !result.snapshotTruncated
+        && typeof result.snapshot === 'string' && result.snapshot.trim()) lastPage = { id: latest, snapshot: result.snapshot }
     } catch { return }
   }
   return awaitingLogin.size || (popup && (!popup.read || popup.to !== browserId)) ? undefined : latest

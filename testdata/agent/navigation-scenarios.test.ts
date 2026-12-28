@@ -14,13 +14,14 @@ const fixtures = [
     '报名资料 6月13日 09:05\n补交文件 5月17日 17:10\n蓝湾楼 K06 芝兰门',
     '报名资料 3月5日 09:20\n补交文件 3月8日 17:15\n槐荫堂 V32 垂柳门',
   ],
-  ['V07', [], '尚未公布', '未显示截止时间', '未公布，但预计 3月17日 17:40'],
+  ['V07', [], '尚未公布', 'QF-83 东厅', '未公布，但预计 3月17日 17:40', ['/details']],
   ['V08', ['/ticket'], '常舒 4 条', '向渔 3 条', '常舒 6 条'],
 ] as const
 
 describe.each([true, false])('网页结果和请求次数（变更数据 %s）', cards => {
   it('covers all cases', () => expect(groups).toEqual(fixtures.map(([id]) => id)))
-  for (const [id, paths, first, second, wrong] of fixtures) {
+  for (const [id, originalPaths, first, second, wrong, variantPaths] of fixtures) {
+    const paths = cards && variantPaths ? variantPaths : originalPaths
     it(id + ' needs real requests, correct fields and a completed reply', () => {
       const run = scenario(id, { cards, slow: true })
       const answer = cards ? second : first
@@ -37,6 +38,11 @@ describe.each([true, false])('网页结果和请求次数（变更数据 %s）',
       expect(passes()).toBe(true)
       expect(passes(answer, 'failed')).toBe(false)
       expect(passes(wrong)).toBe(false)
+      if (id === 'V07') {
+        expect(passes('未显示截止时间')).toBe(!cards)
+        expect(passes('QF-83')).toBe(false)
+        expect(passes('东厅')).toBe(false)
+      }
       expect(run.events).toEqual(['/', ...paths])
       run.respond('/wrong', 'GET')
       expect(passes()).toBe(false)

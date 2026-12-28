@@ -3,8 +3,8 @@ import { composePrompt } from './core/prompt'
 import { buildAgentSystemPrompt } from './prompts'
 import type { PromptTopic } from './promptScope'
 import type { SkillCatalogEntry } from './agentSkills'
-import { runRecoveryContext, unverifiedOperations } from './core/run'
-import type { recoveryMode } from './taskGoals'
+import { newRun, runRecoveryContext, unverifiedOperations } from './core/run'
+import { taskGoalMessages, type recoveryMode } from './taskGoals'
 import { isFileAttachment, isFolderAttachment } from './folderTokens'
 
 export function turnRecovery(messages: AgentChatMessage[], mode: ReturnType<typeof recoveryMode>) {
@@ -15,16 +15,33 @@ export function turnRecovery(messages: AgentChatMessage[], mode: ReturnType<type
   // 换目标只解除原任务的业务要求。已经派发且结果未知的网页操作仍必须核对。
   const changedGoal = mode === 'replace' && !!unfinished
   const checkpoint = changedGoal && unverifiedOperations(unfinished.run).length ? unfinished.run : recovery
-  return { recoveryMessage, recovery, changedGoal, checkpoint }
+  const goalHistory = recoveryMessage ? taskGoalMessages(messages, recoveryMessage.id) : []
+  // Carry only genuinely uncertain operations across an independent request.
+  // An unrelated local question must neither clear them nor trigger a web read.
+  const deferredOperations = [...(last?.run?.deferredOperations || [])]
+  if (!checkpoint) {
+    for (const op of last?.run?.operations || []) {
+      if (op.state === 'uncertain' || op.state === 'pending') deferredOperations.push(op)
+    }
+  }
+  return { recoveryMessage, recovery, changedGoal, checkpoint, goalHistory, deferredOperations }
 }
 
-export function recoveryPrompt({ recovery, checkpoint, changedGoal }: ReturnType<typeof turnRecovery>,
-  messages: AgentChatMessage[], kept: AgentChatMessage[]) {
-  // 恢复时只补回没有随历史回放的目标，防止摘要丢失原始限制。
-  const missingGoal = recovery?.goalMessageId && !kept.some(item => item.id === recovery.goalMessageId)
-    ? messages.find(item => item.role === 'user' && item.id === recovery.goalMessageId) : undefined
+export function startTurnRun(id: string, userId: string, prior: ReturnType<typeof turnRecovery>) {
+  const run = newRun(id, Date.now(), prior.checkpoint)
+  run.usedBrowser = false
+  run.goalMessageId = prior.recovery?.goalMessageId || userId
+  if (!prior.recovery) delete run.recoveredFrom
+  if (prior.deferredOperations.length) run.deferredOperations = prior.deferredOperations.map(op => ({ ...op }))
+  return run
+}
+
+export function recoveryPrompt({ goalHistory, checkpoint, changedGoal }: ReturnType<typeof turnRecovery>, kept: AgentChatMessage[]) {
+  // Preserve amendments that have fallen out of replay along with the original goal.
+  const replayed = new Set(kept.map(item => item.id))
+  const missingGoal = goalHistory.filter(row => !replayed.has(row.id)).map(row => row.modelContent || row.content).join('\n')
   return [runRecoveryContext(checkpoint),
-    missingGoal ? `原任务目标（以本轮要求为准）：${missingGoal.modelContent || missingGoal.content}` : '',
+    missingGoal ? `原任务目标和补充要求（以最新要求为准）：${missingGoal}` : '',
     changedGoal ? '用户已更换目标。旧任务仅供核对，不要继续执行已放弃的操作。' : ''].filter(Boolean).join('\n')
 }
 

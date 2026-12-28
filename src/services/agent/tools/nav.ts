@@ -1,9 +1,20 @@
 import { coursePlanFor, coursePlanSummary } from '../../browser/coursePlan'
+import { browserControlRevision, userControlsBrowser } from '../../browser/control'
 import { experienceHostForPage } from '../websiteRepository'
 import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
 import { ACCESS_DENIED_HINT, searchWindows } from '../../browser/engine/pageSnap'
 
 import { cachedPageSnap, findInSnapshot, observedJson, pageSnapAge, PAGE_SNAP_FRESH_MS, waitForNavigation } from '../../browser/engine'
+
+// Only these two local, read-only operations can be replayed. A timeout in
+// a site action, a frame-tree request or a network response is not enough.
+function snapshotTimeout(error: unknown) {
+  if (error === '网页脚本执行失败 [Runtime.evaluate: timeout]') return 'evaluation'
+  if (error === '页面正忙，eval 排队超时') return 'queue'
+}
+
+const canProbePage = (page: Record<string, unknown>) => !page.captcha && !page.denied && !page.protectedSnapshot &&
+  !page.sensitive && !page.snapshotStale && !page.userTakeover && !page.challenge && !(Number(page.httpStatus) >= 400)
 
 export const handleNavTools = async (ctx: Record<string, any>): Promise<string | null> => {
   const {
@@ -65,20 +76,41 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     })
   }
   if (name === 'browser_get_page') {
+    let snapshotRetry: ReturnType<typeof snapshotTimeout>
     try {
+      const revision = ctx.currentBrowser && browserControlRevision(sessionId)
       let url = await currentUrl(browserId)
       await experienceHostForPage(url).catch(() => undefined)
       let page = await readBrowserPage(browserId, { maxFrames: 8 })
+      const staleTab = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
+      const changed = () => JSON.stringify({ ok: false, requiresRefresh: true, snapshotRetry, error: '页面、标签或控制权已变化，请读取当前页面。' })
+      const timeout = snapshotTimeout(page?.error)
+      if (timeout && wait && ctx.currentBrowser && getBrowserState && page.url === url && /^https?:\/\//i.test(url) &&
+        !page.snapshot && !page.refs?.length && canProbePage(page) && graphNodeId(url) !== 'login' && !/\/login/i.test(url)) {
+        const cached = cachedPageSnap(browserId)
+        const interrupted = () => {
+          ctx.signal?.throwIfAborted()
+          return staleTab() || userControlsBrowser(sessionId) || browserControlRevision(sessionId) !== revision
+        }
+        if (interrupted()) return changed()
+        if (!cached || canProbePage(cached)) {
+          await wait(200)
+          if (interrupted()) return changed()
+          const state = await getBrowserState(browserId).catch(() => null)
+          if (interrupted() || state?.url !== url || cachedPageSnap(browserId) !== cached) return changed()
+          snapshotRetry = timeout
+          page = await readBrowserPage(browserId, { maxFrames: 8 })
+          if (interrupted() || (page?.url && page.url !== url)) return changed()
+        }
+      }
       // A new WebView2 tab can still be about:blank or have a URL with
       // no DOM. Retry the first genuinely blank snapshot inside this read.
       // Do not reload, switch tabs, or turn a protected/error page into a retry.
       const deadline = Date.now() + 2400
-      const staleTab = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
-      const changed = () => JSON.stringify({ ok: false, requiresRefresh: true, error: '标签已切换，请读取当前页面。' })
-      if (!emptyPageSnaps.has(browserId) && wait) {
+      if (!snapshotRetry && !emptyPageSnaps.has(browserId) && wait) {
         for (const delay of [200, 500, 1000]) {
           if (!page || !Object.keys(page).length || page.error || page.snapshot || page.refs?.length ||
-            page.captcha || page.protectedSnapshot || page.snapshotStale || page.httpStatus >= 400 ||
+            !canProbePage(page) ||
             page.iframes?.length || page.frames?.length || Date.now() + delay > deadline ||
             !/^(?:about:blank$|https?:\/\/)/i.test(page.url || url)) break
           if (staleTab()) return changed()
@@ -92,8 +124,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       // A new tab can have a complete document and navigation controls long
       // before its body arrives. Probe only readiness, then read once more.
       let pageLoadTimedOut: true | undefined
-      if (page?.busy === true && !page.error && !page.snapshotStale && !page.protectedSnapshot &&
-        !page.captcha && !page.denied && !(page.httpStatus >= 400) && /^https?:\/\//i.test(page.url || url)) {
+      if (!snapshotRetry && page?.busy === true && !page.error && canProbePage(page) && /^https?:\/\//i.test(page.url || url)) {
         if (staleTab()) return changed()
         const from = page.url || url
         const settled = await waitForNavigation(browserId, { from, settleBusy: 'pending', timeout: 8000,
@@ -103,18 +134,24 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         page = await readBrowserPage(browserId, { maxFrames: 8 })
         ctx.signal?.throwIfAborted()
         if (staleTab()) return changed()
-        if (settled.reason === 'timeout' && page?.url === from && page.busy && !page.error && !page.snapshotStale &&
-          !page.protectedSnapshot && !page.captcha && !page.denied && !(page.httpStatus >= 400)) pageLoadTimedOut = true
+        if (settled.reason === 'timeout' && page?.url === from && page.busy && !page.error && canProbePage(page)) pageLoadTimedOut = true
       }
       if (page == null || !Object.keys(page).length) {
         return JSON.stringify({
+          ok: false, snapshotRetry,
           error: '页面读取失败',
           hint: '再试一次 get_page。快照够用就用 ref。',
         })
       }
       if (page.error) {
         emptyPageSnaps.delete(browserId)
-        return JSON.stringify({ ok: false, url: page.url || url, error: page.error })
+        const localTimeout = canProbePage(page) && snapshotTimeout(page.error)
+        return JSON.stringify({ ok: false, url: page.url || url, snapshotRetry, error: page.error,
+          ...(localTimeout ? { reason: 'timeout', snapshotTimeout: localTimeout } : {}),
+          ...(page.denied || page.httpStatus === 403 ? { denied: true } : {}),
+          ...(page.userTakeover ? { userTakeover: true } : {}),
+          ...(page.challenge || page.captcha || page.protectedSnapshot || page.sensitive ? { challenge: true } : {}),
+        })
       }
       if (page.url && page.url !== url) {
         url = page.url
@@ -123,11 +160,20 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       const graphUrl = await graphUrlOf(browserId, url)
       const nodeId = graphNodeId(graphUrl)
       if (!page.snapshot && !page.refs?.length) {
+        if (!canProbePage(page)) {
+          emptyPageSnaps.delete(browserId)
+          return JSON.stringify({
+            url: page.url || url, empty: true, snapshotRetry, httpStatus: page.httpStatus, denied: page.denied,
+            protectedSnapshot: page.protectedSnapshot, captcha: page.captcha, sensitive: page.sensitive, snapshotStale: page.snapshotStale,
+            hint: page.httpStatus === 403 ? ACCESS_DENIED_HINT
+              : '当前快照不可用。先核对访问权限、验证提示或页面状态，不要据此判空、重连或重放操作。',
+          })
+        }
         const stateUrl = String((await getBrowserState(browserId).catch(() => null))?.url || peekAppBrowserUrl(browserId) || '')
         const here = page.url || stateUrl || url
         const misses = (emptyPageSnaps.get(browserId) || 0) + 1
         emptyPageSnaps.set(browserId, misses)
-        if (misses >= 2) {
+        if (misses >= 2 && !snapshotRetry) {
           await callProtocol(browserId, 'rebind').catch(() => null)
           const again = await readBrowserPage(browserId).catch(() => null)
           if (again?.snapshot || again?.refs?.length) {
@@ -144,6 +190,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         return JSON.stringify({
           url: here,
           empty: true,
+          snapshotRetry,
           busy: page.busy || undefined,
           pageLoadTimedOut,
           jumping: false,
@@ -153,7 +200,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
             ? '快照暂时为空，当前网址属于登录页。等待页面就绪后重新读取快照，再按实际控件和用户目标操作。'
             : frameSrc.length
               ? `顶层快照空，内容多半在 iframe：${frameSrc.join('、')}。看 frames / preferredFrame，或 screenshot / eval（不要 contentDocument）。`
-            : misses >= 2
+            : misses >= 2 && !snapshotRetry
               ? '连续两次快照为空，已尝试重连浏览器通道。先截图或只读检查加载状态，确认实际控件后再操作；仍无法读取则说明具体错误，不要按猜测文字点击。'
                 : '快照暂时空。先看 url：没变就还在本页，不要当成跳转，不要 reset 图谱。',
         })
@@ -166,6 +213,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         : undefined
       return JSON.stringify({
         ...page,
+        snapshotRetry,
         pageLoadTimedOut: pageLoadTimedOut || page.pageLoadTimedOut,
         page: siteGraphNodeForUrl(graphUrl)?.title || '',
         frame: graphUrl !== url ? graphUrl : preferred?.url || undefined,
@@ -184,6 +232,7 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       ctx.signal?.throwIfAborted()
       const message = error instanceof Error ? error.message : String(error)
       return JSON.stringify({
+        ok: false, snapshotRetry,
         error: message || '页面读取失败',
         hint: '页面读取失败。再试一次 get_page。',
       })
@@ -305,9 +354,11 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     const query = String(args.query || args.text || '').trim()
     const regex = args.regex === true
     if (!query) return JSON.stringify({ ok: false, error: '缺少 query' })
-    const changed = () => JSON.stringify({ ok: false, reason: 'stale', requiresRefresh: true,
-      error: '页面已变化或未能读取新快照。请在当前标签重新读取，不沿用旧结果。' })
     const switched = () => ctx.currentBrowser && ctx.currentBrowser() !== browserId
+    const changed = (timeout?: ReturnType<typeof snapshotTimeout>) => JSON.stringify({
+      ok: false, reason: 'stale', requiresRefresh: true,
+      ...(switched() ? { tabChanged: true } : timeout ? { snapshotStale: true, snapshotTimeout: timeout } : {}),
+      error: '页面已变化或未能读取新快照。请在当前标签重新读取，不沿用旧结果。' })
     const before = cachedPageSnap(browserId)
     const restricted = (page: typeof before) => !!(page?.sensitive || page?.captcha || page?.protectedSnapshot || page?.httpStatus || page?.busy)
     if (switched()) return changed()
@@ -320,6 +371,12 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
       snap = cachedPageSnap(browserId)
       // A failed refresh may leave the old cache in place for diagnostics.
       // That cache cannot supply hits or prove absence in the new document.
+      // A timed-out local search has no effects. It still invalidates any
+      // earlier evidence. Never label an unknown failure or denial this way.
+      if (page?.error && canProbePage(page) && !restricted(before) && !page.pendingOperations?.length &&
+        !page.resultUncertain && !page.tabChanged && ctx.currentBrowser && page.url && (!before || before.url === page.url)) {
+        return changed(snapshotTimeout(page.error))
+      }
       if (switched() || !page || page.ok === false || page.error || page.denied || page.snapshotStale || page.requiresRefresh || snap === before ||
         (snap && page.url && page.url !== snap.url)) return changed()
     }

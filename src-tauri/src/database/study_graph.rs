@@ -370,7 +370,24 @@ pub async fn set_study_graph(
     nodes: Vec<StudyGraphNodeInput>,
     edges: Option<Vec<StudyGraphEdgeInput>>,
 ) -> Result<StudyGraphPayload, String> {
-    let conn = get_conn()?;
+    replace_graph(&mut get_conn()?, subject_id, nodes, edges)
+}
+
+fn commit_graph(conn: rusqlite::Transaction<'_>, subject_id: i64) -> Result<StudyGraphPayload, String> {
+    let graph = load_study_graph(&conn, subject_id)?;
+    conn.commit().map_err(|e| e.to_string())?;
+    Ok(graph)
+}
+
+fn replace_graph(
+    db: &mut Connection,
+    subject_id: i64,
+    nodes: Vec<StudyGraphNodeInput>,
+    edges: Option<Vec<StudyGraphEdgeInput>>,
+) -> Result<StudyGraphPayload, String> {
+    let conn = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     load_study_subject(&conn, subject_id)?;
     conn.execute("DELETE FROM StudyGraphEdges WHERE SubjectId = ?", [subject_id])
         .map_err(|e| format!("{}", e))?;
@@ -397,7 +414,7 @@ pub async fn set_study_graph(
             .map_err(|e| format!("{}", e))?;
         }
     }
-    load_study_graph(&conn, subject_id)
+    commit_graph(conn, subject_id)
 }
 
 #[tauri::command]
@@ -407,10 +424,38 @@ pub async fn patch_study_graph(
     update: Option<Vec<StudyGraphNodePatch>>,
     remove_ids: Option<Vec<i64>>,
 ) -> Result<StudyGraphPayload, String> {
-    let conn = get_conn()?;
+    patch_graph(&mut get_conn()?, subject_id, add, update, remove_ids)
+}
+
+fn require_subject_node(conn: &Connection, subject_id: i64, id: i64) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM StudyGraphNodes WHERE SubjectId = ? AND Id = ?)",
+            rusqlite::params![subject_id, id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !exists {
+        return Err(format!("知识点 {} 不在该科目中", id));
+    }
+    Ok(())
+}
+
+fn patch_graph(
+    db: &mut Connection,
+    subject_id: i64,
+    add: Option<Vec<StudyGraphNodeInput>>,
+    update: Option<Vec<StudyGraphNodePatch>>,
+    remove_ids: Option<Vec<i64>>,
+) -> Result<StudyGraphPayload, String> {
+    let conn = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
     load_study_subject(&conn, subject_id)?;
     if let Some(ids) = remove_ids {
-        for id in ids {
+        // QuestionKnowledgeNodes 只存 NodeId。先在同一写事务内核对归属。
+        for id in ids.into_iter().collect::<HashSet<_>>() {
+            require_subject_node(&conn, subject_id, id)?;
             conn.execute(
                 "DELETE FROM StudyGraphEdges WHERE SubjectId = ? AND (FromId = ? OR ToId = ?)",
                 rusqlite::params![subject_id, id, id],
@@ -435,16 +480,7 @@ pub async fn patch_study_graph(
     }
     if let Some(items) = update {
         for item in items {
-            let exists: i64 = conn
-                .query_row(
-                    "SELECT COUNT(1) FROM StudyGraphNodes WHERE Id = ? AND SubjectId = ?",
-                    rusqlite::params![item.id, subject_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| format!("{}", e))?;
-            if exists == 0 {
-                return Err(format!("知识点 {} 不在该科目中", item.id));
-            }
+            require_subject_node(&conn, subject_id, item.id)?;
             if let Some(name) = item.name {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -498,16 +534,7 @@ pub async fn patch_study_graph(
                     return Err("知识点不能作为自己的父节点".to_string());
                 }
                 if parent_id > 0 {
-                    let parent_ok: i64 = conn
-                        .query_row(
-                            "SELECT COUNT(1) FROM StudyGraphNodes WHERE Id = ? AND SubjectId = ?",
-                            rusqlite::params![parent_id, subject_id],
-                            |row| row.get(0),
-                        )
-                        .map_err(|e| format!("{}", e))?;
-                    if parent_ok == 0 {
-                        return Err(format!("父节点 {} 不在该科目中", parent_id));
-                    }
+                    require_subject_node(&conn, subject_id, parent_id)?;
                     conn.execute(
                         "UPDATE StudyGraphNodes SET ParentId = ? WHERE Id = ?",
                         rusqlite::params![parent_id, item.id],
@@ -556,7 +583,7 @@ pub async fn patch_study_graph(
             insert_study_nodes(&conn, subject_id, &items, max_order + 1, &mut existing)?;
         }
     }
-    load_study_graph(&conn, subject_id)
+    commit_graph(conn, subject_id)
 }
 
 pub fn resolve_progress_node_id(
@@ -1551,4 +1578,106 @@ pub fn create_study_subject_inner(
     )
     .map_err(|e| format!("{}", e))?;
     load_study_subject(conn, conn.last_insert_rowid())
+}
+
+#[cfg(test)]
+mod graph_write_tests {
+    use super::*;
+
+    fn fixture() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE StudySubjects (Id INTEGER PRIMARY KEY, Name TEXT, Description TEXT, CreateTime TEXT);
+             CREATE TABLE StudyGraphNodes (Id INTEGER PRIMARY KEY, SubjectId INTEGER, NodeKey TEXT,
+                Name TEXT, Summary TEXT, Mastery INTEGER, ParentId INTEGER, SortOrder INTEGER,
+                ForgettingStage INTEGER, LastReviewedAt TEXT);
+             CREATE TABLE StudyGraphEdges (Id INTEGER PRIMARY KEY, SubjectId INTEGER,
+                FromId INTEGER, ToId INTEGER, Relation TEXT);
+             CREATE TABLE QuestionKnowledgeNodes (QuestionId INTEGER, NodeId INTEGER);
+             INSERT INTO StudySubjects VALUES (1,'A','',NULL), (2,'B','',NULL);
+             INSERT INTO StudyGraphNodes VALUES
+                (10,1,'root','Root','',0,NULL,0,0,NULL),
+                (11,1,'part','Part','',0,10,1,0,NULL),
+                (20,2,'root','Root','',0,NULL,0,0,NULL);
+             INSERT INTO StudyGraphEdges VALUES (1,1,10,11,'child');
+             INSERT INTO QuestionKnowledgeNodes VALUES (100,10),(200,20);",
+        ).unwrap();
+        db
+    }
+
+    fn assert_unchanged(db: &Connection) {
+        let graph = load_study_graph(db, 1).unwrap();
+        assert_eq!(graph.nodes.len(), 2);
+        assert_eq!(graph.nodes[0].name, "Root");
+        assert_eq!(graph.nodes[1].parent_id, Some(10));
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(load_study_graph(db, 2).unwrap().nodes.len(), 1);
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM QuestionKnowledgeNodes", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn foreign_removal_never_unlinks_another_subject() {
+        let mut db = fixture();
+        let result = patch_graph(&mut db, 1, None, None, Some(vec![20]));
+        assert_unchanged(&db);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn late_failure_rolls_back_detachment_and_removal() {
+        let mut db = fixture();
+        let update = serde_json::from_str(r#"{"id":11,"name":"Changed","parent_id":20}"#).unwrap();
+        assert!(patch_graph(&mut db, 1, None, Some(vec![update]), Some(vec![10])).is_err());
+        assert_unchanged(&db);
+    }
+
+    #[test]
+    fn invalid_edge_preserves_previous_graph_and_question_links() {
+        let mut db = fixture();
+        let node = serde_json::from_str(r#"{"key":"new","name":"New"}"#).unwrap();
+        let edge = serde_json::from_str(r#"{"from_key":"new","to_key":"missing"}"#).unwrap();
+        assert!(replace_graph(&mut db, 1, vec![node], Some(vec![edge])).is_err());
+        assert_unchanged(&db);
+    }
+
+    #[test]
+    fn valid_removal_only_clears_its_own_links() {
+        let mut db = fixture();
+        let graph = patch_graph(&mut db, 1, None, None, Some(vec![10])).unwrap();
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].parent_id, None);
+        assert!(graph.edges.is_empty());
+        let remaining: Vec<i64> = db
+            .prepare("SELECT NodeId FROM QuestionKnowledgeNodes")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec![20]);
+    }
+
+    #[test]
+    fn replacement_commits_new_nodes_and_keeps_other_subjects() {
+        let mut db = fixture();
+        let nodes = serde_json::from_str(
+            r#"[{"key":"guide","name":"Guide"},{"key":"item","name":"Item","parent_key":"guide"}]"#,
+        )
+        .unwrap();
+        let graph = replace_graph(&mut db, 1, nodes, None).unwrap();
+        assert_eq!(graph.nodes[1].parent_id, Some(graph.nodes[0].id));
+        assert_eq!(load_study_graph(&db, 1).unwrap().nodes[0].name, "Guide");
+        assert_eq!(load_study_graph(&db, 2).unwrap().nodes[0].id, 20);
+        let node_id: i64 = db
+            .query_row("SELECT NodeId FROM QuestionKnowledgeNodes", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(node_id, 20);
+    }
 }

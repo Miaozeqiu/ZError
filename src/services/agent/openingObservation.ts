@@ -50,5 +50,5 @@ export async function openingObservation(expected: { id: string; url: string }, 
   // The model can request individual frame metadata on demand. Do not include
   // typed values or the host-only ref registry in the opening message.
   result.snapshot = withoutInputValues(page.snapshot)
-  return { id: page.observation_id, result: JSON.stringify(result), current }
+  return { id: page.observation_id, name: 'browser_get_page', result: JSON.stringify(result), current }
 }

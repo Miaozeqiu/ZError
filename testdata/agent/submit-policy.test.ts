@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
 import { checkSubmission } from '../../src/services/agent/submitPolicy'
+import { clickExclusion } from '../../src/services/agent/clickExclusion'
 import { executeWebsiteHostTool } from '../../src/services/agent/websiteRuntime/hostTools'
 import { rememberPageRefs } from '../../src/services/browser/engine/refs'
 import type { ChatToolContext } from '../../src/services/agent/toolContext'
@@ -45,13 +46,14 @@ const input = (name: string, args: Record<string, unknown>, url = io.document.ur
   browserId,
   sessionId: 'session',
 })
-const documentClick = async (extra: Record<string, unknown> = {}) =>
+const documentClick = async (extra: Record<string, unknown> = {}, goal = '') =>
   JSON.parse(
     await executeWebsiteHostTool(
       'browser_package_act',
       { action: 'click', document: { ...io.document }, host: 'academy.example', selector: '#final', ...extra },
       { sessionId: 'session', browserId: currentBrowser, abort: signal, role: 'parent' } as ChatToolContext,
       browserId,
+      clickExclusion(goal),
     ),
   )
 
@@ -67,6 +69,46 @@ beforeEach(() => {
   io.policy.permissionMode = 'explore'
   io.policy.submit = 'ask'
   rememberPageRefs(browserId, [])
+})
+
+it('用户明确排除的按钮在点击前拦截，即使策略允许、模型声明普通交互也不执行', async () => {
+  io.policy.submit = 'allow'
+  const excluded = clickExclusion('只查这项，不需要帮我登记。')
+  io.label = '登记'
+  rememberPageRefs(browserId, [
+    { id: 'e1', name: io.label, role: 'button', locator: { by: 'css', value: '#final' } },
+    { id: 'e2', name: '查看登记信息', role: 'link', locator: { by: 'css', value: '#info' } },
+  ])
+  for (const [name, args] of [
+    ['browser_click', { ref: 'e1', text: '查看', effect: 'interact' }],
+    ['browser_click_text', { text: '登记', ref: 'e2' }],
+    ['browser_click', { selector: '#final' }],
+    ['browser_eval', { script: 'document.querySelector("button").click()' }],
+  ] as const) {
+    const result = await checkSubmission({ ...input(name, args, 'https://academy.example/info'), excluded })
+    expect(JSON.parse(result!), name).toMatchObject({ ok: false, denied: true, dispatched: false })
+  }
+  expect(await checkSubmission({ ...input('browser_click', { ref: 'e2' }), excluded })).toBeUndefined()
+  expect(await checkSubmission({ ...input('browser_eval', { script: 'document.title' }), excluded })).toBeUndefined()
+  expect(io.approve).not.toHaveBeenCalled()
+  expect(io.dispatch).not.toHaveBeenCalled()
+})
+
+it('同一条明确限制对适配包解析后的目标也生效', async () => {
+  io.policy.submit = 'allow'
+  io.label = '立即领取'
+  expect(await documentClick({ effect: 'interact' }, '请查看状态，不用替我领取。')).toMatchObject({
+    ok: false, denied: true, dispatched: false,
+  })
+  expect(io.dispatch).not.toHaveBeenCalled()
+})
+
+it('当前页面只有禁止的操作时不能改用回车触发', async () => {
+  io.policy.submit = 'allow'
+  rememberPageRefs(browserId, [{ id: 'e1', name: '申请', role: 'button', locator: { by: 'css', value: '#apply' } }])
+  const excluded = clickExclusion('别帮我申请')
+  const result = await checkSubmission({ ...input('browser_press', { key: 'Enter' }), excluded })
+  expect(JSON.parse(result!)).toMatchObject({ denied: true, dispatched: false })
 })
 it('只由点击前的真实控件识别链接和页签，提交、保存、答题及未知控件不能冒充导航', async () => {
   io.document.url = 'https://academy.example/courses'

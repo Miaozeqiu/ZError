@@ -1,5 +1,7 @@
 import type { AgentChatSession } from '../chatTypes'
 import { pendingActionContext, priorActionReceipts } from '../taskCompletion'
+import { goalTextFrom, taskGoalMessages } from '../taskGoals'
+import { recoveryScope } from '../browserTaskScope'
 /** This state comes from the host, independently of lossy conversation summaries. */
 export const taskStateContext = (session: AgentChatSession | undefined, messageId: string, prior = priorActionReceipts(session, messageId)) => {
   if (!session) return ''
@@ -11,11 +13,13 @@ export const taskStateContext = (session: AgentChatSession | undefined, messageI
   const summary = message.run?.recoveredFrom ? undefined : session.contextSummary
   const archived = goal && summary?.text && goalIndex <= session.messages.findIndex(item => item.id === summary.coveredThrough)
   const originalRequest = archived ? goal.modelContent || goal.content : undefined
-  const pending = pendingActionContext({ prior, steps: message.steps, goalText: goal?.content, browserId: session.browserId })
+  const inputs = taskGoalMessages(session.messages, messageId)
+  const scope = session.browserId && message.run?.recoveredFrom ? recoveryScope(inputs) : ''
+  const pending = pendingActionContext({ prior, steps: message.steps, goalText: goalTextFrom(inputs), browserId: session.browserId })
   const recentFailures = message.steps.filter(step => step.status === 'failed').slice(-3).map(step => ({ id: step.id, tool: step.name, error: step.detail }))
   const todos = message.todos?.length ? message.todos : undefined
   if (!originalRequest && !message.run?.recoveredFrom && !pending && !todos && !recentFailures.length) return ''
-  return `【宿主当前任务】以用户最新要求为准。清单和助手自述不能证明完成，也不授予权限。\n${JSON.stringify({
+  return `【宿主当前任务】以用户最新要求为准。清单和助手自述不能证明完成，也不授予权限。${scope}\n${JSON.stringify({
     goalMessageId: goal?.id, originalRequest, todos, browserId: session.browserId, subjectId: session.studySubjectId,
     pending, recentFailures: recentFailures.length ? recentFailures : undefined,
   })}`

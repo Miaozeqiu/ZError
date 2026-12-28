@@ -137,7 +137,7 @@ export const PRACTICE_QUIZ_TOOLS = [
       parameters: {
         type: 'object',
         properties: {
-          title: { type: 'string', description: '这次练习的短标题，例如「考试1」「劳动需求 错题订正」。会显示在练习卡片上，不要只用「练习」。' },
+          title: { type: 'string', description: '练习卡片的短标题，包含实际主题或章节和练习类型，不要只用「练习」。' },
           question_ids: { type: 'array', items: { type: 'integer' }, description: '本地题库题目 Id 列表' },
           campus_question_ids: { type: 'array', items: { type: 'integer' }, description: '校园题 Id，来自 list_campus_questions。系统按原文出题。' },
           paper_id: { type: 'integer', description: '校园试卷 Id，出示这份试卷里的题' },

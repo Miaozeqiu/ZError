@@ -1,12 +1,12 @@
 import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
 import { grantAttachments } from './attachmentGrants'
-import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
+import { recoveryPrompt, startTurnRun, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
 import { estimateTextTokens } from '../model/contextBudget'
 import { modelHasVision } from '../model/configTypes'
 import { visualObservationHint } from './visualObservation'
-import { recoveryMode, requestsLogin } from './taskGoals'
+import { recoveryMode, requestsLogin, taskGoalText } from './taskGoals'
 import { asksAboutPage } from './openingObservation'
-import { newRun, classifyFailure, transitionRun } from './core/run'
+import { classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
 import { isBrowserHome, peekAppBrowserUrl } from '../browser/appBrowser'
@@ -53,7 +53,7 @@ import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
 import { isFileAttachment, isImageAttachment } from './folderTokens'
 import { buildModelHistory } from './modelHistory'
-import { additionalTopics, promptTopics } from './promptScope'
+import { additionalTopics, turnPromptScope } from './promptScope'
 import { browserWorkflowForTurn, topicInstructions, siteToolWorkflowInstructions } from './prompts'
 import { redactObject, redactText } from '../security/secretRedaction'
 import { redactNative } from '../security/secureStore'
@@ -147,7 +147,7 @@ export const sendChatMessage = async (
   const assistantId = options?.assistantId || `assistant-${crypto.randomUUID()}`
   const assistantMessage: AgentChatMessage = {
     id: assistantId,
-    run: { ...newRun(assistantId, Date.now(), checkpoint), usedBrowser: false, goalMessageId: recovery?.goalMessageId || userMessage.id },
+    run: startTurnRun(assistantId, userMessage.id, priorTask),
     todos: recoveryMessage?.todos?.map(todo => ({ ...todo })),
     role: 'assistant',
     content: '',
@@ -211,7 +211,7 @@ export const sendChatMessage = async (
     })
     if (options?.kind !== 'watch') {
       await prepareTurn(abort.signal, () => attachStudyFromUserText(sessionId, content, abort.signal))
-      rememberBrowserTaskIntent(sessionId, content)
+      rememberBrowserTaskIntent(sessionId, content, priorTask.goalHistory)
       streamSubjectId = Number(String(content).match(/subject_id\s*=\s*(\d+)/)?.[1] || liveSession(sessionId)?.studySubjectId)
     }
     await prepareTurn(abort.signal, () => claimBrowserForNewMessage({
@@ -226,9 +226,9 @@ export const sendChatMessage = async (
     const browserId = String(sessions.value.find((item) => item.id === sessionId)?.browserId || '').trim()
     const isBrowserChat = Boolean(browserId)
     const profile = getActiveAgentProfile()
-    const skillCatalog = getEnabledSkillCatalog()
     const promptBody = modelText()
-    const topics = promptTopics(promptBody, current, attachments, recovery?.goalMessageId)
+    const taskText = recovery ? taskGoalText(current.messages, assistantId) || promptBody : promptBody
+    const { topics, catalog } = turnPromptScope(taskText, current, attachments, getEnabledSkillCatalog(), peekAppBrowserUrl(browserId))
     const overlay = String(profile.systemOverlay || '').trim()
     const [studyPrefix, browserPrefix] = await prepareTurn(abort.signal, () => Promise.all([
       studyStatePrefix(sessionId), isBrowserChat ? browserStatePrefix(sessionId) : Promise.resolve(''),
@@ -238,8 +238,8 @@ export const sendChatMessage = async (
     const { modelConfigManager } = await import('../model/config')
     await prepareTurn(abort.signal, () => modelConfigManager.ready)
     const turnSystemPrompt = turnSystemContext({
-      topics, catalog: skillCatalog, overlay, platforms: modelConfigManager.getSettings().platforms,
-      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, current.messages, compacted.kept),
+      topics, catalog, overlay, platforms: modelConfigManager.getSettings().platforms,
+      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, compacted.kept),
       environment: envBlock,
     })
     const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, turnAttachments(current, attachments))}`
@@ -270,7 +270,7 @@ export const sendChatMessage = async (
       assistantId,
       abort,
       modelPrompt,
-      taskText: promptBody,
+      taskText,
       browserPrefixTokens: estimateTextTokens(browserPrefix),
       userContent,
       history,
@@ -300,12 +300,12 @@ export const sendChatMessage = async (
         if (!id) return extra
         const url = peekAppBrowserUrl(id) || ''
         const available = currentTools()
-        const workflow = browserWorkflowForTurn(available, steps, { url, text: promptBody, hasAttachments: Boolean(attachments?.length) })
+        const workflow = browserWorkflowForTurn(available, steps, { url, text: taskText, hasAttachments: Boolean(attachments?.length) })
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
         const visualHint = assistant && !preferSiteTools && available.some(t => t.function.name === 'browser_screenshot') &&
           modelHasVision(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
-          ? visualObservationHint(id, url, promptBody, assistant) : ''
+          ? visualObservationHint(id, url, taskText, assistant) : ''
         return [extra, workflow, visualHint, sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,

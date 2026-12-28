@@ -158,6 +158,7 @@ const liveHref = async (browserId: string) => {
 }
 
 export const executeBrowserTool = async (input: {
+  excluded?: import('./clickExclusion').ClickExclusion
   name: string
   signal?: AbortSignal
   currentBrowser?: () => string

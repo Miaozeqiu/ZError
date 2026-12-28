@@ -19,6 +19,58 @@ const prepare = () => {
   rememberPageSnap('observation', { url: 'https://example.com', title: '', snapshot: '- checkbox "A" [ref=e1] [checked=false]', refs: [] })
 }
 
+describe('点击成功但新页面快照超时', () => {
+  const url = 'https://example.com'
+  const pause = () => new Promise<never>(() => {})
+  afterEach(() => { read.mockReset(); vi.useRealTimers() })
+
+  it('同一标签只补读一次，返回新正文，不重放动作或保留超时标记', async () => {
+    vi.useFakeTimers()
+    prepare()
+    read.mockImplementationOnce(pause).mockResolvedValueOnce({ url, snapshot: '- text "更新后的记录"' })
+    const pending = observeAfterClick('observation', { ok: true }, url)
+    await vi.advanceTimersByTimeAsync(1600)
+    const result = await pending
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(result.snapshot).toContain('更新后的记录')
+    expect(result.snapshotStale).toBeUndefined()
+    expect(result.domChanged).toBe(true)
+  })
+
+  it('两次读取都超时不会循环，明确区分已点击和待核对的操作结果', async () => {
+    vi.useFakeTimers()
+    prepare()
+    read.mockImplementation(pause)
+    const pending = observeAfterClick('observation', { ok: true }, url)
+    await vi.advanceTimersByTimeAsync(3200)
+    const result = await pending
+    expect(result).toMatchObject({ ok: true, snapshotStale: true, domChanged: false })
+    expect(result.hint).toContain('不要重复点击')
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['switch', 'abort', 'newer', 'sensitive', 'failed'])('页面已变化、接管、敏感或动作失败时不补读 %s', async mode => {
+    vi.useFakeTimers()
+    prepare()
+    const page = { url, title: '', snapshot: '另一份页面', refs: [] }
+    if (mode === 'sensitive') rememberPageSnap('observation', { ...page, sensitive: true })
+    const abort = new AbortController()
+    let selected = 'observation'
+    read.mockImplementationOnce(async () => {
+      if (mode === 'newer') rememberPageSnap('observation', page)
+      if (mode === 'switch') selected = 'other'
+      if (mode === 'abort') abort.abort()
+      return pause()
+    })
+    const pending = observeAfterClick('observation', { ok: mode !== 'failed' }, url, undefined, abort.signal, () => selected)
+    const outcome = pending.catch((error: Error) => error.name)
+    await vi.advanceTimersByTimeAsync(1600)
+    if (mode === 'abort') expect(await outcome).toBe('AbortError')
+    else await outcome
+    expect(read).toHaveBeenCalledOnce()
+  })
+})
+
 describe('点击切换标签', () => {
   it.each([true, false])('已切换时保留真实点击回执，跳过原页探测，ok=%s', async ok => {
     prepare()
@@ -332,7 +384,6 @@ describe('动作回执的实际观测', () => {
     read.mockResolvedValue({ url: 'https://example.com', snapshot: '- iframe "新课程"\n  - button "章节" [ref=e1001]' })
     const result = await attachActionSnapshot('observation', { ok: false, requiresRefresh: true }, 'old-frame')
     expect(read).toHaveBeenLastCalledWith('observation', expect.objectContaining({ frame: undefined, acted: false, maxFrames: 8 }))
-    expect(result.snapshot).toContain('e1001')
-    expect(result.ok).toBe(false)
+    expect(result).toMatchObject({ snapshot: expect.stringContaining('e1001'), ok: false })
   })
 })

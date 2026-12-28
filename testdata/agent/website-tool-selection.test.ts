@@ -93,3 +93,27 @@ it('短追问、复合目标、恢复、失效、未决操作及小目录均保�
   active.steps = [{ name, kind: 'tool', status: 'done', receipt: { repository } }]
   expect(visible(goal)).toHaveLength(4)
 })
+
+it('工具声明了只读模式，即使名称和说明没有查询关键词，也能发现。声明不授予写入权限', () => {
+  const { resolve, visible } = fixture()
+  const entry = resolve('browser_site_academy__start')!.tool
+  const goal = '只看本节进度'
+  expect(visible(goal)).not.toContain('start')
+  entry.parameters = objectSchema({ read_only: { type: 'string' } }, [])
+  expect(visible(goal)).not.toContain('start')
+  entry.parameters = objectSchema({ read_only: { type: 'boolean' } }, [])
+  expect(visible(goal)).toContain('start')
+  entry.parameters = objectSchema({ read_only: { type: 'boolean' }, confirm: { type: 'boolean' } }, ['confirm'])
+  expect(visible(goal)).not.toContain('start')
+})
+
+it('页面超时、认证要求或未决结果不沿用首次筛选，不靠用户重写查询', () => {
+  const { resolve, visible, catalog, active } = fixture()
+  const name = catalog[0].function.name
+  const { revision, siteId: id, runtime } = resolve(name)!
+  const repository = { id, revision, sha256: runtime.bundle.sha256 }
+  for (const result of [{ pageLoadTimedOut: true }, { loginRequired: true }, { status: 'pending' }, { ok: false }]) {
+    active.steps = [{ name, kind: 'tool', status: 'done', receipt: { repository, result } }]
+    expect(visible('只看本节进度')).toHaveLength(catalog.length)
+  }
+})

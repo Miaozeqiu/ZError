@@ -96,9 +96,19 @@ function __zeSemanticText(doc, path, controls, budget, regions) {
   const blocks = 'address, article, aside, blockquote, br, caption, dd, details, div, dl, dt, fieldset, figcaption, figure, footer, header, main, nav, output, p, pre, section, summary, table, [role="main"], [role="region"]';
   const skip = 'script, style, template, noscript, canvas, svg, audio, video, iframe, object, input, select, option, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
   const targets = new Map();
+  const titles = new WeakMap();
   for (const [el, ref] of controls) {
     const row = el.closest(rows);
-    if (!isRow(row) || row === el) continue;
+    if (!isRow(row)) {
+      // A single heading may introduce a short record. A second heading or
+      // any other control keeps the original, separate lines.
+      if (row) titles.set(row, !titles.has(row) && el === row.firstElementChild &&
+        ref.role === 'heading' && ref.name && !ref.disabled && !row.shadowRoot &&
+        !el.closest('a, button, summary, [tabindex], [onclick], [onmousedown], [onpointerdown], [aria-expanded], [role="button"], [role="link"]') &&
+        !el.onclick && !row.onclick && doc.defaultView.getComputedStyle(el).cursor !== 'pointer' ? ref : null);
+      continue;
+    }
+    if (row === el) continue;
     if (!targets.has(row)) targets.set(row, []);
     targets.get(row).push(ref);
   }
@@ -174,6 +184,7 @@ function __zeSemanticText(doc, path, controls, budget, regions) {
   }
 
   function group(root, row, state, level) {
+    const start = lines.length;
     let text = '';
     let anchor;
     let busy = root.getAttribute('aria-busy') === 'true';
@@ -274,6 +285,14 @@ function __zeSemanticText(doc, path, controls, budget, regions) {
     }
     walk(root, level);
     flush();
+    const title = titles.get(root);
+    if (title && !state && !budget.truncated && lines.length === start + 1) {
+      const line = lines[start];
+      if (line.role === 'text' && !line.busy && !line.region && line.text.length <= 120 &&
+          (!line.before || line.before > Number(title.id.slice(1)))) {
+        budget.cardHeadings.set(line, title);
+      }
+    }
     budget.nodes--;
   }
   if (doc.body && !doc.body.matches(skip) && __zeExposed(doc.body) && __zeStyled(doc.body)) {

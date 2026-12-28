@@ -7,6 +7,9 @@ export type RunCheckpoint = {
   version: 1; id: string; status: RunStatus; startedAt?: number; updatedAt: number; browserId?: string
   usedBrowser?: boolean; goalMessageId?: string; recoveredFrom?: string; needsObservation: boolean; observation?: { id: string; browserId: string; at: number; sequence: number }
   operations: Operation[]; trace: RunTrace[]; sequence: number
+  /** Unconfirmed writes from a different task. They become active only
+   * when this conversation accesses their original tab again. */
+  deferredOperations?: Operation[]
   usage: {
     requests: number; inputTokens: number; outputTokens: number
     reportedRequests?: number; reportedInputTokens?: number
@@ -62,6 +65,18 @@ const needsBrowserRecovery = (run?: RunCheckpoint) => Boolean(run && (
 export const unverifiedOperations = (run?: RunCheckpoint) => run?.operations.filter(op =>
   op.state === 'pending' || op.state === 'uncertain'
   || (op.state === 'dispatched' && (!run.observation || op.browserId !== run.observation.browserId || op.at >= run.observation.at))) || []
+
+export function activateTabChecks(run: RunCheckpoint, browserId: string) {
+  const checks = run.deferredOperations
+  if (!checks?.length || !browserId) return
+  const current = checks.filter(op => op.browserId === browserId)
+  if (!current.length) return
+  run.deferredOperations = checks.filter(op => op.browserId !== browserId)
+  if (!run.deferredOperations.length) delete run.deferredOperations
+  run.operations.push(...current.map(op => ({ ...op, state: 'uncertain' as const, sequence: 0 })))
+  run.observation = undefined
+  run.needsObservation = true
+}
 export const newRun = (id: string, now = Date.now(), previous?: RunCheckpoint): RunCheckpoint => ({
   version: 1, id, status: 'preparing', startedAt: now, updatedAt: now, needsObservation: needsBrowserRecovery(previous), recoveredFrom: previous?.id,
   operations: unverifiedOperations(previous).map(op => ({ ...op, sequence: 0, state: 'uncertain' })),
@@ -104,7 +119,8 @@ export const verifyOperation = (run: RunCheckpoint, id: string, browserId: strin
   return true
 }
 export const runRecoveryContext = (run?: RunCheckpoint) => !run ? '' : !needsBrowserRecovery(run)
-  ? '【任务恢复检查点】继续上次的本地任务。已有写入先核对保存回执，只处理未完成的部分。'
+  // Before the first tool call the host cannot infer that the task was local.
+  ? '【任务恢复检查点】沿用用户原目标和最新要求，只处理未完成的部分。已有写入先核对保存回执。'
   : [
   '【任务恢复检查点】此前执行已中断。不能复用旧 ref、定时器或监控登记。先 browser_get_page 核对当前页面，再决定下一步；需要等待视频时重新确认在播并 browser_watch。',
   run.operations.some(op => op.state === 'uncertain' || op.state === 'pending')

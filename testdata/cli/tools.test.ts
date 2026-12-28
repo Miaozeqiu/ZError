@@ -45,6 +45,38 @@ it.each([
   expect((await toolHandlers['tools.result']({ id: 'session', messageId: accepted.messageId })).result).toEqual(receipt)
 })
 
+it('凭原对话、消息和步骤读取完整站点只读回执。不能跨标签、猜测步骤或重跑工具', async () => {
+  const receipt = { ok: true, observed: true, read_only: true, observation_id: 'step', observed_browser_id: 'tab',
+    repository: { sha256: 'a'.repeat(64) } }
+  const body = { ...receipt, result: { text: '读页'.repeat(3200) } }
+  const step = { id: 'step', kind: 'tool' as const, status: 'done' as const, startedAt: 1, name: 'browser_site_demo__inspect',
+    label: '', result: JSON.stringify(body), receipt }
+  const user = { id: 'session', messageId: 'message', stepId: 'step' }
+  const get = toolHandlers['tools.result']
+  f.session!.messages.push({ id: user.messageId, role: 'assistant', status: 'done', content: '模型回复', steps: [step] })
+  expect(await get(user)).toMatchObject({ ...user, name: step.name, status: 'done', result: body })
+  expect(await get({ id: 'session', messageId: 'message' })).toMatchObject({ result: '模型回复' })
+  for (const patch of [{ id: 'elsewhere' }, { messageId: 'other' }, { messageId: undefined }, { stepId: 'other' }, { stepId: '' }]) {
+    await expect(get({ ...user, ...patch })).rejects.toThrow()
+  }
+  const message = f.session!.messages[0]
+  for (const patch of [{ read_only: false }, { authentication_only: true }, { observed_browser_id: 'other' },
+    { observation_id: 'previous' }, { result: { challenge: true } }, { denied: true }]) {
+    message.steps = [{ ...step, receipt: { ...receipt, ...patch } }]
+    await expect(get(user)).rejects.toThrow()
+  }
+  for (const patch of [{ truncated: true }, { sensitive: true }, { repository: {} }, { read_only: false }, { observed: false }]) {
+    message.steps = [{ ...step, result: JSON.stringify({ ...body, ...patch }) }]
+    await expect(get(user)).rejects.toThrow()
+  }
+  message.steps = [step, step]
+  await expect(get(user)).rejects.toThrow()
+  message.steps = [step]
+  message.status = 'streaming'
+  await expect(get(user)).rejects.toThrow()
+  expect(f.execute).not.toHaveBeenCalled()
+})
+
 it('已打开标签的纯查询只在回执保存后完成，写入失败不会提前报告成功', async () => {
   let release!: () => void
   f.checkpoint.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))

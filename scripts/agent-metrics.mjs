@@ -5,13 +5,15 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { browserToolSignal, createAgentMetrics, finishAgentMetrics, noteAgentRow } from './agent-metrics-core.mjs'
 
-if (process.argv[2] === '--web') {
+if (process.argv[2] === '--web' || process.argv[2] === '--acceptance') {
   const { webRunSummary, readWebResults } = await import('./agent-web/summary.mjs')
+  const { webAcceptance } = await import('./agent-web/acceptance.mjs')
   try {
     const rows = process.argv.slice(3).flatMap(file => readWebResults(readFileSync(file, 'utf8')))
-    const report = webRunSummary(rows)
+    const acceptance = process.argv[2] === '--acceptance'
+    const report = acceptance ? webAcceptance(rows) : webRunSummary(rows)
     console.log(JSON.stringify(report, null, 2))
-    process.exitCode = report.passed === report.totalRuns ? 0 : 1
+    process.exitCode = (acceptance ? report.ok : report.passed === report.totalRuns) ? 0 : 1
   } catch {
     console.error('无法读取回归结果。请提供 test-agent-web.mjs 输出的 JSONL 文件。')
     process.exitCode = 2

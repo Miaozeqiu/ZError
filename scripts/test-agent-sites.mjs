@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { websiteTestCli } from './agent-web/cli.mjs'
 import { describeTurn } from './agent-web/diagnostics.mjs'
-import { allowedStep, checks, compareAnswer, pageStatus, siteEvidence } from './agent-web/site-checks.mjs'
+import { allowedStep, checks, compareStoredAnswer, pageStatus, siteEvidence } from './agent-web/site-checks.mjs'
 
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, agent: { type: 'boolean' }, cases: { type: 'string' }, cli: { type: 'string' },
@@ -73,7 +73,7 @@ async function exercise(key, report, baseline) {
         const run = message.run
         report.usage = describeTurn(message).usage
         if (run?.updatedAt >= run?.startedAt) report.runMs = run.updatedAt - run.startedAt
-        return compareAnswer(key, baseline, message, state.status)
+        return await compareStoredAnswer(key, baseline, message, state.status, id, call)
       }
       const out = await call('tools.result', { id, messageId })
       report.directMs = Date.now() - start

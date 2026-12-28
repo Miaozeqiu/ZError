@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getEnabledSkillCatalog } from '../../src/services/agent/agentSkills'
 import type { AgentChatSession } from '../../src/services/agent/chatTypes'
-import { additionalTopics, promptTopics } from '../../src/services/agent/promptScope'
+import { additionalTopics, promptTopics, turnPromptScope } from '../../src/services/agent/promptScope'
 import { browserWorkflowInstructions, topicInstructions } from '../../src/services/agent/prompts'
 import { loadAgentTools, modelAgentTools } from '../../src/services/agent/toolDiscovery'
 import { assembleAgentTools, availableAgentTools } from '../../src/services/agent/tools'
@@ -14,6 +14,23 @@ const build = (text: string, options: Partial<Parameters<typeof turnSystemContex
     platforms: [platform], summary: '', recovery: '', environment: '', ...options })
 
 describe('Agent 按本轮任务组装提示', () => {
+  it('陌生页只查作业无需其他网站和校园题库的指引，仍保留所有权限与发现入口', () => {
+    const chat = { browserId: 'tab', messages: [] } as AgentChatSession
+    const catalog = [{ id: 'sample', name: '示例课堂', description: '课程和作业' }]
+    const scope = (text: string, url = 'https://example.org/') => turnPromptScope(text, chat, [], catalog, url)
+    const page = scope('只查看表格里的作业和章节测验，不要提交。\n继续，快一点')
+    const prompt = build('', page)
+    expect(page.topics.has('navigation')).toBe(true)
+    expect(prompt).not.toMatch(/示例课堂|批阅页|present_quiz/)
+    expect(prompt).toContain('写入或走网页须明确授权')
+    expect(prompt).toContain('load_agent_tools')
+    expect(scope('只查看校园题库里的作业').topics.has('campus')).toBe(true)
+    expect(scope('只查看网页上的作业', 'https://i.chaoxing.com/base').catalog).toEqual(catalog)
+    for (const text of ['只查看示例课堂的作业', '只查看作业，先读技能', '帮我完成作业并上传', '只核对本地题库的作业']) {
+      expect(scope(text).catalog).toEqual(catalog)
+    }
+  })
+
   it('普通问答保留授权与核验边界，按需加入任务细则及不含密钥的服务索引', () => {
     const plain = build('你好')
     for (const rule of ['protect_credentials', '用户接管立即停止', '已确认操作不重放', '未验证不报完成', '仅缺关键条件或授权时确认']) {
@@ -56,6 +73,15 @@ describe('Agent 按本轮任务组装提示', () => {
     expect(previous).toContain('search_conversation_history')
     expect(archived.split('search_conversation_history')).toHaveLength(2)
     expect(archived.startsWith(build('你好'))).toBe(true)
+  })
+
+  it('首个回复前中断不建议检索空记录，保留真实历史和工具结果的检索能力', () => {
+    const stopped = { role: 'assistant', status: 'stopped', content: '', steps: [] }
+    const history = (...messages: unknown[]) => promptTopics('继续', { messages } as AgentChatSession).has('history')
+    expect(history(stopped)).toBe(false)
+    expect(history({ ...stopped, status: 'failed' })).toBe(false)
+    expect(history({ ...stopped, content: '已查到两项' }, stopped)).toBe(true)
+    expect(history({ ...stopped, steps: [{ name: 'browser_get_page' }] })).toBe(true)
   })
 
   it('固定规则和个人偏好领先于任务与动态信息，技能按 ID 排序并限制索引长度', () => {

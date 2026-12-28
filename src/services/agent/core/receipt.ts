@@ -7,6 +7,7 @@ type SiteResult = {
   complete?: boolean
   noProgress?: boolean
   pageLoadTimedOut?: boolean
+  loading?: boolean
   loggedIn?: boolean
   loginRequired?: boolean
   challenge?: boolean
@@ -43,7 +44,7 @@ const fields = (value: unknown): Fields | undefined =>
 
 const flags = (value: Fields) => {
   const output: SiteResult = {}
-  for (const key of ['ok', 'complete', 'noProgress', 'pageLoadTimedOut', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
+  for (const key of ['ok', 'complete', 'noProgress', 'pageLoadTimedOut', 'loading', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
     if (typeof value[key] === 'boolean') output[key] = value[key]
   }
   if (value.status === 'pending') output.status = 'pending'

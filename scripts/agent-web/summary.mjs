@@ -1,4 +1,4 @@
-import { cases } from './cases.mjs'
+import { cases, recoveryCases, acceptanceCases } from './cases.mjs'
 
 const valid = n => Number.isFinite(n) && n >= 0
 const sum = (rows, key) => rows.reduce((n, row) => n + (valid(row?.[key]) ? row[key] : 0), 0)
@@ -12,6 +12,8 @@ const median = values => {
 // retry is a separate run. Never replace failures with the best attempt.
 export function webRunSummary(rows) {
   if (!rows.length) throw new Error('没有可汇总的测试结果')
+  const catalog = rows.every(row => recoveryCases.has(row?.group)) ? recoveryCases
+    : rows.some(row => recoveryCases.has(row?.group)) ? acceptanceCases : cases
   const attempts = new Map()
   const usage = [],
     durations = [],
@@ -23,7 +25,7 @@ export function webRunSummary(rows) {
     partial = 0
   const variants = new Set()
   for (const row of rows) {
-    const make = cases.get(row?.group)
+    const make = catalog.get(row?.group)
     if (!make || !Array.isArray(row.turns) || !Array.isArray(row.events)) throw new Error('测试结果格式或场景编号错误')
     const expected = make(row.group, row).turns
     const turns = row.partial ? [...row.turns, row.partial] : row.turns
@@ -34,7 +36,8 @@ export function webRunSummary(rows) {
       !forbidden &&
       row.cleaned === true &&
       row.ok === true &&
-      row.turns.every((t, i) => t?.ok === true && t.status === expected[i].outcome)
+      row.turns.every((t, i) => t?.ok === true && t.status === expected[i].outcome &&
+        (expected[i].resume === undefined || t.linked === true))
     const item = attempts.get(row.group) || { runs: 0, passed: 0 }
     attempts.set(row.group, { runs: item.runs + 1, passed: item.passed + Number(ok) })
     variants.add(
@@ -74,6 +77,9 @@ export function webRunSummary(rows) {
     'actionCheckpoints',
     'actionCheckpointMs',
   ]
+  // Nearest rank over whole scenarios, including deliberate interruptions.
+  // Leave missing timings out of comparisons and retain the coverage count.
+  durations.sort((a, b) => a - b)
   return {
     totalRuns: rows.length,
     passed,
@@ -83,11 +89,13 @@ export function webRunSummary(rows) {
     visibleFailures,
     variants: [...variants].sort(),
     distinctCases: attempts.size,
-    availableCases: cases.size,
-    missing: [...cases.keys()].filter(id => !attempts.has(id)),
+    availableCases: catalog.size,
+    missing: [...catalog.keys()].filter(id => !attempts.has(id)),
     failedOrRepeated: Object.fromEntries(byCase.filter(([, v]) => v.runs > 1 || v.passed < v.runs)),
     timedRuns: durations.length,
+    totalMs: durations.length ? durations.reduce((n, ms) => n + ms, 0) : null,
     medianMs: median(durations),
+    p95Ms: durations[Math.ceil(durations.length * 0.95) - 1] ?? null,
     runsWithRequests: requests.length,
     medianRequests: median(requests),
     totals: Object.fromEntries(fields.map(key => [key, sum(usage, key)])),

@@ -32,6 +32,7 @@ export function siteEvidence(key, receipt) {
   if (data?.loginRequired || data?.status === 'login_required') return { status: 'login_required' }
   const hash = receipt?.repository?.sha256
   if (receipt?.ok !== true || receipt.observed !== true || receipt.workflowPending || receipt.resultUncertain || receipt.error
+    || receipt.denied || receipt.truncated || receipt.authentication_only
     || !(receipt.read_only === true || receipt.navigation_only === true) || !/^[a-f0-9]{64}$/.test(hash)
     || !data || data.ok === false || data.noProgress || data.pageLoadTimedOut || data.challenge || data.loggedIn === false) return { status: 'unconfirmed' }
   let names
@@ -85,4 +86,26 @@ export function compareAnswer(key, baseline, message, status) {
       || !observed.expected.every((t, i) => t === expected[i])) return { ...result, status: 'changed' }
   }
   return { ...result, status: result.correct ? 'completed' : 'answer_mismatch' }
+}
+
+// Reconcile a truncated CLI preview against its own completed, read-only
+// observation. A fresh site query could see a different page.
+export async function compareStoredAnswer(key, baseline, message, status, id, call) {
+  const initial = compareAnswer(key, baseline, message, status)
+  if (initial.evidence !== 'clipped' || !id || !message.id) return initial
+  const steps = [...message.steps]
+  let recovered = false
+  for (const [i, step] of steps.entries()) {
+    if (step.name !== checks[key].tool || step.result?.length !== 4000) continue
+    try { JSON.parse(step.result); continue } catch { /* incomplete preview */ }
+    if (!step.id) return initial
+    const stored = await call('tools.result', { id, messageId: message.id, stepId: step.id }).catch(() => null)
+    if (!stored || stored.id !== id || stored.messageId !== message.id || stored.stepId !== step.id
+      || stored.name !== step.name || stored.status !== 'done' || stored.result?.read_only !== true
+      || stored.result.observation_id !== step.id || stored.result.truncated) return initial
+    steps[i] = { ...step, result: JSON.stringify(stored.result) }
+    recovered = true
+  }
+  if (!recovered) return initial
+  return { ...compareAnswer(key, baseline, { ...message, steps }, status), storedReceipt: true }
 }

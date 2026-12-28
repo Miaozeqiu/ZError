@@ -1,16 +1,7 @@
-import { databaseService } from '../app/database'
+import { databaseService, type StudyGraphNodeRow, type StudySubject } from '../app/database'
 import { emitStudyGraphStream } from '../study/graphStream'
 import { clampForgettingStage, forgettingStageLabel, retentionScore } from '../../utils/study/studyForgetting'
 import { graphFromPayload, graphToMermaid } from '../../utils/study/studyGraph'
-
-export const pickSubjectRef = (args: Record<string, unknown> | any) => {
-  const id = Number(args?.subject_id ?? args?.subjectId ?? args?.id)
-  const name = String(args?.subject_name ?? args?.subjectName ?? args?.name ?? '').trim()
-  return {
-    id: Number.isFinite(id) && id > 0 ? id : undefined,
-    name: name || undefined,
-  }
-}
 
 export const lastStudyFocus = new Map<number, { nodeName: string; nodeId?: number }>()
 
@@ -36,27 +27,9 @@ export const openStudyGraphPane = (subjectId: number, nodeName?: string, nodeId?
   }))
 }
 
-export const WRITE_GRAPH_HINT = '图谱是空的，请调用 patch_knowledge_graph，用 add 传入 3–8 个节点。第一批只写章名；之后给章补节，parent_key 填章的中文名。不要传空参数，不要一次塞整张 mermaid，不要加定理或论文名叶子。'
+export const WRITE_GRAPH_HINT = '仅在用户要求绘制时，用 patch_knowledge_graph 按用户指定的材料、目录和粒度添加节点。没有原始目录时，说明采用的是建议结构。'
 
-export const KEEP_GRAPH_HINT = '已有图谱。先看现有节点再 patch 增删改，不要 set_knowledge_graph，不要清空重画。只有用户明确说重画、推倒重来、全部重做时才整图替换。'
-
-export const graphSubjectHint = (name: string) => {
-  if (/英语|CET|四级|六级|考研英语/i.test(name)) {
-    return `「${name}」按应试教材目录展开（章=题型，节=技能），必须画到这一细度（可增删，不能更粗）：
-听力 → 场景与身份 / 数字与时间 / 建议与请求 / 转折与否定 / 主旨把握 / 细节定位 / 态度与语气 / 讲座结构
-阅读 → 主旨大意 / 事实细节 / 推理判断 / 词义猜测 / 段落匹配 / 词性判断 / 搭配与衔接
-词汇语法 → 词缀词根 / 近义辨析 / 短语动词 / 定语从句 / 状语从句 / 非谓语动词 / 虚拟语气 / 时态语态
-翻译 → 文化负载词 / 无主句处理 / 定语后置 / 被动与使役
-写作 → 现象解释 / 观点论证 / 书信通知或图表描述 / 逻辑衔接词`
-  }
-  if (/劳动经济|人力资源经济|劳动和人力/i.test(name)) {
-    return `「${name}」按本科劳动经济学教材目录展开，不要按考研/论文考点平铺。先写 8–12 个章，再给每章 2–4 个节。章应覆盖这类主题（用教材章名，不要照抄成论文关键词）：导论、劳动力市场的基本图景与概念、劳动需求、劳动供给、人力资本与教育、内部劳动力市场与薪酬、劳动力流动与工作搜寻、失业、工会与劳动关系、收入分配与公共政策。节名用小节口吻，例如「短期劳动需求」「收入与闲暇」「劳动参与率」「工作搜寻」，不要把定理、方程、分解方法、经典论文名做成叶子。`
-  }
-  if (/经济|金融|会计|管理|社会学|政治/i.test(name)) {
-    return `「${name}」按该学科本科教材目录展开：8–12 个章名，每章 2–4 个节名。叶子是节标题，不是模型名、公式名或论文名。不要「基础 / 核心 / 应用」三大块。`
-  }
-  return `「${name}」按该学科真实教材目录展开：先写章，再写节。叶子是节标题，不是定理名、公式名或论文名。不要「基础 / 核心 / 应用」三大块。`
-}
+export const KEEP_GRAPH_HINT = '已有图谱。用户要求局部修改时用 patch_knowledge_graph，保留其他节点和进度。只有明确要求重画时才整图替换。'
 
 export const notifyStudyGraph = (subjectId?: number) => {
   window.dispatchEvent(new CustomEvent('study-graph-updated', { detail: { subjectId } }))
@@ -76,23 +49,62 @@ export const publishGraph = (
   notifyStudyGraph(payload.subject.id)
 }
 
-export const resolveSubject = async (id?: number, name?: string, fallbackSingle = false) => {
+const validId = (id: unknown) =>
+  (typeof id === 'number' || typeof id === 'string') && /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id))
+
+/** IDs and full names must agree. Partial names are only useful for a lookup. */
+export function matchSubject(subjects: StudySubject[], id: unknown, name: unknown, allowPartial = false) {
+  if (name != null && typeof name !== 'string') return null
+  const keyword = String(name ?? '').trim()
+  if (id != null) {
+    if (!validId(id)) return null
+    return subjects.find(item => item.id === Number(id) && (!keyword || item.name === keyword)) ?? null
+  }
+  if (!keyword) return null
+  const exact = subjects.filter(item => item.name === keyword)
+  if (exact.length || !allowPartial) return exact.length === 1 ? exact[0] : null
+  const matches = subjects.filter(item => item.name.includes(keyword))
+  return matches.length === 1 ? matches[0] : null
+}
+
+export function matchGraphNode(nodes: StudyGraphNodeRow[], id: unknown, name: string) {
+  const exact = (node: StudyGraphNodeRow) => node.name === name || node.node_key === name
+  if (id != null) {
+    if (!validId(id)) return null
+    return nodes.find(node => node.id === Number(id) && (!name || exact(node))) ?? null
+  }
+  if (!name) return null
+  const matches = nodes.filter(exact)
+  if (matches.length) return matches.length === 1 ? matches[0] : null
+  const partial = nodes.filter(node => node.name.includes(name))
+  return partial.length === 1 ? partial[0] : null
+}
+
+export async function questionNode(subjectId: number | undefined, args: Record<string, unknown>) {
+  const id = args.node_id
+  const name = String(args.node_name || '').trim()
+  if (id == null && !name) return null
+  if (!subjectId) return validId(id) ? { id: Number(id), name } : null
+  const { nodes } = await databaseService.getStudyGraph(subjectId)
+  return matchGraphNode(nodes, id, name)
+}
+
+export async function resolveSubjectFromArgs(
+  args: Record<string, unknown>,
+  attachedId?: number,
+  options: { allowPartial?: boolean; fallbackSingle?: boolean } = {},
+) {
   const subjects = await databaseService.listStudySubjects()
-  if (Number.isFinite(id) && Number(id) > 0) {
-    const found = subjects.find((item) => Number(item.id) === Number(id))
-    if (found) return found
+  const id = args.subject_id ?? args.subjectId ?? args.id
+  const name = args.subject_name ?? args.subjectName ?? args.name
+  const explicit = id != null || name != null
+  // Never retry a missing explicit or attached target against a different subject.
+  if (explicit || attachedId != null) {
+    const subject = matchSubject(subjects, explicit ? id : attachedId, name, options.allowPartial)
+    return { subject, subjects, missing: !subject }
   }
-  const keyword = String(name || '').trim()
-  if (keyword) {
-    const exact = subjects.filter((item) => item.name === keyword)
-    if (exact.length === 1) return exact[0]
-    if (exact.length > 1) throw new Error(`有多个同名科目「${keyword}」，请改用 subject_id`)
-    const fuzzy = subjects.filter((item) => item.name.includes(keyword))
-    if (fuzzy.length === 1) return fuzzy[0]
-    if (fuzzy.length > 1) throw new Error(`有多个科目名称包含「${keyword}」，请改用 subject_id`)
-  }
-  if (fallbackSingle && subjects.length === 1) return subjects[0]
-  return null
+  const subject = options.fallbackSingle !== false && subjects.length === 1 ? subjects[0] : null
+  return { subject, subjects, missing: false }
 }
 
 export const summarizeSubjects = (subjects: Awaited<ReturnType<typeof databaseService.listStudySubjects>>) =>
@@ -131,40 +143,7 @@ export const summarizeGraph = (payload: Awaited<ReturnType<typeof databaseServic
   }
 }
 
-const SCATTERED_LEAF = /定理|方程|分解|Card-?Krueger|Oaxaca|Blinder|CES|生产函数|明瑟|保留工资|弹性系数/
-
-export const graphBuildMessage = (
-  payload: Awaited<ReturnType<typeof databaseService.getStudyGraph>>,
-  added: number,
-) => {
-  const nodes = payload.nodes
-  const roots = nodes.filter((item) => !item.parent_id)
-  const bareChapters = roots.filter((root) => !nodes.some((item) => item.parent_id === root.id))
-  const scattered = nodes.filter((item) => SCATTERED_LEAF.test(item.name))
-  if (scattered.length >= 4) {
-    return `已添加 ${added} 个，当前共 ${nodes.length} 个，但有不少定理/论文名叶子，图谱会散落。请停止再加这类叶子，改为按教材目录给缺节的章补 2–4 个节名。`
-  }
-  if (roots.length < 8 && nodes.length < 20) {
-    return `已添加 ${added} 个，当前共 ${nodes.length} 个。请先把章写全（目标 8–12 个章名），再给每章补节。继续 patch_knowledge_graph，不要停。`
-  }
-  if (bareChapters.length) {
-    const names = bareChapters.slice(0, 6).map((item) => item.name).join('、')
-    return `已添加 ${added} 个，当前共 ${nodes.length} 个。这些章还没有节：${names}。请继续给它们各加 2–4 个节名，不要加定理或论文名。`
-  }
-  if (nodes.length < 28 && added >= 3) {
-    return `已添加 ${added} 个，当前共 ${nodes.length} 个。若用户是从零画图，继续给尚未展开的章补 2–4 个节；若只是补某几处，现在可以停。`
-  }
-  return `已添加 ${added} 个，当前共 ${nodes.length} 个。不要整图重画。用一两句话说明改了什么。`
-}
-
-export const resolveSubjectFromArgs = async (
-  raw: Record<string, unknown> | any,
-  attachedId?: number,
-) => {
-  const ref = pickSubjectRef(raw)
-  let subject = await resolveSubject(ref.id, ref.name, true)
-  if (!subject && attachedId && attachedId > 0) {
-    subject = await resolveSubject(attachedId)
-  }
-  return subject
+export const graphBuildMessage = (payload: Awaited<ReturnType<typeof databaseService.getStudyGraph>>) => {
+  const roots = payload.nodes.filter(node => !node.parent_id).length
+  return `图谱已更新，当前共 ${payload.nodes.length} 个节点，其中 ${roots} 个顶层节点。按用户指定的范围核对结果，无需为凑数量继续添加。`
 }

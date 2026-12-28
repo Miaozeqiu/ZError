@@ -3,7 +3,9 @@ import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 import { plainWebPage } from './plainWebPage'
-import { cachedPageSnap } from '../browser/engine/pageSnap'
+import { cachedPageSnap, PAGE_SNAP_FRESH_MS } from '../browser/engine/pageSnap'
+import { taskGoalText } from './taskGoals'
+import { clickExclusion, excludedControls } from './clickExclusion'
 import { visualObservationHint } from './visualObservation'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
@@ -53,13 +55,24 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   draft?: { content: string; attachments?: AgentChatAttachment[] }, resolve?: WebsiteToolLookup, pageUrl = '', vision = false,
   retry: ReadonlySet<string> = new Set()) {
   const selected = new Set(core)
+  let observedControls: NonNullable<ReturnType<typeof cachedPageSnap>>['refs'] | undefined
   const siteTools = available.map(tool => tool.function.name).filter(isWebsiteRuntimeToolName)
   if (session?.browserId) {
     for (const name of browserCore) selected.add(name)
     const snap = cachedPageSnap(session.browserId)
     if (pageUrl && snap?.url === pageUrl && snap.httpStatus === 403) selected.add('browser_finish')
-    if (pageUrl && snap?.url === pageUrl && snap.refs.some(ref => ref.nativeSelect && !ref.disabled)) {
-      selected.add('browser_select_option')
+    // Promote definitions from structured host observations, never from
+    // tool names embedded in page text. No promotion executes a command.
+    if (pageUrl && snap?.url === pageUrl && !snap.httpStatus && !snap.protectedSnapshot &&
+      !snap.sensitive && !snap.captcha && Date.now() - snap.at <= PAGE_SNAP_FRESH_MS) {
+      if (!snap.busy) observedControls = snap.refs
+      if (snap.busy) selected.add('browser_wait')
+      else for (const ref of snap.refs) {
+        if (ref.disabled) continue
+        if (ref.nativeSelect) selected.add('browser_select_option')
+        if (ref.role === 'menuitem') selected.add('browser_hover')
+        if ((ref.role === 'checkbox' || ref.role === 'radio') && typeof ref.checked === 'boolean') selected.add('browser_set_checked')
+      }
     }
     if (session.browserIds?.some(id => id && id !== session.browserId)) selected.add('browser_select_tab')
     if (siteTools.length) {
@@ -75,20 +88,21 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const active = latest?.role === 'assistant' && latest.status === 'streaming' ? latest : undefined
   const last = active ? messages.at(-2) : latest
   const user = draft || (last?.role === 'user' ? last : undefined)
+  const goal = (!draft && active?.run?.recoveredFrom && taskGoalText(messages, active.id)) || user?.content || ''
   const visualHint = vision && active && session?.browserId && !siteTools.length
-    ? visualObservationHint(session.browserId, pageUrl, user?.content || '', active) : ''
+    ? visualObservationHint(session.browserId, pageUrl, goal, active) : ''
   if (visualHint) selected.add('browser_screenshot')
   // Navigation already resolves matching repositories. Do not suggest a speculative
   // install on a generic page. Explicit requests, failed installs and tools loaded
   // by the model still have their normal schemas and registry checks.
   let readingPage = false
   if (session?.browserId && !siteTools.length && plainWebPage({
-    url: pageUrl, text: user?.content || '', hasAttachments: Boolean(user?.attachments?.length),
+    url: pageUrl, text: goal, hasAttachments: Boolean(user?.attachments?.length),
   }, active?.steps)) {
     selected.delete('install_website_repository')
     selected.delete('read_agent_skill')
     selected.delete('read_agent_skill_file')
-    if (!/导航|快捷|书签|入口|首页|站点|官网|打开|访问|前往|https?:|bookmark|shortcut|home\s?page|\bopen\b/i.test(user?.content || '')) {
+    if (!/导航|快捷|书签|入口|首页|站点|官网|打开|访问|前往|https?:|bookmark|shortcut|home\s?page|\bopen\b/i.test(goal)) {
       const lastRead = [...(active?.steps || [])].reverse().find(step => /^browser_(get_page|click|find|screenshot|select_tab|navigate|open_tab)$/.test(step.name))
       if (lastRead?.status === 'done' && /^browser_(get_page|click|find|screenshot)$/.test(lastRead.name)) {
         const result = parseToolArgs(lastRead.result || '')
@@ -100,7 +114,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     }
   }
   const initial = session?.browserId && !user?.attachments?.length
-    ? initialWebsiteTools(siteTools, user?.content || '', active, resolve) : siteTools
+    ? initialWebsiteTools(siteTools, goal, active, resolve) : siteTools
   for (const name of initial) selected.add(name)
   let previous: AgentChatMessage | undefined
   for (let i = messages.length - (active ? 2 : 1); i >= 0; i--) {
@@ -127,6 +141,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   if (previous) {
     const names = collect(previous.steps || [])
     const resumed = active?.run?.recoveredFrom && active.run.recoveredFrom === previous.run?.id
+      && active.run.goalMessageId === previous.run?.goalMessageId
     for (const name of resumed ? names : names.slice(-4)) selected.add(name)
   }
   if (readingPage) selected.delete('browser_home_shortcuts')
@@ -150,7 +165,9 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     if (active?.steps?.some(step => step.name === 'browser_request_credentials' && step.status === 'done')) {
       selected.add('browser_set_checked')
     }
-    if (active?.run?.operations?.some(op => op.state === 'uncertain' || op.state === 'pending')) {
+    if (active?.run?.operations?.some(op => op.state === 'uncertain' || op.state === 'pending')
+      || active?.run?.deferredOperations?.some(op => op.browserId === session.browserId)) {
+      selected.add('browser_run_status')
       selected.add('browser_verify_operation')
     }
     if (selected.has('browser_watch') || selected.has('browser_course_plan') || active?.awaitingVideo
@@ -159,10 +176,9 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     }
   }
   if (session?.browserId) {
-    const text = user?.content || ''
-    if (/悬停|鼠标移|hover/i.test(text)) selected.add('browser_hover')
-    if (/按键|按下|回车|快捷键|press|enter/i.test(text)) selected.add('browser_press')
-    if (/等待|等一|wait/i.test(text)) selected.add('browser_wait')
+    if (/悬停|鼠标移|hover/i.test(goal)) selected.add('browser_hover')
+    if (/按键|按下|回车|快捷键|press|enter/i.test(goal)) selected.add('browser_press')
+    if (/等待|等一|wait/i.test(goal)) selected.add('browser_wait')
   }
   if (user?.attachments?.some(item => item.kind === 'file')) {
     selected.add('get_file_info')
@@ -174,6 +190,12 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   includeTemplateTools(selected)
   const directory = new Set<string>()
   const registry = new Map(available.map(tool => [tool.function.name, tool]))
+  const excluded = session?.browserId && clickExclusion(goal)
+  if (excluded && (excluded('') || (observedControls && excludedControls(excluded, observedControls).only))) {
+    // Only prune this request's schemas. The dispatch layer checks the actual target.
+    registry.delete('browser_click')
+    registry.delete('browser_click_text')
+  }
   for (const name of registry.keys()) {
     // Hiding a shortcut schema should not advertise its exact name in the
     // discovery prompt instead. An explicit load still uses the live catalog.

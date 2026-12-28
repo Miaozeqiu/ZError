@@ -52,6 +52,19 @@ describe('网页实测只汇总可核对的结构化信息', () => {
     expect(describeTurn({ run: { failure: 'private' } })).not.toHaveProperty('failure')
   })
 
+  it('补读诊断只记录固定的快照超时类别，无论恢复成功还是失败都不留网页原文', () => {
+    const step = (snapshotRetry: string, status: string) => ({ name: 'browser_get_page', status,
+      result: JSON.stringify({ snapshotRetry, snapshot: 'private', error: 'private' }) })
+    const turn = describeTurn({ steps: [step('queue', 'done'), step('evaluation', 'failed'), step('private', 'done')] })
+    expect(turn.diagnostics.map(d => d.snapshotRetry)).toEqual(['queue', 'evaluation'])
+    const timedOut = describeTurn({ steps: ['evaluation', 'queue', 'private'].map(snapshotTimeout => ({
+      name: 'browser_find', status: 'failed', result: JSON.stringify({ reason: 'stale', snapshotTimeout }),
+    })) })
+    expect(timedOut.diagnostics.map(d => d.snapshotTimeout)).toEqual(['evaluation', 'queue', undefined])
+    expect(JSON.stringify(timedOut)).not.toContain('private')
+    expect(JSON.stringify(turn)).not.toContain('private')
+  })
+
   it('人工确认只保留已知类别，不保存确认卡及网页原文', () => {
     expect(describeApproval({ awaitingApproval: true, approvalKind: 'submit', submissionTrigger: 'declared',
       submission: { title: 'private', detail: 'body' } })).toEqual({ approvalKind: 'submit', submissionTrigger: 'declared' })

@@ -880,6 +880,31 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     api.pageUrl.mockReturnValue('https://academy.example/chapter')
   })
 
+  it.each([
+    { mode: '只读', task: '只查看网页上的作业清单，不要提交', status: 'completed', calls: [study] },
+    { mode: '仍在读取', task: '只查看网页上的作业清单，不要提交', status: 'incomplete', calls: [study] },
+    { mode: '写入', task: '保存草稿并核实结果', status: 'completed', calls: [study, 'browser_finish'] },
+  ])('站点回执经过完整模型循环和 CLI 后保持一致 — $mode', async ({ mode, task, status, calls }) => {
+    const repo = await import('../../src/services/agent/websiteRepository')
+    const binding = { siteId: 'academy', revision: 'v1', runtime: { bundle: { sha256: 'abc' } } }
+    const resolve = vi.spyOn(repo, 'installedWebsiteRuntimeTool').mockImplementation(name =>
+      name === study ? binding as ReturnType<typeof repo.installedWebsiteRuntimeTool> : undefined)
+    try {
+      api.execute.mockImplementation(async ({ name }) => JSON.stringify(name === 'browser_finish'
+        ? { ok: true, finished: true, status: 'done', summary: '草稿已保存。' }
+        : { ok: true, observed: true, read_only: mode !== '写入',
+          repository: { id: 'academy', revision: 'v1', sha256: 'abc' },
+          result: mode === '仍在读取' ? { status: 'pending' } : { ok: true, text: '作业记录'.repeat(5000) },
+        }))
+      const turn = await sendTurn(task, [tool(study, 'course'), { content: mode === '写入' ? '草稿已保存。' : '查到一项作业。' }])
+      expect(turn.status).toBe(status)
+      expect(turn.message.taskOutcome).toBe(status)
+      expect(api.fetch).toHaveBeenCalledTimes(2)
+      expect(api.execute.mock.calls.map(([op]) => op.name)).toEqual(calls)
+      expect(turn.message.steps[0].receipt?.observation_id).toBe(turn.message.steps[0].id)
+    } finally { resolve.mockRestore() }
+  })
+
   it('记录每轮实际收到的输入用量，缺失的回执不以请求估算补齐', async () => {
     api.execute.mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","summary":"已核对。"}')
     const turn = await sendTurn('检查本页', [

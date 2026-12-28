@@ -23,6 +23,7 @@ export function disposableChatIds(
     return reply.status === 'done' && (!reply.run || reply.run.status === 'completed')
       && (!reply.taskOutcome || reply.taskOutcome === 'completed')
       && !reply.todos?.some(todo => todo.status === 'pending')
+      && !reply.run?.deferredOperations?.length
       && !reply.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')
   }).reverse().sort((a, b) => a.updatedAt - b.updatedAt)
     .slice(0, Math.max(0, roots.length - CHAT_HISTORY_LIMIT)).map(row => row.id)

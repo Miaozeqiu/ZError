@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allowedStep, checks, compareAnswer, pageStatus, siteEvidence } from '../../scripts/agent-web/site-checks.mjs'
+import { allowedStep, checks, compareAnswer, compareStoredAnswer, pageStatus, siteEvidence } from '../../scripts/agent-web/site-checks.mjs'
 
 const listed = {
   ok: true, observed: true, navigation_only: true, repository: { sha256: 'a'.repeat(64) },
@@ -14,6 +14,31 @@ function assess(patch: Record<string, unknown> = {}, status = 'completed') {
 }
 
 describe('三站点只读查询的独立对照', () => {
+  it('只对被截断的原步骤回读一次，不放行不同来源或无法核实的答案', async () => {
+    const receipt = { ...listed, read_only: true, navigation_only: false, observation_id: 'step', text: 'x'.repeat(4200) }
+    const ref = { id: 'session', messageId: 'message', stepId: 'step' }
+    const message = { id: ref.messageId, content, steps: [{ ...call, id: ref.stepId, result: JSON.stringify(receipt).slice(0, 4000) }] }
+    const calls: unknown[] = []
+    const compare = (patch = {}, source = message) => compareStoredAnswer('student', reference, source, 'completed', ref.id,
+      async (method: string, input: unknown) => {
+        calls.push([method, input])
+        return { ...ref, result: receipt, name: call.name, status: 'done', ...patch }
+      })
+    const result = await compare()
+    expect(result).toMatchObject({ status: 'completed', matched: 2, storedReceipt: true })
+    expect(calls).toEqual([['tools.result', ref]])
+    expect(JSON.stringify(result)).not.toMatch(/建模|aaaa|xxxx/)
+    expect(message.steps[0].result.length).toBe(4000)
+    await compare({}, { ...message, steps: [{ ...call, id: ref.stepId }] })
+    expect(calls).toHaveLength(1)
+    for (const patch of [{ stepId: 'another' }, { id: 'other' }, { messageId: 'elsewhere' }, { name: 'browser_get_page' },
+      { result: { ...receipt, truncated: true } }, { result: { ...receipt, read_only: false } }]) {
+      expect((await compare(patch)).status).toBe('unconfirmed')
+    }
+    expect((await compare({ result: { ...receipt, repository: { sha256: 'b'.repeat(64) } } })).status).toBe('changed')
+    expect((await compare({}, { ...message, content: '不知道' })).status).toBe('answer_mismatch')
+  })
+
   it('登录、跨域和错误入口不发起任务', () => {
     expect(pageStatus('student', 'https://i.chaoxing.com/base?t=1')).toBe('ready')
     expect(pageStatus('student', 'https://passport2.chaoxing.com/login')).toBe('login_required')

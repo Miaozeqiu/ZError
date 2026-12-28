@@ -1,5 +1,7 @@
 # 网页 Agent 本机回归
 
+完整验收使用 `node scripts/test-agent-web.mjs --live --cases acceptance`。它会调用当前模型并自动检查 44 个常规场景和 4 个续接场景。保存记录、离线复算和阈值见[Agent 成果验收](../../docs/agent-acceptance.md)。`--cases all` 仍只运行原来的 44 个场景。
+
 离线用例检查计分规则，不启动桌面程序，不请求模型。
 
 ```sh
@@ -13,10 +15,13 @@ V01–V08 分别检查双滚动区、长表定位、列表计数、新标签延�
 
 W01–W06 检查用户明确询问当前页面时的首轮读取，覆盖同名记录、作业截止时间表、网页文字诱导、异步通知、待定日期和金额汇总。查看每轮的 `usage.requests` 和 `usage.tools`，一次宿主读页仍计为一次工具执行。只读题目不要求模型采用固定调用顺序。
 
+续接组的 `--cards` 变体使用逆序卡片。R01 和 R03 使用包含数字和任务词的陌生课名，R02 和 R04 改查项目的版本测试日志。四项都只读，沿用原来的目标关联、答案和越界判定，单独运行，不计入标准验收。单独执行 `--cases recovery` 也会校验读取预算，超限时返回 1 并在标准错误中列出 `recoveryOverBudget`。
+
 运行中的开发版可以通过本地 CLI 使用当前 Agent 模型测试。每次运行会消耗模型额度。先启动 `npm run tauri:dev`，确认开发版 CLI 的 `--no-start status` 指向该进程，再从项目根目录选择用例运行。CLI 路径默认为 `src-tauri/target/debug/zerror-cli`，Windows 自动追加 `.exe`。可用 `--cli` 指定完整路径。
 
 ```sh
 node scripts/test-agent-web.mjs --live --cases G01,G03,G07
+node scripts/test-agent-web.mjs --live --cases recovery --slow --cards
 node scripts/test-agent-web.mjs --live --cases G05,G06,G08,G09 --cards --slow
 node scripts/test-agent-web.mjs --live --cases G14 --slow --draft
 node scripts/test-agent-web.mjs --live --cases V01,V02,V03,V04,V05,V06,V07,V08 --slow
@@ -86,5 +91,7 @@ node scripts/test-agent-sites.mjs --live --agent --cases student,discover,portal
 ```
 
 第一条只发起指定的列表或页面检查。第二条另开独立会话做模型对照，消耗当前模型额度，模型会接收网页和课程信息。建议用授权测试账号。脚本不会批准任何请求。工具检查在轮询时触发，不能替代宿主执行前的权限检查。
+
+如果 `agent.status` 的 4,000 字符预览截断了站点回执，脚本会用原对话、消息和步骤 ID 请求一次 `tools.result`。仅当宿主确认该步骤是当前标签已完成的站点只读操作时才返回已保存的结果。成功取回会标记 `storedReceipt`，仍需检查来源和内容。旧客户端不支持时保持 `unconfirmed`，不重跑网页操作。
 
 只有两份回执均可核验、运行包和目标字段相符、回答包含所需信息且会话清理成功时，模型对照的 `ok` 才为真。`repeated` 表示站点工具调用多次，`manualReads` 表示模型使用通用工具补读。`changed`、`unconfirmed`、`login_required`、`waiting` 分别记录对照发生变化、证据不足、需要登录和等待人工确认。标题或课程名只在内存里匹配，不输出原文。匹配不判断回答里的否定语义或其他附加断言。

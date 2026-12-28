@@ -545,7 +545,18 @@ export const observeAfterClick = async (
   signal?.throwIfAborted()
   if (switched()) return result
   let seen = await attachActionSnapshot(id, base, frame)
+  signal?.throwIfAborted()
   if (switched()) return result
+  // The click already ran. On a slow renderer, get one fresh observation
+  // before the next action can replace this view. Never repeat the click.
+  if (result.ok && result.dispatched !== false && seen.snapshotStale && !seen.snapshotError
+    && !seen.requiresRefresh && !seen.navigated && !frame && previous?.url === fromUrl && seen.url === fromUrl
+    && !previous.sensitive && !previous.protectedSnapshot && !previous.captcha && !previous.httpStatus
+    && previous === cachedPageSnap(id)) {
+    seen = await attachActionSnapshot(id, base)
+    signal?.throwIfAborted()
+    if (switched()) return result
+  }
   if (result.ok) {
     const pending = !result.requiresRefresh && !previous?.busy && previous?.url === fromUrl &&
       !seen.navigated && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh &&
@@ -584,6 +595,7 @@ export const observeAfterClick = async (
         }
       }
     }
+    if (seen.snapshotStale) seen.hint = [seen.hint, '操作结果仍需核对。先用 browser_get_page 读取当前内容，不要重复点击。'].filter(Boolean).join(' ')
     const landed = String(seen.url || '').split('#')[0]
     const from = String(fromUrl || '').split('#')[0]
     if (landed && from && landed !== from && !seen.navigated) {

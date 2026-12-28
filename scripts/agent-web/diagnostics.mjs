@@ -59,8 +59,13 @@ export function describeTurn(message) {
     const r = receipt(result)
     const recovery = r.recovery?.code
     const action = name === 'browser_click' || name === 'browser_click_text'
-    if (action || status === 'failed' || status === 'running' || r.resultUncertain === true || recoveries.has(recovery)) {
+    const snapshotRetry = name === 'browser_get_page' && ['queue', 'evaluation'].includes(r.snapshotRetry) ? r.snapshotRetry : undefined
+    if (snapshotRetry || action || status === 'failed' || status === 'running' || r.resultUncertain === true || recoveries.has(recovery)) {
       const detail = { step: index + 1 }
+      if (snapshotRetry) detail.snapshotRetry = snapshotRetry
+      if ((name === 'browser_get_page' || name === 'browser_find') && ['queue', 'evaluation'].includes(r.snapshotTimeout)) {
+        detail.snapshotTimeout = r.snapshotTimeout
+      }
       if (status === 'failed' && usage.rejectedTools > 0) {
         const hint = validationHint(result)
         if (hint) detail.validationHint = hint

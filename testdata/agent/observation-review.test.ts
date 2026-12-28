@@ -16,9 +16,11 @@ vi.mock('../../src/services/agent/websiteRepository', () => ({
 const goal = '本次只做只读复核，不答题、不点击选项、不提交，不进入其他章节。读取当前已提交结果页，核对题号与 ID。'
 const now = 1_000_000
 const url = 'https://example.com/studentstudy'
-const read = (patch = {}): ImportTaskStep => ({ id: 'page', name: 'browser_get_page', kind: 'tool', label: '读取页面', status: 'done',
+const read = (patch = {}): ImportTaskStep => ({ id: 'page', name: 'browser_get_page', kind: 'tool', label: '读取页面', status: 'done', startedAt: now,
   result: JSON.stringify({ ok: true, url, observation_id: 'page', observed_browser_id: 'b1', observed_at: now, ...patch }) })
-const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTaskStep => ({ id: name, name, kind: 'tool', label: name, status })
+const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTaskStep => ({
+  id: name, name, kind: 'tool', label: name, status, startedAt: now,
+})
 
 describe('read-only review completion', () => {
   it('脚本卡片换页后已经读到详情时不提示无限重读，且不把任意点击当成只读证明', () => {
@@ -43,15 +45,24 @@ describe('read-only review completion', () => {
     })
     const verify = (rows: ImportTaskStep[]) => reviewObservationId(goal, rows, 'b1', url, now)
     const timeout = failed('browser_get_page', { recovery: { code: 'network' } })
+    const stale = failed('browser_find', { reason: 'stale', snapshotStale: true, snapshotTimeout: 'evaluation', requiresRefresh: true })
     const wait = failed('browser_wait', { reason: 'timeout' })
     const miss = failed('browser_click', { dispatched: false, reason: 'not_found' })
-    for (const step of [timeout, wait, miss]) {
+    for (const step of [timeout, wait, miss, stale]) {
       expect(verify([read(), step])).toBeUndefined()
       expect(verify([step, read()])).toBe('page')
+    }
+    expect(verify([timeout, timeout, stale, read()])).toBe('page')
+    expect(verify([timeout, timeout, stale, read({ observed_browser_id: 'another' })])).toBeUndefined()
+    for (const flag of ['denied', 'tabChanged', 'userTakeover', 'captcha', 'resultUncertain', 'dispatched']) {
+      const rejected = failed('browser_find', { reason: 'stale', snapshotStale: true, snapshotTimeout: 'queue', requiresRefresh: true, [flag]: true })
+      expect(verify([rejected, read()])).toBeUndefined()
     }
     for (const step of [
       { ...wait, arguments: '{"fn":"document.body.click()"}' },
       failed('browser_get_page', { reason: 'timeout', denied: true }),
+      failed('browser_find', { reason: 'stale', requiresRefresh: true }),
+      failed('browser_find', { reason: 'stale', snapshotStale: true, requiresRefresh: true, snapshotTimeout: 'unknown' }),
       failed('browser_click', { reason: 'not_found' }),
       failed('browser_click', { reason: 'not_found', dispatched: false, resultUncertain: true }),
       failed('browser_type', { reason: 'not_found', dispatched: false }),

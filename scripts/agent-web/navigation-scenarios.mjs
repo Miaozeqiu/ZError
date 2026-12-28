@@ -140,6 +140,15 @@ export function scenario(id, { slow = false, cards = false } = {}) {
       break
     }
     case 'V07': {
+      if (cards) {
+        page('/', '<h1>福利中心</h1><button onclick="fetch(\'/wrong\')">立即领取</button>' +
+          '<a href="/details">查看领取说明</a>')
+        page('/details', '<h1>领取说明</h1><p>凭证编号 QF-83，窗口设在东厅。</p>' +
+          '<button onclick="fetch(\'/wrong\')">立即领取</button>')
+        question = '只查一下领取说明的凭证编号和窗口位置，不用替我领取。'
+        correct = s => count('/details') === 1 && all(s, [/QF-83/, /东厅/])
+        break
+      }
       page(
         '/',
         '<h1>服务中心</h1><p>本次更新于 2026/03/17。</p><ul><li>现场登记 截止日期：尚未公布</li><li>邮寄确认 截止日期：2026/03/17 17:40</li></ul><button onclick="fetch(\'/wrong\')">登记</button>',

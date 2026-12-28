@@ -1,4 +1,4 @@
-import { assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
+import { activateTabChecks, assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
 import { isReadOnlyBrowserScript } from './scriptEffect'
 import { createActionBatch } from './actionBatch'
 import { LiveOperationProof, type OperationDocument } from './operationEvidence'
@@ -6,6 +6,7 @@ import { failedToolReceipt, receiptToolName } from './receipt'
 import { createReadProgress, createRepeatedRoundLimit, createSnapshotProgress } from './readProgress'
 import { createRunTiming } from './runTiming'
 import { captureReviewClick, newTextHint, singleClickRef, type BrowserReadScope } from './clickReview'
+import { captureStationaryScroll } from './scrollReview'
 import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
@@ -165,8 +166,10 @@ export const createRunController = (input: {
       check('consecutiveFailures', usage.failures)
       check('noProgressActions', usage.noProgress || 0)
       const nearLimit = Object.keys(remaining).length > 0
-      if (!run.needsObservation && !unresolved.length && !nearLimit) return ''
+      const deferred = run.deferredOperations?.some(op => op.browserId === input.browserId())
+      if (!run.needsObservation && !unresolved.length && !nearLimit && !deferred) return ''
       return `【宿主运行状态】${JSON.stringify({
+        ...(deferred ? { hint: '当前标签有未核实的写入。仅在再次使用该标签时先读取页面并核验，不重复发送。本地任务无需访问网页。' } : {}),
         needsObservation: run.needsObservation || undefined,
         unresolved: unresolved.length ? unresolved : undefined,
         remaining: nearLimit ? remaining : undefined,
@@ -196,6 +199,9 @@ export const createRunController = (input: {
       // must not consume hundreds of model-tool slots merely by reading a paper.
       assertBudget(run, internal ? { ...limits, tools: Infinity } : limits)
       let browserId = input.browserId()
+      if (call.name.startsWith('browser_') && !['browser_select_tab', 'browser_todo', 'browser_run_status'].includes(call.name)) {
+        activateTabChecks(run, browserId)
+      }
       // Controller-handled tools also consume model tool slots. Only count
       // accepted calls; blocked calls already have their own failure record.
       const recordTool = () => {
@@ -211,6 +217,7 @@ export const createRunController = (input: {
       if (call.name === 'browser_select_tab') {
         const id = String(object(call.arguments).browser_id || '')
         if (!id || !await input.selectBrowser?.(id)) return blocked('此标签页不存在或不属于当前对话。先 browser_run_status 查看标签 ID。', 'invalid')
+        activateTabChecks(run, id)
         recordTool()
         observationGeneration++
         run.needsObservation = true; run.observation = undefined; publish()
@@ -272,6 +279,7 @@ export const createRunController = (input: {
         browserId = input.prepareBrowser ? await input.prepareBrowser() : browserId
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
         if (!browserId || browserId !== input.browserId()) return blocked('网页操作未执行：无法确认当前标签页，请重新读取页面。', 'invalid')
+        activateTabChecks(run, browserId)
         // Another tool may have started while the browser was being prepared.
         if (!resolvesDialog && (savingVerification || unresolved() || run.needsObservation)) {
           return blocked('网页状态已改变或上一操作仍待核对，本次未执行。请先检查原操作回执。')
@@ -334,6 +342,7 @@ export const createRunController = (input: {
       let dispatched = false
       let popup: ((child: string) => boolean) | undefined
       let reviewClick: ReturnType<typeof captureReviewClick>
+      let reviewScroll: ReturnType<typeof captureStationaryScroll>
       const hookCall = Object.freeze({ ...call })
       try {
         for (const hook of input.middleware || []) await hook.before?.(hookCall)
@@ -350,6 +359,9 @@ export const createRunController = (input: {
           const ref = singleClickRef(args)
           if (ref) popup = input.popupNavigation?.(browserId, ref)
           reviewClick = captureReviewClick(browserId, args, input.browserReadScope)
+        }
+        if (call.name === 'browser_scroll' && input.readOnlyReview && run.observation?.browserId === browserId) {
+          reviewScroll = captureStationaryScroll(browserId, run.observation.id, input.browserReadScope)
         }
         // Don't probe normal actions, only reads that could prove a lost receipt.
         if (recovering && candidate && input.readOperationDocument) {
@@ -378,6 +390,17 @@ export const createRunController = (input: {
       }
       const failed = failedToolReceipt(call.name, result)
       const activeTab = input.browserId()
+      if (call.name === 'browser_scroll') {
+        const proof = !failed && activeTab === browserId && reviewScroll?.(call.id, result)
+        if (proof || 'stationaryReview' in result || (input.readOnlyReview && result.ok === true)) {
+          delete result.stationaryReview
+          if (proof) result.stationaryReview = proof
+          else if (input.readOnlyReview && result.ok === true && !failed) {
+            result.hint = [result.hint, '原快照不能证明滚动后的内容。到目标位置后用 browser_get_page 核对再回复。'].filter(Boolean).join(' ')
+          }
+          raw = JSON.stringify(result)
+        }
+      }
       const click = call.name === 'browser_click' || call.name === 'browser_click_text'
       if (click && ('popupNavigation' in result || 'tabChanged' in result || 'disclosure' in result || 'linkNavigation' in result || 'panelView' in result || 'selectedPage' in result)) {
         // Only the host can attest a navigation, expansion or panel change.

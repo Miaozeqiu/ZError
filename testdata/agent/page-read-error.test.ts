@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { handleNavTools } from '../../src/services/agent/tools/nav'
 import * as engine from '../../src/services/browser/engine'
+import { browserControlState } from '../../src/services/browser/control'
+import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 // 只验证快照和页面通道，避免真实 Open 请求影响结果或测试耗时。
 vi.mock('../../src/services/agent/websiteRepository', () => ({
@@ -13,6 +15,110 @@ const base = () => ({
   currentUrl: async () => 'https://example.com', graphUrlOf: async () => 'https://example.com',
   graphNodeId: () => '', siteGraphNodeForUrl: () => null, navigation: { isShell: () => false },
   emptyPageSnaps: new Map<string, number>(),
+})
+
+describe('只读快照超时', () => {
+  const url = 'https://example.com'
+  const failed = { url, snapshot: '', refs: [], error: '网页脚本执行失败 [Runtime.evaluate: timeout]' }
+  const create = () => ({
+    ...base(), wait: vi.fn(), currentBrowser: () => 'tab', getBrowserState: vi.fn().mockResolvedValue({ url }),
+    readBrowserPage: vi.fn(), callProtocol: vi.fn(), navigateBrowserView: vi.fn(), reloadBrowserView: vi.fn(),
+  })
+  it.each([
+    [failed.error, 'evaluation'], ['页面正忙，eval 排队超时', 'queue'],
+  ])('首次 %s 只在同一页内补读一次，注明原因，不重新导航', async (error, reason) => {
+    const ctx = create()
+    ctx.readBrowserPage.mockResolvedValueOnce({ ...failed, error }).mockResolvedValue({ url, snapshot: '已就绪' })
+    expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ snapshot: '已就绪', snapshotRetry: reason })
+    expect(ctx.readBrowserPage).toHaveBeenCalledTimes(2)
+    expect(ctx.callProtocol).not.toHaveBeenCalled()
+    expect(ctx.navigateBrowserView).not.toHaveBeenCalled()
+    expect(ctx.reloadBrowserView).not.toHaveBeenCalled()
+  })
+  it('第二次仍超时要报告失败，不能无限重读或使用旧快照', async () => {
+    const ctx = create()
+    ctx.readBrowserPage.mockResolvedValue(failed)
+    expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ ok: false, error: failed.error, snapshotRetry: 'evaluation' })
+    expect(ctx.readBrowserPage).toHaveBeenCalledTimes(2)
+  })
+  it.each([{ busy: true }, { busy: false }])('补读返回空白时不叠加等待、探测或重连 %o', async flags => {
+    const ctx = create()
+    ctx.emptyPageSnaps.set('tab', 1)
+    ctx.readBrowserPage.mockResolvedValueOnce(failed).mockResolvedValue({ url, snapshot: '', refs: [], ...flags })
+    expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ empty: true, snapshotRetry: 'evaluation' })
+    expect(ctx.readBrowserPage).toHaveBeenCalledTimes(2)
+    expect(ctx.wait).toHaveBeenCalledOnce()
+    expect(ctx.callProtocol).not.toHaveBeenCalled()
+  })
+  it('原页面处于敏感状态时，即使失败回执没有标记也不补读', async () => {
+    const ctx = create()
+    rememberPageSnap('tab', { url, title: '', snapshot: '', refs: [], sensitive: true })
+    try {
+      ctx.readBrowserPage.mockResolvedValue(failed)
+      expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ ok: false })
+      expect(ctx.readBrowserPage).toHaveBeenCalledOnce()
+      expect(ctx.wait).not.toHaveBeenCalled()
+    } finally { invalidatePageSnap('tab') }
+  })
+  it('补读本身遇到换页，丢弃新页面正文', async () => {
+    const ctx = create()
+    ctx.readBrowserPage.mockResolvedValueOnce(failed).mockResolvedValue({ url: url + '/other', snapshot: '其他内容' })
+    const result = JSON.parse((await handleNavTools(ctx))!)
+    expect(result).toMatchObject({ ok: false, requiresRefresh: true, snapshotRetry: 'evaluation' })
+    expect(result.snapshot).toBeUndefined()
+  })
+  it('查找因本机快照超时失效时标记可重新取证，不拿旧缓存当作搜索结果', async () => {
+    const ctx = create()
+    ctx.readBrowserPage.mockResolvedValue(failed)
+    const result = JSON.parse((await handleNavTools({ ...ctx, name: 'browser_find', args: { query: '详情' } }))!)
+    expect(result).toMatchObject({ ok: false, reason: 'stale', requiresRefresh: true, snapshotStale: true, snapshotTimeout: 'evaluation' })
+    expect(ctx.readBrowserPage).toHaveBeenCalledOnce()
+    expect(result.hits).toBeUndefined()
+  })
+  it.each([{ denied: true }, { httpStatus: 403 }, { captcha: true }, { userTakeover: true },
+    { error: '未知错误' }, { protectedSnapshot: true }, { sensitive: true }])(
+    '受保护或不明原因的查找失败不能标记为普通快照过期 %o', async flags => {
+      const ctx = create()
+      ctx.readBrowserPage.mockResolvedValue({ ...failed, ...flags })
+      const result = JSON.parse((await handleNavTools({ ...ctx, name: 'browser_find', args: { query: '详情' } }))!)
+      expect(result.ok).toBe(false)
+      expect(result.snapshotStale).not.toBe(true)
+    })
+  it('查找期间更换标签时不能视为普通快照过期', async () => {
+    const ctx = create()
+    const result = JSON.parse((await handleNavTools({ ...ctx, name: 'browser_find', args: { query: '详情' },
+      currentBrowser: () => 'other' }))!)
+    expect(result).toMatchObject({ ok: false, tabChanged: true })
+    expect(result.snapshotStale).not.toBe(true)
+    expect(ctx.readBrowserPage).not.toHaveBeenCalled()
+  })
+  it.each([{ captcha: true }, { denied: true }, { protectedSnapshot: true }, { sensitive: true }, { httpStatus: 403 },
+    { snapshotStale: true }, { url: url + '/other' }, { error: '提交超时' }, { error: 'network timeout' }])(
+    '不把其他异常或受保护的页面当成可重试读取 %o', async flags => {
+      const ctx = create()
+      ctx.readBrowserPage.mockResolvedValue({ ...failed, ...flags })
+      expect(JSON.parse((await handleNavTools(ctx))!)).toMatchObject({ ok: false })
+      expect(ctx.readBrowserPage).toHaveBeenCalledOnce()
+      expect(ctx.wait).not.toHaveBeenCalled()
+    },
+  )
+  it.each(['换页', '换标签', '用户接管', '取消'])('等待时发生%s就放弃补读', async mode => {
+    const ctx = create()
+    const stop = new AbortController()
+    ctx.readBrowserPage.mockResolvedValue(failed)
+    ctx.wait.mockImplementation(() => {
+      if (mode === '换页') ctx.getBrowserState.mockResolvedValue({ url: url + '/new' })
+      if (mode === '换标签') ctx.currentBrowser = () => 'new'
+      if (mode === '用户接管') browserControlState.session = { sessionId: 'session', owner: 'user', epoch: 2, revision: 2 }
+      if (mode === '取消') stop.abort()
+    })
+    try {
+      const result = handleNavTools({ ...ctx, currentBrowser: () => ctx.currentBrowser(), signal: stop.signal })
+      if (mode === '取消') await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      else expect(JSON.parse((await result)!)).toMatchObject({ ok: false, requiresRefresh: true })
+      expect(ctx.readBrowserPage).toHaveBeenCalledOnce()
+    } finally { delete browserControlState.session }
+  })
 })
 
 describe('页面读取与通道错误', () => {
@@ -79,7 +185,7 @@ describe('页面读取与通道错误', () => {
     expect(result).toMatchObject({ ok: false, requiresRefresh: true })
     expect(readBrowserPage).toHaveBeenCalledOnce()
   })
-  it.each([{ protectedSnapshot: true }, { captcha: true }, { httpStatus: 403 }, { frames: [{}] }, { iframes: [{}] }])(
+  it.each([{ protectedSnapshot: true }, { captcha: true }, { httpStatus: 403 }, { denied: true }, { sensitive: true }, { frames: [{}] }, { iframes: [{}] }])(
     '受保护、拒绝访问和有框架的页面不执行空文档探测 %o', async fields => {
       const wait = vi.fn()
       const page = { url: 'https://example.com', snapshot: '', refs: [], ...fields }
@@ -87,6 +193,18 @@ describe('页面读取与通道错误', () => {
       await handleNavTools({ ...base(), readBrowserPage, wait, getBrowserState: async () => page })
       expect(readBrowserPage).toHaveBeenCalledOnce()
       expect(wait).not.toHaveBeenCalled()
+    })
+  it.each([{ protectedSnapshot: true }, { captcha: true }, { httpStatus: 403 }, { denied: true }, { sensitive: true }])(
+    '重复读取受保护或被拒绝的页面不触发通道重连 %o', async fields => {
+      const page = { url: 'https://example.com', snapshot: '', refs: [], ...fields }
+      const readBrowserPage = vi.fn().mockResolvedValue(page)
+      const callProtocol = vi.fn()
+      const ctx = { ...base(), readBrowserPage, callProtocol, getBrowserState: async () => page }
+      ctx.emptyPageSnaps.set('tab', 1)
+      const result = JSON.parse((await handleNavTools(ctx))!)
+      expect(readBrowserPage).toHaveBeenCalledOnce()
+      expect(callProtocol).not.toHaveBeenCalled()
+      expect(result.hint).not.toContain('已尝试重连')
     })
   it('空文档等待有上限且不触发重连或重新导航', async () => {
     const wait = vi.fn()

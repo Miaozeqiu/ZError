@@ -10,9 +10,9 @@ import { modelConfigManager, modelHasVision, type AIModel } from './config'
 import { settingsManager } from '../app/settings'
 import { logAgentDebug } from '../agent/debugLog'
 import { takeToolImages, visionAttachParts } from './toolImages'
-import { createDeadlineReview } from './pageDeadlines'
 import { mergeToolCalls } from './toolCallMerge'
-import { changesQuestionBank, createToolStepIds, toolBatchLocks } from './toolScheduling'
+import { createToolStepIds } from './toolScheduling'
+import { createTurnToolPolicy } from '../agent/toolPolicy'
 import { estimateRequestTextTokens, compactAgentRequestMessages, historyImageBudget, projectHistoryImages } from './agentRequestContext'
 import { resolveContextBudget, agentOutputLimit, calibratedTokens, reportedInputTokens, type ContextSample, estimateContextTokens, ContextCapacityError } from './contextBudget'
 import { compactExecutionContext, isContextOverflow, isPinnedContextMessage } from './contextCompaction'
@@ -57,6 +57,14 @@ export const isModelStopped = (error: unknown) => {
   return message === MODEL_STOPPED_MESSAGE
 }
 
+export interface ModelReplyReview {
+  readonly active: boolean
+  observe(name: string, result: string): void
+  stream(): (text: string) => string | undefined
+  check(text: string): string
+  checkArguments(name: string, raw: string): string
+}
+
 export interface RunTextModelOptions {
   /** Internal archive requests never recursively compact themselves. */
   contextSummaryOnly?: boolean
@@ -79,7 +87,9 @@ export interface RunTextModelOptions {
   replyAfterTools?: (allSkipped: boolean) => string | undefined
   compactBrowserContext?: boolean
   /** A real host read from this turn, projected as a tool pair, never as system instructions. */
-  openingObservation?: () => Promise<{ id: string; result: string; current: () => boolean } | undefined>
+  openingObservation?: () => Promise<{ id: string; name: string; result: string; current: () => boolean } | undefined>
+  replyReview?: ModelReplyReview
+  imageUnavailableHint?: (name: string) => string
   timeoutMs?: number
   tools?: any[]
   systemPrompt?: string
@@ -97,7 +107,7 @@ export interface RunTextModelOptions {
   signal?: AbortSignal
   /** 每轮发给模型前刷新（浏览器图谱/解析器等），返回文本会写入独立 system 消息 */
   liveContext?: () => string | Promise<string>
-  /** 每轮发给模型前按当前页刷新工具列表（进学习通后再挂上 study_*） */
+  /** 每轮请求前刷新当前可见的工具定义。 */
   liveTools?: (features?: { vision: boolean }) => any[] | Promise<any[]>
   executeTool?: (call: ModelToolCall) => Promise<string>
   /** 宿主等待视频等外部事件时暂停响应超时；用户接管仍直接终止任务。 */
@@ -141,7 +151,6 @@ const formatRunnerError = (error: unknown) => {
   return error instanceof Error ? error : new Error(message)
 }
 
-const REPEAT_READ_TOOLS = new Set(['get_file_info', 'list_folders'])
 const REPEAT_NUDGE = '相同的只读查询已经执行过。先使用已有结果，根据用户目标选择下一步；需要更新信息时调整查询范围。只有确实缺少必要信息、权限或遇到阻塞时才向用户说明，不能凭空扩大操作范围。'
 
 const LIVE_CONTEXT_MARK = '\u200B【实时网页状态】'
@@ -197,28 +206,6 @@ const applyLiveContext = async (
   // 动态网页状态放在尾部，避免每轮改写长历史前面的缓存前缀。
   if (text) messages.push({ role: 'system', content: `${LIVE_CONTEXT_MARK}\n${text}` })
   return idx
-}
-
-const sortJson = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(sortJson)
-  if (value && typeof value === 'object') {
-    return Object.keys(value as Record<string, unknown>)
-      .sort()
-      .reduce<Record<string, unknown>>((acc, key) => {
-        acc[key] = sortJson((value as Record<string, unknown>)[key])
-        return acc
-      }, {})
-  }
-  return value
-}
-
-const toolSignature = (name: string, raw: string) => {
-  const args = String(raw || '').trim()
-  try {
-    return `${name}:${JSON.stringify(sortJson(JSON.parse(args || '{}')))}`
-  } catch {
-    return `${name}:${args.replace(/\s+/g, '')}`
-  }
 }
 
 const isRepetitiveToolError = (error: unknown) => {
@@ -481,8 +468,8 @@ export async function runTextModel(
 
   const maxRounds = Math.max(1, options?.maxRounds ?? 1)
   let fullResponse = ''
-  const seenToolCalls = new Set<string>()
-  const deadlineReview = options?.compactBrowserContext ? createDeadlineReview(options.agentTask) : undefined
+  const toolPolicy = createTurnToolPolicy()
+  const review = options?.replyReview
   const publishText = (text = fullResponse) => {
     onDelta?.(text)
     options?.onEvent?.({ type: 'text', text })
@@ -612,13 +599,13 @@ export async function runTextModel(
           toolsSnapshot = nextTools
         }
       }
-      if (opening?.current() && toolRegistry(input.tools).has('browser_get_page')) {
-        const name = 'browser_get_page'
+      if (opening?.current() && toolRegistry(input.tools).has(opening.name)) {
+        const { name } = opening
         input.messages.push(
           { role: 'assistant', content: '', tool_calls: [{ id: opening.id, type: 'function', function: { name, arguments: '{}' } }] },
           { role: 'tool', name, tool_call_id: opening.id, content: opening.result },
         )
-        deadlineReview?.observe(name, opening.result)
+        review?.observe(name, opening.result)
       }
       input.messages = await redactMessages(input.messages)
       options?.onEvent?.({ type: 'round_start' })
@@ -674,7 +661,7 @@ export async function runTextModel(
       }
       throwIfStopped()
 
-      const checkedStream = deadlineReview?.active ? deadlineReview.stream() : undefined
+      const checkedStream = review?.active ? review.stream() : undefined
       let toolCalls: any[] = []
       let toolPendingSent = false
       let roundUsage: Record<string, unknown> | undefined
@@ -730,7 +717,7 @@ export async function runTextModel(
             const response = collectContent(result)
             if (response) {
               fullResponse = response
-              if (!deadlineReview?.active) publishText()
+              if (!review?.active) publishText()
             }
           }
           break
@@ -761,17 +748,10 @@ export async function runTextModel(
         options.onContextSample(sample)
       }
       reportRoundUsage()
-      // A finish may be explicit or generated by beforeComplete from the final
-      // reply. Check both paths before publishing, persisting or accepting text.
-      if (deadlineReview?.active) {
-        fullResponse = deadlineReview.check(fullResponse)
-        for (const call of toolCalls) {
-          if (call.function?.name !== 'browser_finish') continue
-          let args
-          try { args = JSON.parse(call.function.arguments) } catch { continue }
-          if (typeof args?.summary !== 'string') continue
-          const checked = deadlineReview.check(args.summary)
-          if (checked !== args.summary) call.function.arguments = JSON.stringify({ ...args, summary: checked })
+      if (review?.active) {
+        fullResponse = review.check(fullResponse)
+        for (const { function: fn } of toolCalls) {
+          if (fn?.name && typeof fn.arguments === 'string') fn.arguments = review.checkArguments(fn.name, fn.arguments)
         }
         if (fullResponse) publishText()
       }
@@ -785,14 +765,7 @@ export async function runTextModel(
         toolCalls: toolCalls.map((tc) => ({ name: tc?.function?.name, args: String(tc?.function?.arguments || '').slice(0, 600) })),
       })
       if (toolCalls.length && options?.executeTool) {
-        const bankWrite = toolCalls.some(tc => changesQuestionBank(tc.function?.name || ''))
-        const fresh = toolCalls.filter((tc) => {
-          const name = tc.function?.name || ''
-          if (!name) return false
-          if (bankWrite && name === 'list_folders') return true
-          if (!REPEAT_READ_TOOLS.has(name)) return true
-          return !seenToolCalls.has(toolSignature(name, tc.function?.arguments || ''))
-        })
+        const fresh = toolPolicy.prepare(toolCalls)
         if (!fresh.length) {
           const name = toolCalls.find(tc => tc.function?.name)?.function.name
           if (!name) throw new Error('模型没有提供有效的工具名称，未执行任何操作。')
@@ -825,7 +798,6 @@ export async function runTextModel(
         return spoken
       }
 
-      toolCalls.sort((a, b) => Number(b.function?.name === 'protect_credentials') - Number(a.function?.name === 'protect_credentials'))
       for (const tc of toolCalls) tc.id = toolStepIds.allocate(tc.id)
       input.messages.push({
         role: 'assistant',
@@ -835,9 +807,7 @@ export async function runTextModel(
       })
 
       const lockTail = new Map<string, Promise<void>>()
-      const lockFor = toolBatchLocks(toolCalls.map(tc => tc.function?.name || ''))
-      // 同一条模型回复可能重复发出一批完全相同的题目。每个调用都返回回执，实际只写一次。
-      const saveReceipts = new Map<string, Promise<string>>()
+      const batch = toolPolicy.batch(toolCalls.map(tc => tc.function?.name || ''))
       const toolJobs = toolCalls.map((tc, index) => {
         const call: ModelToolCall = {
           id: String(tc.id),
@@ -869,17 +839,7 @@ export async function runTextModel(
               options.onEvent?.({ type: 'tool_rejected', name: call.name })
               throw new Error(invalid)
             }
-            const execute = () => options.executeTool!({ ...call, arguments: redactObject(call.arguments) })
-            const batchKey = call.name === 'save_questions' ? toolSignature(call.name, call.arguments) : undefined
-            const pending = (batchKey && saveReceipts.get(batchKey)) || execute()
-            if (batchKey) saveReceipts.set(batchKey, pending)
-            const raw = await pending
-            // 校验失败或读取错误后仍允许以相同参数重试。
-            if (REPEAT_READ_TOOLS.has(call.name)) {
-              let receipt
-              try { receipt = JSON.parse(raw) } catch { /* 纯文本也是有效读取结果 */ }
-              if (!receipt?.error && !receipt?.denied && receipt?.ok !== false) seenToolCalls.add(toolSignature(call.name, call.arguments))
-            }
+            const raw = await batch.execute(call, () => options.executeTool!({ ...call, arguments: redactObject(call.arguments) }))
             const taken = takeToolImages(raw)
             toolResult = taken.text
             toolImages = taken.images
@@ -899,7 +859,7 @@ export async function runTextModel(
           armTimeout()
           return { index, call, toolResult, toolImages, skipped: false }
         }
-        const lock = lockFor(call.name)
+        const lock = batch.lockFor(call.name)
         if (!lock) return run()
         const prev = lockTail.get(lock) || Promise.resolve()
         const curr = prev.then(run, run)
@@ -907,10 +867,7 @@ export async function runTextModel(
         return curr
       })
       const finished = await Promise.all(toolJobs)
-      // 数据写入后，允许在下一轮重新核对目录和题目数量。
-      if (finished.some(item => changesQuestionBank(item.call.name))) {
-        for (const key of seenToolCalls) if (key.startsWith('list_folders:')) seenToolCalls.delete(key)
-      }
+      batch.finish()
       input.messages = await redactMessages(input.messages)
       fullResponse = redactText(fullResponse)
       const visionOk = modelHasVision(model)
@@ -918,14 +875,14 @@ export async function runTextModel(
       finished
         .sort((left, right) => left.index - right.index)
         .forEach((item) => {
-          if (!item.skipped) deadlineReview?.observe(item.call.name, item.toolResult)
+          if (!item.skipped) review?.observe(item.call.name, item.toolResult)
           const noVision = Boolean(item.toolImages?.length) && !visionOk
           input.messages.push({
             role: 'tool',
             tool_call_id: item.call.id,
             name: item.call.name,
             content: noVision
-              ? `${item.toolResult}\n${item.call.name === 'browser_decode_chaoxing_font' ? '当前 Agent 模型不能看图，请切换支持视觉的 Agent 模型后重试，不能猜测混淆文字。' : '当前 Agent 模型不能看图，请用 get_page 读结构。'}`
+              ? `${item.toolResult}\n${options.imageUnavailableHint?.(item.call.name) || '当前模型无法查看图片，请依据可核实的文本作答。'}`
               : item.toolResult,
           })
           if (visionOk) {

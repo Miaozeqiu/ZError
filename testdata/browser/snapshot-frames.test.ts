@@ -8,6 +8,7 @@ import { nativeCollector } from './nativeCollector'
 import { clipSnapshot, findInSnapshot } from '../../src/services/browser/engine/pageSnap'
 import { listCachedPageRefs, locatorFromCache, publicRefs, rememberPageRefs } from '../../src/services/browser/engine/refs'
 import { formatSlimRefs } from '../../src/services/agent/browserLoop'
+import { pageExcerpts } from '../../src/services/model/browserEvidence'
 import { handleNavTools } from '../../src/services/agent/tools/nav'
 import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
@@ -117,6 +118,49 @@ describe('网页中的可见正文', () => {
       expect(text.split(label)).toHaveLength(2)
     }
     expect(text).not.toContain('秘密')
+  })
+
+  it('同名短卡片的标题和可见字段在同一行，不把字段写入控件名或定位器', () => {
+    const { refs, text } = snapshot(`<h1>出发计划</h1>
+      <article><h2>渡口</h2>周五 · 东门<span hidden>隐藏</span></article>
+      <div role="article"><h2>渡口</h2><p>周四 · 西门</p></div>
+      <article><h2>车站</h2>周五 · 西门</article><button>登记</button>`)
+    expect(refs.map(r => r.name)).toEqual(['出发计划', '渡口', '渡口', '车站', '登记'])
+    expect(text).toContain('- item "渡口 周四 · 西门"')
+    expect(text).toContain('button "登记" [ref=e5]')
+    expect(findInSnapshot(text, '周四').hits[0].ref).toBeUndefined()
+    expect(pageExcerpts({ snapshot: text }).map(row => row.text)).toEqual(expect.arrayContaining([
+      '渡口 周四 · 西门', '渡口 周五 · 东门', '车站 周五 · 西门',
+    ]))
+    expect(text.match(/周五/g)).toHaveLength(2)
+    expect(text).not.toContain('隐藏')
+    expect(JSON.stringify(refs.map(r => r.locator))).not.toMatch(/周五|周四/)
+  })
+
+  it('有多个标题、交互控件、加载状态或多段的文章仍按原顺序读取', () => {
+    const { refs, text } = snapshot(`<article><h2>甲</h2><h3>乙</h3>尾文</article>
+      <article><h2>丙</h2>编号 <a href="/detail">详情</a></article>
+      <article><h2>丁</h2><p aria-busy="true">待加载</p></article>
+      <article><h2>戊</h2><p>第一段</p><p>第二段</p></article>
+      <article>在前面<h2>己</h2></article>
+      <article><h2>庚</h2><p>${'长'.repeat(130)}末字</p></article>
+      <article><h2 tabindex="0">辛</h2>可聚焦</article>
+      <article><h2 onclick="open()">壬</h2>可点击</article>`)
+    expect(refs.every(r => !r.context)).toBe(true)
+    expect(text).not.toContain('- item ')
+    expect(text).toContain('heading "辛" [ref=')
+    expect(text).toContain('heading "壬" [ref=')
+    expect(text).toMatch(/甲.*乙.*尾文.*丙.*编号.*详情.*丁.*待加载.*\[busy\].*戊.*第一段.*第二段.*在前面.*己.*庚.*末字/s)
+  })
+
+  it('子框占用引用配额时，未保留标题的正文不会消失或挂到另一张卡片上', () => {
+    const { refs, text } = snapshot('<button>条目</button>'.repeat(110) +
+      '<article><h2>北门</h2>集合 09:40</article><iframe></iframe>',
+      '<article><h2>南门</h2>集合 11:30</article>')
+    expect(refs.some(r => r.name === '北门')).toBe(false)
+    expect(text).toContain('item "南门 集合 11:30"')
+    expect(text.match(/09:40/g)).toHaveLength(1)
+    expect(text).toContain('text "集合 09:40"')
   })
 
   it('长文章保留分段顺序和段落尾部，不把整篇正文复制给文章中的每个链接', () => {
