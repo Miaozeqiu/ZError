@@ -318,6 +318,7 @@ pub fn run() {
             merge_study_subjects,
             split_study_subject,
             add_question,
+            add_document_questions,
             set_question_pending_correction,
             update_question,
             move_question,

@@ -615,29 +615,127 @@ fn write_question_once(
     folder_id: i64,
     write: impl FnOnce(&Connection) -> rusqlite::Result<i64>,
 ) -> Result<i64, String> {
-    let Some(row) = row else { return write(conn).map_err(|e| e.to_string()) };
+    let Some(row) = row else {
+        return write(conn).map_err(|e| e.to_string());
+    };
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let id = write_import_row(&tx, row, folder_id, write)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+fn write_import_row(
+    tx: &rusqlite::Transaction<'_>,
+    row: &ImportRow,
+    folder_id: i64,
+    write: impl FnOnce(&Connection) -> rusqlite::Result<i64>,
+) -> Result<i64, String> {
     if uuid::Uuid::parse_str(&row.batch).is_err() || row.position >= 5000 {
         return Err("无效的导入批次或行号".into());
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    let prior: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT FolderId, QuestionId FROM AgentImportRows WHERE Batch = ? AND Position = ?",
+            rusqlite::params![row.batch, row.position],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
         .map_err(|e| e.to_string())?;
-    let prior: Option<(i64, i64)> = tx.query_row(
-        "SELECT FolderId, QuestionId FROM AgentImportRows WHERE Batch = ? AND Position = ?",
-        rusqlite::params![row.batch, row.position], |r| Ok((r.get(0)?, r.get(1)?)),
-    ).optional().map_err(|e| e.to_string())?;
     if let Some((original, id)) = prior {
-        if original != folder_id { return Err("已绑定其他导入目录，请核对原批次".into()); }
+        if original != folder_id {
+            return Err("已绑定其他导入目录，请核对原批次".into());
+        }
         return Ok(id);
     }
-    if folder_id != 0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM Folders WHERE Id=?)",
-        [folder_id], |r| r.get::<_,bool>(0)).map_err(|e| e.to_string())? {
+    if folder_id != 0
+        && !tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM Folders WHERE Id=?)",
+                [folder_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
         return Err("目标文件夹已不存在，未写入题目".into());
     }
-    let id = write(&tx).map_err(|e| e.to_string())?;
-    tx.execute("INSERT INTO AgentImportRows(Batch, Position, FolderId, QuestionId) VALUES (?, ?, ?, ?)",
-        rusqlite::params![row.batch, row.position, folder_id, id]).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+    let id = write(tx).map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO AgentImportRows(Batch, Position, FolderId, QuestionId) VALUES (?, ?, ?, ?)",
+        rusqlite::params![row.batch, row.position, folder_id, id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(id)
+}
+
+const INSERT_QUESTION: &str =
+    "INSERT INTO AIResponses (Question, Options, Answer, QuestionType, FolderId, IsAi, Importance, Mastery, Difficulty, CreateTime)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedQuestion {
+    import_row: ImportRow,
+    content: String,
+    options: Option<String>,
+    answer: String,
+    question_type: Option<String>,
+    importance: Option<i64>,
+    mastery: Option<i64>,
+    difficulty: Option<i64>,
+}
+
+// Only document rows use this path. A cancelled or interrupted caller can replay
+// the entire chunk: rows and receipts are committed in the same transaction.
+fn write_document_chunk(
+    conn: &mut Connection,
+    folder_id: i64,
+    questions: &[ImportedQuestion],
+) -> Result<Vec<i64>, String> {
+    if !(1..=100).contains(&questions.len()) {
+        return Err("文档写入每批应为 1–100 道题".into());
+    }
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut ids = Vec::with_capacity(questions.len());
+    let mut target = None;
+    for item in questions {
+        if item.content.trim().is_empty() {
+            return Err("导入的题干为空".into());
+        }
+        let id = write_import_row(&tx, &item.import_row, folder_id, |db| {
+            let folder = match target {
+                Some(id) => id,
+                None => *target.insert(get_target_folder_id(db, folder_id)?),
+            };
+            db.prepare_cached(INSERT_QUESTION)?
+                .execute(rusqlite::params![
+                    item.content,
+                    item.options,
+                    item.answer,
+                    item.question_type,
+                    folder,
+                    false,
+                    item.importance.unwrap_or(0).clamp(0, 3),
+                    item.mastery.unwrap_or(0).clamp(0, 3),
+                    item.difficulty.unwrap_or(0).clamp(0, 3),
+                ])?;
+            Ok(db.last_insert_rowid())
+        })?;
+        ids.push(id);
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(ids)
+}
+
+#[tauri::command]
+pub async fn add_document_questions(
+    folder_id: i64,
+    questions: Vec<ImportedQuestion>,
+) -> Result<Vec<i64>, String> {
+    write_document_chunk(&mut get_conn()?, folder_id, &questions)
 }
 
 #[tauri::command]
@@ -666,8 +764,7 @@ pub async fn add_question(
     let id = write_question_once(&mut conn, import_row.as_ref(), folder_id, |db| {
         let target_folder_id = get_target_folder_id(db, folder_id)?;
         db.execute(
-            "INSERT INTO AIResponses (Question, Options, Answer, QuestionType, FolderId, IsAi, Importance, Mastery, Difficulty, CreateTime)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+            INSERT_QUESTION,
             rusqlite::params![content, options, answer, question_type, target_folder_id, is_ai, importance, mastery, difficulty],
         )?;
         Ok(db.last_insert_rowid())
@@ -1561,6 +1658,54 @@ pub fn insert_ai_response(
 #[cfg(test)]
 mod import_batch_tests {
     use super::*;
+
+    #[test]
+    fn document_chunks_replay_by_batch_and_position_and_rollback_as_a_unit() {
+        let path = std::env::temp_dir().join(format!("zerror-import-{}.db", uuid::Uuid::new_v4()));
+        crate::database::init_database_schema(path.to_str().unwrap()).unwrap();
+        let mut db = crate::database::conn::open_db_at(path.to_str().unwrap()).unwrap();
+        let row = |position| ImportedQuestion {
+            import_row: ImportRow {
+                batch: uuid::Uuid::new_v4().to_string(),
+                position,
+            },
+            content: "相同的原文".into(),
+            options: None,
+            answer: String::new(),
+            question_type: None,
+            importance: Some(7),
+            mastery: None,
+            difficulty: None,
+        };
+        let mut items = [row(4999), row(5000)];
+        assert!(write_document_chunk(&mut db, 0, &items).is_err());
+        for table in ["AIResponses", "AgentImportRows"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        items[1].import_row.position = 0;
+        assert!(write_document_chunk(&mut db, 99, &items).is_err());
+        let ids = write_document_chunk(&mut db, 0, &items).unwrap();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(write_document_chunk(&mut db, 0, &items).unwrap(), ids);
+        assert!(write_document_chunk(&mut db, 1, &items).is_err());
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM AIResponses WHERE IsAi=0 AND Answer='' AND Importance=3",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+        assert!(write_document_chunk(&mut db, 0, &[]).is_err());
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn practice_filters_and_ranks_before_paging_including_subfolders() {

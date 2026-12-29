@@ -8152,11 +8152,13 @@ dependencies = [
  "zstd 0.11.2+zstd.1.5.2",
 ]
 
+ "cfb",
 [[package]]
 name = "zip"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+ "html5ever",
 dependencies = [
  "aes",
  "arbitrary",

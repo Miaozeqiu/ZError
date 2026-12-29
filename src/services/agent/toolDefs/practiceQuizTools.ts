@@ -28,13 +28,13 @@ export const PRACTICE_QUIZ_TOOLS = [
     type: 'function',
     function: {
       name: 'save_questions',
-      description: '把题目写入指定文件夹。用户要求保存、收录、导入题目时必须调用。questions 每批 1–20 道；或传 run_file_script 的 result_id 自动保存全部解析结果（可取消、失败后用同一 result_id 续传）。两者只能传一个。无答案填空字符串，不要编造。以 complete 和 total_saved 核对是否完成。',
+      description: '把题目写入指定文件夹。用户要求保存、收录、导入题目时必须调用。questions 每批 1–20 道；或传 get_file_info 的 ready_import.result_id 或 run_file_script 的 result_id 自动保存全部解析结果（可取消、失败后用同一 result_id 续传）。两者只能传一个。无答案填空字符串，不要编造。以 complete 和 total_saved 核对是否完成。',
       parameters: {
         type: 'object',
         properties: {
           folder_id: { type: 'integer', description: '本地题库目标文件夹 Id；沿用上下文，未知时先查目录并自行选择或创建，不要求用户指定' },
           folder_name: { type: 'string', description: '文件夹名称，不知道 Id 时可用' },
-          result_id: { type: 'string', description: '当前会话 run_file_script 的解析结果，或 save_questions 未完成时返回的续传引用。沿用原目录，不要重发 questions。' },
+          result_id: { type: 'string', description: '当前会话 get_file_info 的 ready_import.result_id、run_file_script 的解析结果，或 save_questions 未完成时返回的续传引用。沿用原目录，不要重发 questions。' },
           questions: {
             type: 'array', minItems: 1, maxItems: 20,
             items: {
