@@ -10,6 +10,26 @@ const host = (signal = new AbortController().signal): WebsiteHost => ({
 })
 const code = (body: string) => `var ZErrorSitePackage = { *create({args}) { ${body} } };`
 describe('网站运行包 API 2',()=>{
+  it('允许经宿主声明的可选对话转写，拒绝非布尔参数和未声明字段', async () => {
+    const args = { document:{ frameId:'f', loaderId:'l', url:'https://academy.example/quiz' },
+      selector:'audio', language:'en', sources:['https://academy.example/a.mp3'] }
+    const run = (fields:string) => {
+      const runtime = runtimeFixture(`var ZErrorSitePackage = { *create({features}) {
+        yield {op:'media.transcribe',args:{...${JSON.stringify(args)},${fields}}}
+        return {title:'done'}
+      } };`)
+      runtime.tools[0].commands = ['media.transcribe']
+      const io = host()
+      io.scoped = vi.fn(async () => ({ok:true, transcripts:['hello']}))
+      return { result: executeWebsitePackage(runtimeBinding(runtime), {}, io), invoke:io.scoped }
+    }
+    const current = run('dialogue:features.mediaDialogue')
+    await expect(current.result).resolves.toMatchObject({read_only:true})
+    expect(current.invoke).toHaveBeenCalledWith('media.transcribe', {...args, dialogue:true})
+    await expect(run('').result).resolves.toMatchObject({read_only:true})
+    await expect(run('dialogue:1').result).rejects.toThrow('dialogue')
+    await expect(run('unknown:true').result).rejects.toThrow('unknown')
+  })
   it('仅成功列出当前文档时，宿主可以标记为定位提示，不能当成页面观察', async () => {
     const top = { frameId:'root', loaderId:'live', url:'https://academy.example/assignment' }
     const list = { op:'document.list', args:{} } as const

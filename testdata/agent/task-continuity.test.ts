@@ -142,6 +142,20 @@ describe('同一任务的恢复、浏览器目标和用户约束', () => {
     expect(browserTaskTargets('s')).toEqual([])
   })
 
+  it('恢复时用用户指定的名称和更正后的小节共同定位，换对象后不沿用旧名称', () => {
+    const initial = { content: '查一下图形设计 3.0 基础 2.4 的作业，只看文字，别提交' }
+    const resume = { content: '继续，改看 2.5' }
+    const scope = recoveryScope([initial, resume])
+    expect(scope).toContain('"图形设计 3.0 基础"')
+    expect(scope).toContain('本轮目标小节为 2.5。')
+    expect(scope).not.toContain('2.4')
+    const changed = recoveryScope([initial, resume, { content: '接着看《图形设计 3.0 进阶》2.5 的作业' }])
+    expect(changed).toContain('"图形设计 3.0 进阶"')
+    expect(changed).not.toContain('基础')
+    expect(recoveryScope([initial, { content: '继续，换一门课' }])).toBe('')
+    expect(recoveryScope([{ content: '查一下 2.4 的作业' }, resume])).not.toContain('对象名称')
+  })
+
   it.each(['查看未完成订单，金额 2.4 元', '查看《迁移手册》2.4 的测试日志', '检查 2.4 版本的测试结果', '查看历史记录'])(
     '非课程任务不触发课程导航或章节约束 — %s', content => {
       rememberBrowserTaskIntent('s', content)

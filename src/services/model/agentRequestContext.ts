@@ -89,7 +89,7 @@ function compactQuestionReadback(row: any, max: number) {
   for (const question of questions) {
     if (!question?.id || !Number.isSafeInteger(question.number) || typeof question.supported !== 'boolean'
       || (!Array.isArray(question.actual?.blanks) && !Array.isArray(question.actual?.choices))) return
-    const { stem, transcript, reviewAnswer, options, ...fields } = question
+    const { stem, transcript, listening_rows, reviewAnswer, options, ...fields } = question
     if (options !== undefined && !Array.isArray(options)) return
     // The history tool slices the archived string in UTF-16 units. Only
     // suggest an offset when the original serialization matches exactly.
@@ -114,6 +114,37 @@ function compactQuestionReadback(row: any, max: number) {
     brief[i] = questions[i]
   }
   return JSON.stringify(projected)
+}
+
+// A cut JSON prefix can make a multi-question paper look like a single
+// question. After trimming unrelated history, spend the remaining budget
+// on whole observations from this turn. Never restore an earlier user's data.
+function retainQuestionBatches(messages: any[], start: number, projected: any[], spare: number) {
+  for (let i = messages.length - 7; i > start; i--) {
+    const row = messages[i]
+    if (row.role !== 'tool' || row.content === projected[i].content || !row.name?.startsWith('browser_site_')) continue
+    const data = observedSiteRead(row), result = data?.result
+    if (!data || data.sensitive || data.protectedSnapshot || data.history_ref || data.observation_id !== row.tool_call_id ||
+        !Array.isArray(result?.questions) || !result.questions.length || result.questions.length > 40) continue
+    const before = estimateContextTokens(projected[i])
+    const restore = (content?: string) => {
+      if (!content) return false
+      const next = { ...row, content }
+      const cost = estimateContextTokens(next) - before
+      if (cost > Math.max(0, spare)) return false
+      spare -= cost
+      projected[i] = next
+      return true
+    }
+    if (row.content.length <= 4096 && restore(row.content)) continue
+    if (restore(compactQuestionReadback(row, 4096))) continue
+    // No isolated first row when the batch cannot fit. Keep a precise count
+    // and a recovery pointer without granting new authority to old controls.
+    const brief = JSON.parse(projectToolResult(row.content, 400, row.tool_call_id))
+    delete brief.historyExcerpt
+    restore(JSON.stringify({ ...brief, question_count: result.questions.length, question_details_omitted: true,
+      hint: '本批题目详情省略。核对时用 read_conversation_history 读取 history_ref，不按片段推断题数或答案。' }))
+  }
 }
 
 // Compare the full, current-turn receipts before clipping their excerpts. Two
@@ -265,13 +296,16 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     unique = deduplicatePageSnapshots(next)
     tokens = estimateContextTokens(unique)
   }
-  if (priorTurn || pages.length === 0) return unique
-  if (tokens >= budget) return retirePageHandles(unique)
+  if (priorTurn) return unique
   let start = messages.length - 1
   while (start >= 0) {
     const row = messages[start]
     if (row.role === 'user' && !image(row) && row.__agentContinuation !== true) break
     start--
   }
+  retainQuestionBatches(messages, start, unique, budget - tokens)
+  if (!pages.length) return unique
+  tokens = estimateContextTokens(unique)
+  if (tokens >= budget) return retirePageHandles(unique)
   return retirePageHandles(retainPageExcerpts(messages, pages.filter(index => index > start), unique, budget - tokens))
 }

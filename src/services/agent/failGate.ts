@@ -11,6 +11,14 @@ const clip = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim()
 
 export const failFingerprint = (tool: string, args: Record<string, unknown> = {}) => {
   const name = String(tool || '').trim()
+  if (name === 'browser_set_checked' && Array.isArray(args.items)) {
+    // String(items) collapses every checkbox to "[object Object]". Keep the
+    // effective locator and desired state, independent of JSON key order.
+    const items = args.items.map(item => item?.ref
+      ? ['ref', item.ref, item.checked, item.effect]
+      : ['css', item?.selector, item?.frame, item?.nth ?? 1, item?.checked, item?.effect])
+    return name + '|' + JSON.stringify(items)
+  }
   if (name === 'browser_click_text' || name === 'browser_click') {
     const target = args.ref || args.selector || args.text
     const action = args.ref || args.selector ? 'browser_click' : 'browser_click_text'

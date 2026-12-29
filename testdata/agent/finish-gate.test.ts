@@ -6,6 +6,13 @@ import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser
 import { canReviewFinalReply, createTaskCompletionCheck } from '../../src/services/agent/taskCompletion'
 
 describe('通用完成检查', () => {
+  it('先前点击未证实只读时，已取得的新页面不能换取成功，不再要求补读', () => {
+    const evidence = { reviewRequested: true, unattestedClickRead: true }
+    const refused = judgeFinish('done', '已确认', evidence)
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('status=blocked') })
+    expect(refused).toMatchObject({ error: expect.not.stringContaining('缺少当前标签') })
+    expect(judgeFinish('blocked', '已确认页面内容，无法核实点击影响', evidence)).toMatchObject({ ok: true, status: 'blocked' })
+  })
   it('已读到详情但缺少前序点击证明时，建议说明限制，避免反复读取', () => {
     const evidence = { reviewRequested: true, unattestedPopupRead: true }
     expect(judgeFinish('done', '已核对日期', evidence)).toMatchObject({ ok: false, error: expect.stringContaining('不要重复点击') })

@@ -75,7 +75,14 @@ flowchart LR
 | `media.read` / `media.play` / `media.pause` | `document, selector, nth?` | 读取或控制指定 HTML video/audio 元素 |
 | `media.mute` | `document, selector, nth?, muted` | 设置该媒体元素的静音状态 |
 | `media.wait` | `document, selector, nth?, until, timeoutMs` | 监听 ended/playing/paused，单次最多 30 秒，不发起模型请求 |
+| `media.transcribe` | `document, selector, sources, language, dialogue?` | 本地转写已绑定的音频。按输入顺序返回 `transcripts`，同一调用内按语言、模式和来源复用 |
 | `workflow.checkpoint` | `{state}` | 保存可序列化的语义阶段，最多 8 KiB，不保存生成器调用栈 |
+
+声明 `media.transcribe` 的工具可在 `create({tool,args,resume,features})` 中检查 `features?.mediaDialogue === true`。只有支持该扩展的宿主才可传 `dialogue: true`。旧宿主会校验所有字段，应省略该参数。转写前后仍核对文档和音源。跨域音频只允许已知的嵌入播放器与其实际加载的指定 CDN 音源，禁止重定向和浏览器凭据。
+
+外部音源的信任配置随客户端编译，见 [embedded-audio.json](../src-tauri/security/embedded-audio.json)。`player` 匹配完整 HTTPS 来源和路径，`sourceOrigin` 匹配音频的完整 HTTPS 来源。仅接受实际加载的 MP3，不能用标签的 title 或备用地址代替。网站脚本、网页和自定义 HTTP 包都不能扩展此配置。
+
+第一次转写会下载并校验本地语音模型。对话模式尝试按停顿分段，英语转写可附带仅在本段录音内有效的说话人编号。模型不可用或声音不确定时，可能只返回原文或标记 `S?`。编号不表示身份或性别，声线提示仅供辅助核对。
 
 `document` 必须完整包含宿主返回的 `{frameId,loaderId,url}`。每次读取和操作都重新核对它，网址相同但加载标识不同也视为新文档。新接口的 CSS 选择器和业务判断来自仓库；客户端只保留固定 DOM 操作、域名边界、凭据隔离及权限和回执记录。输入框的 `value`、HTML、任意页面函数不在查询接口中。额外 DOM 属性须通过原生凭据隔离检查，名称和数量受限；value、style、srcdoc 等私密属性不开放。
 

@@ -32,19 +32,20 @@ export function reviewEvidence(goal: string | undefined, steps: ImportTaskStep[]
     && (/(?:浏览器|网页|页面|站点|网站|章节|本章|小节|本节)/.test(goal)
       || (browserId && !/(?:附件|本地|文件|题库)/.test(goal) && (/只读/.test(goal) || steps.some(step => step.name?.startsWith('browser_'))))))
   const observation = requested ? reviewObservationId(goal, steps, browserId, url) : undefined
-  // Reading the child cannot retroactively attest the effect of an arbitrary
-  // script-driven click. Avoid prescribing another read after we have one.
-  const unknownPopup = requested && !observation && hasUnattestedPopupRead(steps, browserId, url)
+  // A fresh page can confirm content but cannot retroactively prove the
+  // effect of an arbitrary click, including one that stayed on this tab.
+  const unverified = requested && !observation && readAfterUnverifiedClick(steps, browserId, url)
   return {
     reviewRequested: requested,
     ...(deniedDocument(goal, steps, browserId, url) ? { accessDenied: true } : {}),
-    ...(unknownPopup ? { unattestedPopupRead: true } : {}),
+    ...(unverified === 'popup' ? { unattestedPopupRead: true } : {}),
+    ...(unverified === 'click' ? { unattestedClickRead: true } : {}),
     reviewObservationId: observation,
   }
 }
 
-function hasUnattestedPopupRead(steps: ImportTaskStep[], browserId: string, url: string) {
-  let changed = false
+function readAfterUnverifiedClick(steps: ImportTaskStep[], browserId: string, url: string) {
+  let unverified: 'popup' | 'click' | undefined
   const now = Date.now()
   for (const step of steps) {
     if (step.status !== 'done' || !step.result) continue
@@ -52,17 +53,19 @@ function hasUnattestedPopupRead(steps: ImportTaskStep[], browserId: string, url:
     if (!click && step.name !== 'browser_get_page') continue
     try {
       const r = JSON.parse(step.result)
-      if (click && r.ok === true && r.tabChanged) changed = !r.popupNavigation
+      if (click && r.ok === true && r.dispatched !== false) {
+        if (r.tabChanged && !r.popupNavigation) unverified = 'popup'
+        else if (!r.tabChanged && !r.disclosure && !r.linkNavigation && !r.panelView) unverified = 'click'
+      }
       // A successful browser_get_page is often the raw page without an ok
       // property. Only the host adds the current observation identity.
-      if (!click && changed && browserId && url && typeof r.url === 'string' && r.url.split('#')[0] === url.split('#')[0] &&
+      if (!click && unverified && browserId && url && typeof r.url === 'string' && r.url.split('#')[0] === url.split('#')[0] &&
         r.observed_browser_id === browserId && (r.ok === true || (r.ok === undefined && typeof r.snapshot === 'string' && !!r.snapshot.trim())) &&
         r.observation_id === step.id && Number.isFinite(r.observed_at) && r.observed_at <= now && now - r.observed_at <= 120_000 &&
         !r.snapshotStale && !r.empty && !r.busy && !r.error && !r.requiresRefresh && !r.snapshotError && !r.denied &&
-        !r.resultUncertain && !r.loading && !r.pageLoadTimedOut && !r.pendingOperations?.length) return true
+        !r.resultUncertain && !r.loading && !r.pageLoadTimedOut && !r.pendingOperations?.length) return unverified
     } catch { /* Lack of a valid receipt never grants completion. */ }
   }
-  return false
 }
 
 // 只读复核不等于课程完成：本轮必须有宿主确认的当前页面证据，且未执行修改操作。

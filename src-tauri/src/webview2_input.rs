@@ -38,11 +38,30 @@ async fn verify(view: &Webview, expected: &Value) -> Result<(), String> {
     let current = frame(view).await?;
     if current["id"] != expected["id"]
         || current["loaderId"] != expected["loaderId"]
-        || current["url"] != expected["url"]
+        || crate::app_browser::cdp_frame_url(&current) != crate::app_browser::cdp_frame_url(expected)
     {
         return Err(STALE.into());
     }
     Ok(())
+}
+
+// A package releases its document lock before native input reacquires it.
+// Recheck the full identity in that gap, including SPA and hash navigation.
+fn matches_scoped_root(frame: &Value, expected: &Value) -> bool {
+    frame["id"] == expected["frameId"]
+        && frame["loaderId"] == expected["loaderId"]
+        && expected["url"].as_str().is_some_and(|url| {
+            !url.is_empty() && crate::app_browser::cdp_frame_url(frame) == url
+        })
+}
+
+// Call only at a document check *before* pressing. Never translate input,
+// release or transport errors into permission to replay the operation.
+fn click_preflight_error(error: String, count: u8) -> Result<Value, String> {
+    if count == 1 && error == STALE {
+        return Ok(json!({"ok":false, "reason":"stale", "dispatched":false, "retry":false, "error":error}));
+    }
+    Err(error)
 }
 
 const PROBE: &str = include_str!("webview2_input/probe.js");
@@ -81,6 +100,25 @@ async fn inspect(view: &Webview, object: &str, check_link: bool) -> Result<Value
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn scoped_click_requires_the_same_root_before_input() {
+        let frame = json!({"id":"root", "loaderId":"l1", "url":"https://example.org/list", "urlFragment":"#page2"});
+        let expected = json!({"frameId":"root", "loaderId":"l1", "url":"https://example.org/list#page2"});
+        assert!(matches_scoped_root(&frame, &expected));
+        for (key, value) in [("frameId", "child"), ("loaderId", "l2"), ("url", "https://example.org/list"),
+            ("url", "https://example.org/list#page1"), ("url", "https://example.org/other#page2")] {
+            let mut other = expected.clone();
+            other[key] = json!(value);
+            assert!(!matches_scoped_root(&frame, &other));
+        }
+        let stale = click_preflight_error(STALE.into(), 1).unwrap();
+        assert_eq!(stale["reason"], "stale");
+        assert_eq!(stale["dispatched"], false);
+        assert_eq!(stale["retry"], false);
+        assert!(click_preflight_error(STALE.into(), 2).is_err());
+        assert!(click_preflight_error("[Input.dispatchMouseEvent: timeout]".into(), 1).is_err());
+    }
 
     #[test]
     fn a_moved_target_can_only_certify_the_absence_of_a_first_press() {
@@ -217,7 +255,9 @@ async fn click(
     // mouseMoved 的回执会一直挂起；直接投递原生点击，不重放结果未知的事件。
     for count in 1..=if op == "dblclick" { 2 } else { 1 } {
         let current = probe(view, object).await?;
-        verify(view, doc).await?;
+        if let Err(error) = verify(view, doc).await {
+            return click_preflight_error(error, count);
+        }
         if current["ok"] != true
             || current["x"].as_f64() != Some(x)
             || current["y"].as_f64() != Some(y)
@@ -304,7 +344,14 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
     if op == "fill" || op == "element_action" {
         crate::secret_browser::guard(app, id).await?;
     }
-    let doc = frame(&view).await?;
+    let doc = match frame(&view).await {
+        Ok(doc) => doc,
+        Err(error) if op == "click" => return click_preflight_error(error, 1),
+        Err(error) => return Err(error),
+    };
+    if op == "click" && args.get("expectedRoot").is_some_and(|expected| !matches_scoped_root(&doc, expected)) {
+        return click_preflight_error(STALE.into(), 1);
+    }
     // Explicit child inputs bind one document once. Never poll a hint across a
     // navigation, retry a dispatched write, or fall back to an unrelated locator.
     if matches!(op, "click" | "fill") && locators.iter().any(|loc| child::requested(loc, &doc)) {
@@ -320,7 +367,9 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
         json!({"frameId":doc["id"],"worldName":"zerror-native-input"}),
     )
     .await?;
-    let context = world["executionContextId"].as_i64().ok_or(STALE)?;
+    let Some(context) = world["executionContextId"].as_i64() else {
+        return if op == "click" { click_preflight_error(STALE.into(), 1) } else { Err(STALE.into()) };
+    };
     let mut last = json!({"ok":false,"reason":"not_found","retry":true,"dispatched":false});
     for loc in locators {
         // Native backend identities belong to a different snapshot path. Never reinterpret them as text.
@@ -329,6 +378,9 @@ async fn dispatch_once(app: &AppHandle, id: &str, args: &Value) -> Result<Value,
             || loc.get("frameId").is_some_and(|v| v != &doc["id"])
             || loc.get("loaderId").is_some_and(|v| v != &doc["loaderId"])
         {
+            if op == "click" {
+                return click_preflight_error(STALE.into(), 1);
+            }
             return Err(STALE.into());
         }
         if !["css", "text", "role", "label", "shadow"].contains(&loc["by"].as_str().unwrap_or(""))
@@ -462,7 +514,9 @@ async fn act(
     if first["x"] != fresh["x"] || first["y"] != fresh["y"] {
         return Ok(json!({"ok":false,"reason":"unstable","dispatched":false}));
     }
-    verify(view, doc).await?;
+    if let Err(error) = verify(view, doc).await {
+        return if op == "click" { click_preflight_error(error, 1) } else { Err(error) };
+    }
     let x = fresh["x"].as_f64().ok_or(STALE)?;
     let y = fresh["y"].as_f64().ok_or(STALE)?;
     if matches!(op, "check" | "uncheck") {
@@ -478,9 +532,8 @@ async fn act(
             return Ok(clicked);
         }
         let actual = probe(view, object).await?;
-        return Ok(
-            json!({"ok":actual["checked"]==checked,"checked":actual["checked"],"dispatched":true}),
-        );
+        let confirmed = actual["ok"] == true && actual["checkable"] == true && actual["checked"] == checked;
+        return Ok(json!({"ok":confirmed,"checked":actual["checked"],"dispatched":true}));
     }
     if op == "fill" {
         if fresh["editable"] != true || fresh["readonly"] == true {

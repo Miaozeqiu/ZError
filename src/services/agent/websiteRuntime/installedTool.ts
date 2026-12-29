@@ -4,6 +4,8 @@ import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
 import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
+import { browserCapabilities } from '../../browser/capabilities'
+import { callProtocol } from '../../browser/protocol'
 import { browserDocuments, sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
@@ -117,6 +119,20 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
           await waitForWebsitePage(browserId, scope.signal, 750)
           revoke()
           scope.signal.throwIfAborted()
+          // A hidden WebView2 renderer can stop responding even though the
+          // native tab still knows its URL. Use the existing guarded render
+          // lease inside the read retry, never replay input or reload a tab.
+          if ((await browserCapabilities()).renderPending) {
+            const page = await getBrowserState(browserId).catch(() => null)
+            revoke()
+            scope.signal.throwIfAborted()
+            if (page?.url && websiteUrlInScope(page.url, pinned.host) &&
+              (!target || currentDocuments[0]?.url === page.url) && !/\/login/i.test(page.url)) {
+              await callProtocol(browserId, 'render_pending', { url: page.url }).catch(() => null)
+              revoke()
+              scope.signal.throwIfAborted()
+            }
+          }
           if (target) {
             // A load event wakes us up, but cannot prove the old target is still in scope.
             const fresh = await browserDocuments(browserId, pinned.host).catch(error => {

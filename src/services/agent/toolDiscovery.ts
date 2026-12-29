@@ -3,6 +3,7 @@ import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 import { plainWebPage } from './plainWebPage'
+import { reviewObservationId } from './observationReview'
 import { cachedPageSnap, PAGE_SNAP_FRESH_MS } from '../browser/engine/pageSnap'
 import { taskGoalText } from './taskGoals'
 import { clickExclusion, excludedControls } from './clickExclusion'
@@ -45,6 +46,20 @@ const groups: Record<string, string[]> = {
   任务进度: ['browser_run_status', 'browser_todo', 'browser_finish'],
 }
 const groupByName = new Map(Object.entries(groups).flatMap(([group, names]) => names.map(name => [name, group] as const)))
+
+// A host-confirmed read can still be partial. Keep page interaction and
+// discovery by name, without advertising unrelated workflows as next steps.
+const pageGroups = new Set(['页面观察', '页面操作', '标签页', '任务进度'])
+function reviewingPageContent(active: AgentChatMessage, goal: string, browserId: string, url: string, clicksExcluded: boolean) {
+  if (active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')
+    || active.todos?.some(item => item.status === 'pending') || /联网|搜索|跨站|其他网站|其它网站|图谱|历史对话|本地文件|题库|web search/i.test(goal)) return false
+  // A passive re-read can supersede the click's observation ID. Use the
+  // same whole-turn proof as completion, including any newer invalidation.
+  // A plain text query can end on the first read when the only controls
+  // are actions the user has excluded. Never infer this from page prose.
+  return (clicksExcluded || active.steps.some(step => step.name === 'browser_click' && step.status === 'done'))
+    && !!reviewObservationId(goal, active.steps, browserId, url)
+}
 
 function includeTemplateTools(selected: Set<string>) {
   if (templateTools.some(name => selected.has(name))) for (const name of templateTools) selected.add(name)
@@ -89,6 +104,8 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const last = active ? messages.at(-2) : latest
   const user = draft || (last?.role === 'user' ? last : undefined)
   const goal = (!draft && active?.run?.recoveredFrom && taskGoalText(messages, active.id)) || user?.content || ''
+  const excluded = session?.browserId && clickExclusion(goal)
+  const clicksExcluded = !!(excluded && (excluded('') || (observedControls && excludedControls(excluded, observedControls).only)))
   const visualHint = vision && active && session?.browserId && !siteTools.length
     ? visualObservationHint(session.browserId, pageUrl, goal, active) : ''
   if (visualHint) selected.add('browser_screenshot')
@@ -96,6 +113,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   // install on a generic page. Explicit requests, failed installs and tools loaded
   // by the model still have their normal schemas and registry checks.
   let readingPage = false
+  let reviewingContent = false
   if (session?.browserId && !siteTools.length && plainWebPage({
     url: pageUrl, text: goal, hasAttachments: Boolean(user?.attachments?.length),
   }, active?.steps)) {
@@ -110,6 +128,11 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
         const read = lastRead.name === 'browser_get_page' && typeof result.snapshot === 'string' && Boolean(result.snapshot.trim())
         readingPage = (read || result.ok === true) && result.ok !== false && result.url === pageUrl && !result.snapshotStale && !result.error
           && (!result.observed_browser_id || result.observed_browser_id === session.browserId)
+        if (readingPage && active && reviewingPageContent(active, goal, session.browserId, pageUrl, clicksExcluded)) {
+          reviewingContent = true
+          selected.delete('web_search')
+          selected.delete('browser_navigate')
+        }
       }
     }
   }
@@ -146,6 +169,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   }
   if (readingPage) selected.delete('browser_home_shortcuts')
   if (active) for (const name of collect(active.steps || [])) selected.add(name)
+  let lookingUpReference = false
   // 继续当前流程所需的下一步随回执提供，避免为确认、监控收尾再跑一轮发现。
   if (session?.browserId) {
     const typed = active?.steps?.at(-1)
@@ -153,13 +177,18 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       const receipt = parseToolArgs(typed.result || '')
       if (receipt.ok && receipt.filled === true && receipt.searchField === true) selected.add('browser_press')
     }
-    const siteStep = [...(active?.steps || [])].reverse().find(step => siteTools.includes(step.name))
+    const recent = [...(active?.steps || [])].reverse()
+    const siteStep = recent.find(step => siteTools.includes(step.name))
     if (siteStep?.status === 'done') {
       const receipt = parseToolArgs(siteStep.result || '')
       const data = receipt.result
       if (receipt.ok === true && data && typeof data === 'object' && 'questions' in data
-        && Array.isArray(data.questions) && data.questions.some(q => q?.visual === true && q.supported === false)) {
-        selected.add('browser_screenshot')
+        && Array.isArray(data.questions) && data.questions.length) {
+        if (data.questions.some(q => q?.visual === true && q.supported === false)) selected.add('browser_screenshot')
+        const sinceRead = recent.slice(0, recent.indexOf(siteStep))
+        lookingUpReference = sinceRead.some(step => step.name === 'web_search' && step.status === 'done')
+          && !sinceRead.some(step => /^browser_(navigate|open_tab|select_tab|close_tab|go_back|go_forward|click|click_text)$/.test(step.name))
+        if (lookingUpReference) selected.add('browser_open_tab')
       }
     }
     if (active?.steps?.some(step => step.name === 'browser_request_credentials' && step.status === 'done')) {
@@ -190,8 +219,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   includeTemplateTools(selected)
   const directory = new Set<string>()
   const registry = new Map(available.map(tool => [tool.function.name, tool]))
-  const excluded = session?.browserId && clickExclusion(goal)
-  if (excluded && (excluded('') || (observedControls && excludedControls(excluded, observedControls).only))) {
+  if (clicksExcluded) {
     // Only prune this request's schemas. The dispatch layer checks the actual target.
     registry.delete('browser_click')
     registry.delete('browser_click_text')
@@ -207,16 +235,25 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   for (const name of selected) {
     const tool = registry.get(name)
     if (!tool) continue
-    visible.push(name === 'browser_screenshot' && visualHint
-      ? { ...tool, function: { ...tool.function, description: visualHint + (tool.function.description || '') } }
+    const hint = name === 'browser_screenshot' ? visualHint
+      : name === 'browser_navigate' && lookingUpReference && registry.has('browser_open_tab')
+        ? '本操作会离开答题页。查外部资料请用 browser_open_tab，查完用 browser_select_tab 返回原页。'
+      : name === 'browser_find' && reviewingContent ? '仅查快照缺项或冲突。目标记录和所需字段已显示就直接回答，不重复查找。' : ''
+    visible.push(hint
+      ? { ...tool, function: { ...tool.function, description: hint + (tool.function.description || '') } }
       : tool)
   }
   if (!directory.size) return visible
+  const lookupOnly = reviewingContent && clicksExcluded
+  const pageMenu = [...directory].filter(group => pageGroups.has(group) && !(lookupOnly && group === '页面操作'))
   return [...visible, {
     type: 'function' as const,
     function: {
       name: LOAD_AGENT_TOOLS,
-      description: `names 填工具名或组名，已知参数可直接调用。可选 ${[...directory].join('、')}`,
+      description: reviewingContent
+        ? (lookupOnly ? '已见操作控件均被用户排除。仅凭文字即可核对的记录请直接答复，不点击标题或条目。字段含义不明时引用匹配行的原文并说明不确定处。' : '')
+          + '仅缺少必要的页面能力时按工具名或组名加载。' + pageMenu.join('、')
+        : `names 填工具名或组名，已知参数可直接调用。可选 ${[...directory].join('、')}`,
       parameters: { type: 'object', required: ['names'], additionalProperties: false, properties: {
         names: { type: 'array', minItems: 1, items: { type: 'string' } },
       } },

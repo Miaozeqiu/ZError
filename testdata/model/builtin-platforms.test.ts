@@ -30,6 +30,7 @@ it('全新安装包含 ZE 平台、完整 API 地址和内置官网图标，不�
   expect(ze).toMatchObject({ name: 'ZE 默认AI平台', baseUrl: 'https://webapi.zerrorai.com/ai/v1',
     apiProtocol: 'openai-chat', enabled: true, apiKey: '', url: 'https://tiku.zerrorai.com' })
   expect(ze.models).toHaveLength(5)
+  expect(ze.models.every(m => m.maxTokens === 16384)).toBe(true)
   expect(manager.getSelectedAgentModel()).toBeNull()
   expect(manager.getSelectedTextModels()).toEqual([])
   const { getPlatformIconDisplayUrl, resolvePlatformIconUrl, isImageIconValue } = await import('../../src/services/app/iconCache')
@@ -69,8 +70,8 @@ it('Open 新增的 ZE 模型和能力在同步和重启后保留，连接仍使�
   const model = ze.models[0]
   remote.fetch.mockResolvedValue({ platforms: [{
     ...ze, baseUrl: 'https://example.invalid', models: [
-      { ...model, hasVision: true },
-      { ...model, id: 'ze-default_glm-5.4', modelId: 'glm-5.4', hasVision: true, supportsTools: false },
+      { ...model, hasVision: true, maxTokens: 4096 },
+      { ...model, id: 'ze-default_glm-5.4', modelId: 'glm-5.4', hasVision: true, supportsTools: false, maxTokens: 8192 },
       { ...model, id: 'ze-default_deepseek-v4-pro', modelId: 'deepseek-v4-pro', hasVision: false, supportsTools: true },
       { ...model, id: 'custom_unrelated', modelId: 'unrelated' },
     ],
@@ -81,6 +82,7 @@ it('Open 新增的 ZE 模型和能力在同步和重启后保留，连接仍使�
   for (const current of [manager, restored]) {
     const platform = current.getPlatforms().find(item => item.id === 'ze-default')!
     expect(platform.baseUrl).toBe('https://webapi.zerrorai.com/ai/v1')
+    expect(platform.models.map(m => m.maxTokens)).toEqual([16384, 8192, 16384])
     expect(platform.models.map(m => [m.modelId, m.hasVision, m.supportsTools])).toEqual([
       [model.modelId, true, true], ['glm-5.4', true, false], ['deepseek-v4-pro', false, true],
     ])

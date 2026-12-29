@@ -18,6 +18,7 @@ import { getEnabledSkillCatalog } from './agentSkills'
 import { browserChapterContext } from './websiteRuntime/observations'
 import { formatBrowserLiveContext } from './browserLoop'
 import { sitePopupHint } from './websiteRuntime/popupReturn'
+import { homeworkListHint } from './websiteRuntime/homeworkListHint'
 import { rememberBrowserTaskIntent } from './browserTask'
 import { bindAllWatchAgents, flushAllWatchAfterTurn } from '../platform'
 import {
@@ -61,7 +62,7 @@ import { runAgentTurnLoop } from './subagent/runtime'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { useSettings } from '../app/settings'
 import { claimBrowserForNewMessage } from '../browser/control'
-import { experienceHostForPage, installedBrowseEntry, installedLoginEntry, websiteRepositoryHosts } from './websiteRepository'
+import { experienceHostForPage, installedBrowseEntry, installedLoginEntry, uninstalledBrowseTarget, websiteRepositoryHosts } from './websiteRepository'
 
 const matchSubjectInText = <T extends { id: number; name: string }>(text: string, subjects: T[]) => {
   const raw = String(text || '')
@@ -263,6 +264,8 @@ export const sendChatMessage = async (
       ? await prepareTurn(abort.signal, async () => requestsLogin(promptBody)
         ? installedLoginEntry(promptBody).catch(() => undefined)
         : installedBrowseEntry(content).catch(() => undefined)) : undefined
+    const shortcutHost = !entry && !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
+      ? await prepareTurn(abort.signal, () => uninstalledBrowseTarget(content).catch(() => undefined)) : undefined
     const entryAvailable = () => Boolean(entry && isBrowserHome(peekAppBrowserUrl(liveBrowserId())))
     const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
     const loop = await runAgentTurnLoop({
@@ -291,6 +294,9 @@ export const sendChatMessage = async (
         const assistant = current?.messages.find(message => message.id === assistantId)
         const steps = assistant?.steps || []
         const extra = topicInstructions(additionalTopics(topics, steps, !!id))
+        if (shortcutHost && !steps.length && isBrowserHome(peekAppBrowserUrl(id))) {
+          return [extra, '目标站点是 ' + shortcutHost + '，尚未加载站点工具。先用 browser_home_shortcuts(action=list) 获取对应入口，按域名核对后打开。到站后查看实时工具，无需读取其他网站的 Skill。'].filter(Boolean).join('\n')
+        }
         if (entry && entryAvailable() && !steps.some(step => step.name.startsWith('browser_'))) {
           const hint = 'tool' in entry
             ? '【已安装网站的登录入口】' + entry.url + '。直接用 browser_navigate 打开。到站后用实时目录中的 ' + entry.tool + '，它会核对登录状态及处理安全填写。无需预加载、重复安装或提前读文件。'
@@ -306,7 +312,7 @@ export const sendChatMessage = async (
         const visualHint = assistant && !preferSiteTools && available.some(t => t.function.name === 'browser_screenshot') &&
           modelHasVision(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
           ? visualObservationHint(id, url, taskText, assistant) : ''
-        return [extra, workflow, visualHint, sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
+        return [extra, workflow, visualHint, homeworkListHint(steps, url), sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],

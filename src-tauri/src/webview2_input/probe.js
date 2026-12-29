@@ -41,7 +41,14 @@ function(checkLink){
       'href','target','id','role','name','title','aria-label','aria-checked','aria-disabled','aria-selected','type'
     ].map(name => this.getAttribute(name))]
   } : undefined;
+  // Only explicit state carriers can be checked. Never infer checked=false
+  // from an arbitrary element whose text happens to look like a checkbox.
+  const native = this.matches('input[type=checkbox],input[type=radio]');
+  const aria = this.matches(':is([role=checkbox],[role=radio],[role=switch]):is([aria-checked=true],[aria-checked=false])');
+  const marker = this.matches('span.check-input:empty:not([role],[aria-checked])') &&
+    !this.closest('a,button,[contenteditable],[aria-disabled=true]');
+  const checked = native ? !!this.checked : aria ? this.getAttribute('aria-checked') === 'true'
+    : marker && this.classList.contains('checked-input');
   return {ok:true,x,y,navigation,editable:this.isContentEditable||this.tagName==='TEXTAREA'||this.tagName==='INPUT',
-    password:this.type==='password',readonly:!!this.readOnly,checked:!!this.checked,
-    checkable:this.matches('input[type=checkbox],input[type=radio]')};
+    password:this.type==='password',readonly:!!this.readOnly,checked,checkable:native||aria||marker};
 }

@@ -43,6 +43,7 @@ describe('browser request context', () => {
       options: i === 6 ? [{ key: 'A', text: '正确', selected: false }, { key: 'B', text: '错误', selected: true }] : [],
       actual: i === 6 ? { choices: ['B'] } : { blanks: i === 7 ? ['', '0.50'] : ['第' + i + '空'] },
       transcript: i === 1 ? 'Long listening transcript. '.repeat(180) : '',
+      listening_rows: i === 7 ? ['alignments'.repeat(300)] : undefined,
     }))
     const row = list('long', { result: { questions, total: 9, next_offset: 8, assignment_id: 'test-1' } })
     const before = row.content
@@ -54,6 +55,7 @@ describe('browser request context', () => {
     expect(data.result.questions.map((q: any) => q.actual)).toEqual(questions.map(q => q.actual))
     expect(data.result.questions[0]).toEqual(questions[0])
     expect(data.result.questions[5].supported).toBe(false)
+    expect(data.result.questions[7].listening_rows).toBeUndefined()
     expect(data.result.questions[6]).toMatchObject({ id: 'row-6', number: 7, details_omitted: true,
       selected_options: [{ key: 'B', text: '错误' }] })
     expect(data.result.questions[7]).toMatchObject({ details_omitted: true, actual: { blanks: ['', '0.50'] } })
@@ -65,6 +67,45 @@ describe('browser request context', () => {
     })
     expect(source).toMatchObject({ ok: true, text: JSON.stringify(questions[7]) })
     expect(row.content).toBe(before)
+  })
+
+  it('同轮三份作业间隔十二条消息后仍保留完整题数、实填空和判断题原选项', () => {
+    const paper = (id: string, count: number) => list(id, { result:{ status:'questions', total:count, next_offset:-1,
+      questions: Array.from({ length:count }, (_, i) => ({ id:id + i, number:i + 1, order:i + 1, supported:true,
+        stem:'合成题干'.repeat(80), type:i === count - 1 ? 'judgement' : 'completion',
+        actual:i === count - 1 ? {choices:['B']} : {blanks:['0.50','']},
+        options:i === count - 1 ? [{key:'A', text:'对', selected:false}, {key:'B', text:'错', selected:true}] : [],
+      })) } })
+    const between = Array.from({ length:5 }, () => ({ role:'assistant',content:'检查下一个条目' }))
+    const rows = [paper('first',4), ...between, paper('next',6), ...between, paper('last',4)]
+    const original = JSON.stringify(rows)
+    const out = compactAgentRequestMessages(rows)
+    const data = [0,6,12].map(i => JSON.parse(out[i].content).result)
+    expect(data.map(d => d.questions.length)).toEqual([4,6,4])
+    expect(data[0].questions[0].actual.blanks).toEqual(['0.50',''])
+    expect(data[0].questions[3].options[1]).toMatchObject({text:'错',selected:true})
+    expect(JSON.stringify(rows)).toBe(original)
+    expect(JSON.parse(compactAgentRequestMessages(rows, new Set(), undefined, true)[0].content).truncated).toBe(true)
+    const nextTurn = [rows[0],{ role:'user',content:'新任务' },...rows.slice(1)]
+    expect(JSON.parse(compactAgentRequestMessages(nextTurn)[0].content).truncated).toBe(true)
+  })
+
+  it('预算紧张时保留回读索引和明确的题数，不展示半截题目或跨用户恢复', () => {
+    const first = list('early', { result:{ status:'questions', total:2, next_offset:-1,
+      questions:[1,2].map(i => ({id:'q'+i, number:i, type:'completion', supported:true, stem:'正文'.repeat(700),
+        actual:{blanks:['内容'.repeat(1000)]} })) } })
+    const tail = Array.from({length:12}, () => ({role:'assistant', content:'下一步'}))
+    const out = compactAgentRequestMessages([first,...tail], new Set(), 1400)
+    expect(estimateContextTokens(out)).toBeLessThanOrEqual(1400)
+    expect(JSON.parse(out[0].content)).toMatchObject({history_ref:'early', question_count:2, question_details_omitted:true})
+    expect(out[0].content).not.toContain('正文')
+    for (const change of [{read_only:false}, {observed:false}, {observation_id:'other'}, {resultUncertain:true},
+      {protectedSnapshot:true}, {sensitive:true}, {pendingOperations:[{id:'op'}]}]) {
+      const altered = {...first,content:JSON.stringify({...JSON.parse(first.content),...change})}
+      const val = JSON.parse(compactAgentRequestMessages([altered,...tail])[0].content)
+      expect(val.result?.questions).toBeUndefined()
+      expect(val.question_count).toBeUndefined()
+    }
   })
 
   it('失败、待核验、非只读或缺少逐题实填值时不能生成答案摘要', () => {

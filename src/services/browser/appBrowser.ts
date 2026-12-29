@@ -699,3 +699,10 @@ export const listenBrowserOpened = (handler: (state: BrowserPageState & { opener
     if (event.payload) handler(event.payload)
   })
 )
+
+type PopupCloseRequest = { id: string; openerId: string }
+export const listenBrowserCloseRequested = (handler: (request: PopupCloseRequest) => void): Promise<UnlistenFn> => (
+  listen<PopupCloseRequest>('app-browser-close-requested', ({ payload }) => {
+    if (payload?.id && payload.openerId) handler(payload)
+  })
+)

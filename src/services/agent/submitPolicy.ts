@@ -156,6 +156,11 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   const wait = packageWaitFor(browserId)
   const target = await inspectTarget(input)
   wait?.signal.throwIfAborted()
+  if ((click || check) && args.effect === 'accept_terms' &&
+      /^(?:下次自动登录|自动登录|记住密码|记住我|保持登录(?:状态)?|remember me|stay signed in|keep me signed in)$/i.test(target.label.trim())) {
+    return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid',
+      error: '这是可选登录偏好，不是协议。不要替用户开启。若页面只有协议文字和链接，请直接填写账号密码并登录。' })
+  }
   const agreement = (click || check) && (args.effect === 'accept_terms' || isAgreementControl(target))
   const submissionEvidence = { declared: args.effect === 'submit', target: needsSubmissionConfirmation(target, homeworkPage(url), url) }
   const submission = submissionEvidence.declared || submissionEvidence.target

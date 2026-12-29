@@ -332,7 +332,13 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
     }
     const currentModelTools: NonNullable<RunTextModelOptions['liveTools']> = async features => {
       const catalog = [...toolRegistry(await currentCatalog()).values()]
-      return input.deferTools ? projectTools(catalog, features?.vision) : catalog
+      // After the host accepts a finish, keep the final answer turn focused
+      // on the receipt. This only changes the advertised tools, never the
+      // live registry or the checks for pending work and video continuations.
+      const visible = completion.terminal() === 'done'
+        ? catalog.filter(tool => !tool.function.name.startsWith('browser_'))
+        : catalog
+      return input.deferTools ? projectTools(visible, features?.vision) : visible
     }
     const agentTask = input.taskText ?? modelPrompt
     const modelOptions: RunTextModelOptions = {
@@ -408,7 +414,10 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       },
       history,
       maxRounds,
-      liveContext: () => controlGate.liveContext(async () => [startupContext, await liveContext?.() || '', run.context(), taskStateContext(liveSession(sessionId), assistantId, prior)].join('\n')),
+      liveContext: () => controlGate.liveContext(async () => [
+        startupContext, await liveContext?.() || '', run.context(), taskStateContext(liveSession(sessionId), assistantId, prior),
+        completion.terminal() === 'done' ? '【网页任务已收尾】宿主已接受本轮完成回执。根据已核对的结果回复，无需再次查网页或重复收尾。' : '',
+      ].filter(Boolean).join('\n')),
       beforeComplete: async (remaining, response) => {
         const recovery = !completion.terminal() ? run.beforeComplete() : undefined
         if (recovery) return recovery

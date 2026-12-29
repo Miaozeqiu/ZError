@@ -10,7 +10,10 @@ vi.mock('../../src/services/security/secureStore', () => ({
   readSecureDocument: api.read, writeSecureDocument: api.write, redactNative: api.redact,
 }))
 vi.mock('../../src/services/app/database', () => ({ databaseService: { listStudySubjects: api.subjects } }))
-vi.mock('../../src/services/browser/appBrowser', () => ({ peekAppBrowserUrl: () => '' }))
+vi.mock('../../src/services/browser/appBrowser', () => ({
+  peekAppBrowserUrl: () => '',
+  isBrowserHome: (url: string) => !url || url === 'zerror://home',
+}))
 vi.mock('../../src/services/browser/control', async () => ({ browserControlState: (await import('vue')).reactive({}), claimBrowserForNewMessage: api.claim }))
 vi.mock('../../src/services/model/runner', () => ({ isModelStopped: () => false }))
 vi.mock('../../src/services/model/config', () => ({ modelConfigManager: { ready: Promise.resolve(), getSettings: () => ({ platforms: [] }) } }))
@@ -65,6 +68,23 @@ beforeEach(async () => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
 describe('first message preparation', () => {
+  it('新用户未安装目标网站时只提示查找对应快捷入口，保留先别交的限制', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const goal = '帮我把在浙学的作业做一下，先别交，我看下'
+    const pending = send(goal)
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const turn = api.run.mock.calls[0][0]
+    expect(turn.modelPrompt).toContain(goal)
+    expect(turn.hasWebsiteEntry).toBeUndefined()
+    const first = await turn.liveContext()
+    expect(first).toContain('zjooc.cn')
+    expect(first).toContain('browser_home_shortcuts(action=list)')
+    expect(first).not.toContain('browser_site_zjooc__')
+    const assistant = store.activeChat.value!.messages.find(m => m.id === turn.assistantId)!
+    assistant.steps = [{ name: 'browser_home_shortcuts', kind: 'tool', status: 'done', result: '{}' } as any]
+    expect(await turn.liveContext()).not.toContain('目标站点是 zjooc.cn')
+  })
+
   it('聊天中重复输入其他网站的已知密码时，不把该站引用送给模型', async () => {
     hydration.resolve(null); await store.chatStoreReady
     const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')

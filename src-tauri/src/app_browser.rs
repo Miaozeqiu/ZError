@@ -6,7 +6,7 @@ mod protocol;
 mod documents;
 #[cfg(any(windows, test))]
 pub(crate) mod windows_frames;
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) use documents::cdp_frame_url;
 mod pointer;
 pub use protocol::*;

@@ -39,6 +39,9 @@ export const projectToolResult = (raw: unknown, max: number, reference?: string)
   if (data?.recovery?.code === 'repeated_observation' && typeof data.recovery.hint === 'string') {
     retained.recovery = { code: 'repeated_observation', period: Number(data.recovery.period), hint: data.recovery.hint.slice(0, 200) }
   }
+  if (data?.recovery?.code === 'no_progress' && typeof data.recovery.hint === 'string') {
+    retained.recovery = { code: 'no_progress', hint: data.recovery.hint.slice(0, 200) }
+  }
   for (const key of ['error', 'reason', 'summary', 'url', 'title']) {
     const value = typeof retained[key] === 'object' ? JSON.stringify(retained[key]) : retained[key]
     if (typeof value === 'string') retained[key] = value.length > 800 ? value.slice(0, 800) + '…' : value

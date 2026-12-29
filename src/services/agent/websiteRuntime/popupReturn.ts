@@ -40,6 +40,6 @@ export function sitePopupHint(session: Tabs | undefined, peek: (id: string) => s
     || !session.browserIds.includes(origin.child) || peek(origin.opener) !== origin.url) return ''
   const host = websitePrimaryHost(origin.url)
   if (!host || host !== websitePrimaryHost(peek(origin.child))) return ''
-  return '【站点标签】当前是新标签，先在本页核对详情。如需原列表，用 browser_select_tab(' +
-    JSON.stringify({ browser_id:origin.opener }) + ') 返回来源标签，先看 selectedPage，缺少内容再用站点工具或 browser_get_page。不要重开网址或沿用旧计数。'
+  return '【站点标签】当前是详情页。查看列表中另一项时，先用 browser_select_tab(' +
+    JSON.stringify({ browser_id:origin.opener }) + ') 返回来源标签。已有条目标识时由站点工具核对后打开，缺少内容再读页。不要重新导航或沿用旧计数。'
 }

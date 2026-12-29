@@ -218,11 +218,45 @@ fn transcribe_audio(
     Ok(text)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmbeddedAudio {
+    player: String,
+    source_origin: String,
+}
+
+// This trust boundary is shipped with the desktop application. Neither page
+// data nor a website repository can register additional network origins.
+fn embedded_audio() -> &'static [EmbeddedAudio] {
+    static RULES: std::sync::OnceLock<Vec<EmbeddedAudio>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../security/embedded-audio.json")).unwrap_or_default()
+    })
+}
+
+fn course_source(document: &Url, source: &str) -> Result<Url, String> {
+    let site = psl::domain_str(document.host_str().unwrap()).ok_or("课程网站域名无效")?;
+    let url = site_url(source)?;
+    // The browser separately checks the loaded audio's currentSrc before
+    // and after ASR. Compare the entire player path and the exact CDN origin.
+    let player_audio = url.path().ends_with(".mp3")
+        && embedded_audio().iter().any(|rule| {
+            rule.player == document[..url::Position::AfterPath]
+                && rule.source_origin == url[..url::Position::BeforePath]
+        });
+    if !player_audio && psl::domain_str(url.host_str().unwrap()) != Some(site) {
+        return Err("音频来源不在课程网站范围内".to_owned());
+    }
+    Ok(url)
+}
+
 pub(super) async fn transcribe(
     directory: PathBuf,
     document: &str,
     sources: Vec<String>,
     language: String,
+    dialogue: bool,
+    cache: &super::dialogue::Cache,
 ) -> Result<Vec<String>, String> {
     if !(1..=13).contains(&sources.len())
         || !["auto", "en", "zh", "ja"].contains(&language.as_str())
@@ -230,29 +264,45 @@ pub(super) async fn transcribe(
         return Err("课程音频转写参数无效".into());
     }
     let document = site_url(document)?;
-    let site = psl::domain_str(document.host_str().unwrap()).ok_or("课程网站域名无效")?;
     let urls = sources
         .iter()
-        .map(|source| {
-            let url = site_url(source)?;
-            if psl::domain_str(url.host_str().unwrap()) != Some(site) {
-                return Err("音频来源不在课程网站范围内".to_owned());
-            }
-            Ok(url)
-        })
+        .map(|source| course_source(&document, source))
         .collect::<Result<Vec<_>, _>>()?;
+    // A fresh model session and optional speaker models are independent of
+    // the first validated media request. Keep subsequent downloads sequential.
+    let prepare = async {
+        if dialogue && language == "en" {
+            cache.acquire(&directory).await
+        } else {
+            None
+        }
+    };
+    let model_dir = directory.clone();
+    let lang = language.clone();
     let engine = tauri::async_runtime::spawn_blocking(move || {
-        model::recognizer(&directory, &language).map(Arc::new)
-    })
-    .await
-    .map_err(|_| "无法加载课程语音模型")??;
+        model::recognizer(&model_dir, &lang).map(Arc::new)
+    });
+    let (voices, engine, first) = tokio::join!(prepare, engine, fetch(urls[0].clone()));
+    let engine = engine.map_err(|_| "无法加载课程语音模型")??;
+    let mut first = Some(first?);
     let mut texts = Vec::new();
     for url in urls {
-        let bytes = fetch(url).await?;
+        let bytes = match first.take() {
+            Some(bytes) => bytes,
+            None => fetch(url).await?,
+        };
         let engine = Arc::clone(&engine);
+        let voices = voices.clone();
         texts.push(
             tauri::async_runtime::spawn_blocking(move || {
                 let (rate, samples) = decode_audio(bytes)?;
+                if dialogue {
+                    if let Some(text) =
+                        super::dialogue::transcribe(&engine, voices.as_deref(), rate, &samples)
+                    {
+                        return Ok(text);
+                    }
+                }
                 transcribe_audio(&engine, rate, &samples)
             })
             .await
@@ -268,6 +318,33 @@ pub(super) async fn transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_audio_requires_an_exact_configured_pair() {
+        assert!(!embedded_audio().is_empty());
+        for rule in embedded_audio() {
+            let player = site_url(&format!("{}?id=example", rule.player)).unwrap();
+            let cdn = &rule.source_origin;
+            let source = format!("{cdn}/audio/example.mp3?expires=123");
+            assert!(course_source(&player, &source).is_ok());
+            assert!(course_source(&player, player.join("test.mp3").unwrap().as_str()).is_ok());
+            let other = site_url("https://unrelated.example.org/player").unwrap();
+            assert!(course_source(&other, &source).is_err());
+            let mut different_path = player.clone();
+            different_path.set_path("/other");
+            assert!(course_source(&different_path, &source).is_err());
+            for invalid in [
+                format!("{cdn}.invalid/example.mp3"),
+                format!("{cdn}:8080/example.mp3"),
+                format!("{cdn}/example.html?name=example.mp3"),
+                format!("{cdn}@other.example/example.mp3"),
+                source.replace("https://", "https://name@"),
+                source.replace("https://", "http://"),
+            ] {
+                assert!(course_source(&player, &invalid).is_err());
+            }
+        }
+    }
 
     #[test]
     fn model_downloads_only_from_public_networks() {

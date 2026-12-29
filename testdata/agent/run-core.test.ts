@@ -12,6 +12,24 @@ const setup = (previous?: ReturnType<typeof newRun>) => {
   return { controller, checkpoint, abort, read: () => snapshot }
 }
 const call = (id: string, name: string, args = {}) => ({ id, name, arguments: JSON.stringify(args) })
+
+it.each(['home', 'external', 'stale', 'loading', 'other-tab', 'missing-snapshot'])('登录前中断只接受同标签已落地的本地入口 %s', async mode => {
+  let state = newRun('old')
+  const url = 'https://example.test/signin'
+  let tab = 'start'
+  const run = createRunController({ run: state, changed: value => { state = value }, checkpoint: async () => {},
+    browserId: () => tab, signal: new AbortController().signal,
+    browserReadScope: () => ({ url: mode === 'stale' ? 'https://elsewhere.test' : url, revision: 1 }) })
+  run.state('running')
+  await run.execute(call('enter', 'browser_click', { ref: 'e1' }), async () => {
+    if (mode === 'other-tab') tab = 'next'
+    return JSON.stringify({ ok: true, navigated: true, localShortcut: mode !== 'external',
+      busy: mode === 'loading', url, snapshot: mode === 'missing-snapshot' ? '' : '登录表单' })
+  })
+  const resumed = newRun('next', 20, interruptRun(state))
+  expect(resumed.needsObservation).toBe(true)
+  expect(resumed.operations).toHaveLength(mode === 'home' ? 0 : 1)
+})
 describe('durable task lifecycle', () => {
   it('分别统计模型重试、并发工具的时间并集、等待视频和用户确认，保留估算预算', async () => {
     let now = 0
@@ -603,6 +621,22 @@ describe('durable task lifecycle', () => {
     const replay = vi.fn()
     expect(JSON.parse(await test.controller.execute(call('retry', 'browser_type'), replay)).reason).toBe('verification_required')
     expect(replay).not.toHaveBeenCalled()
+  })
+  it('站点点击按原生回执区分按下前文档变化和点击后的不确定结果', async () => {
+    const test = setup()
+    const click = (id: string) => call(id, 'browser_package_act', { action: 'click', selector: '#card' })
+    const stale = { ok: false, reason: 'stale', error: '页面文档已变化，请重新读取后操作' }
+    await test.controller.execute(click('before'), async () => JSON.stringify({ ...stale, dispatched: false, retry: false }))
+    expect(test.read().operations.at(-1)?.state).toBe('not_completed')
+    await test.controller.execute(call('fresh', 'browser_package_read', { action: 'query' }), async () => '{"ok":true,"nodes":[]}')
+    const after = vi.fn(async () => JSON.stringify({ ...stale, dispatched: true }))
+    await test.controller.execute(click('after'), after)
+    expect(after).toHaveBeenCalledOnce()
+    expect(test.read().operations.at(-1)?.state).toBe('uncertain')
+    const retry = vi.fn()
+    expect(JSON.parse(await test.controller.execute(click('retry'), retry)).reason).toBe('verification_required')
+    expect(retry).not.toHaveBeenCalled()
+    test.controller.dispose()
   })
   it('failed read-only eval does not fence subsequent actions, but unknown scripts still do', async () => {
     const test = setup()

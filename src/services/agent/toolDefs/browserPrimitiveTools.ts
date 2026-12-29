@@ -10,7 +10,7 @@ import {
   WRITE_AGENT_SKILL_FILE_TOOL,
 } from '../skillTools'
 
-const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '协议勾选必填，宿主确认。' }
+const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '仅用于明确标为同意协议的控件。自动登录、记住密码不是协议，未要求时不勾选。' }
 const clickEffect = {
   type: 'string', enum: ['interact', 'draft', 'submit', 'accept_terms'],
   description: '普通交互 interact。仅保存可继续编辑的内容用 draft。最终提交、发布或可能不可撤销的操作用 submit。勾选协议必填 accept_terms。宿主独立核验。',
@@ -476,7 +476,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_finish',
-      description: '常规目标核实后直接回复。附证据用 done，需用户处理用 blocked，等视频事件用 watching，唤醒后继续原任务。summary 简述实际结果。',
+      description: '核实用户要求的结果已交付才用 done。还需用户选择或提供必要材料时用 blocked，说明已做和仍缺的内容。仅需对话草稿时交付草稿即可。等视频事件用 watching。summary 写实际结果。',
       parameters: {
         type: 'object',
         properties: {

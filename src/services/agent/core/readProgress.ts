@@ -13,6 +13,28 @@ const waiting = (row: Record<string, unknown>) => (
   || ['waiting', 'pending', 'loading', 'playing', 'watching'].includes(String(row.status))
 )
 
+// Older packages can report a business block without setting noProgress.
+// A verified empty search, a pending workflow or a sign-in challenge is not
+// evidence that the agent is stuck.
+export function siteStalled(row: Record<string, any>) {
+  const data = row.result
+  if (row.ok !== true || !data || typeof data !== 'object' || data.ok === false) return false
+  if (data.noProgress === true) return true
+  if (waiting(row) || waiting(data) || row.authentication_only || row.workflow_id || row.resultUncertain
+    || row.captcha || data.captchaImage || data.loggedIn === false || data.retryAfterMs > 0) return false
+  return data.status === 'blocked' || (data.status === 'not_found' && row.observed === false && row.read_only === true)
+}
+
+// A package refusing to start on the current page will return the same
+// explanation even if the model cycles through different target IDs.
+export function siteBlockKey(tool: string, row: Record<string, any>, scope: string) {
+  const data = row.result
+  if (row.read_only !== true || row.observed !== false || data.status !== 'blocked'
+    || !data.message || waiting(row) || waiting(data) || data.retryAfterMs > 0 || row.workflow_id
+    || row.resultUncertain || row.captcha || data.captchaImage || data.loggedIn === false) return ''
+  return fingerprint(JSON.stringify([scope, tool, row.repository, data]))
+}
+
 // Count only full, expired waits followed by a fresh, still-busy read.
 // A new tab, document, visible change or other browser action starts over.
 export const createPendingPageLimit = () => {
@@ -77,16 +99,26 @@ export const createSnapshotProgress = () => {
 // breaks the streak. Never cancel an in-flight read or skip a queued check.
 export const createRepeatedRoundLimit = () => {
   let previous = 0, repeated = false, changed = false
+  let block = '', priorBlock = '', blockedRounds = 0, mixed = false
   return {
     begin() {
       previous = repeated && !changed ? previous + 1 : 0
       repeated = changed = false
+      blockedRounds = block && !mixed ? (block === priorBlock ? blockedRounds + 1 : 1) : 0
+      priorBlock = block
+      block = ''
+      mixed = false
     },
-    record(duplicate: boolean) {
+    record(duplicate: boolean, reason = '') {
       if (duplicate) repeated = true
       else changed = true
+      if (!reason || (block && block !== reason)) mixed = true
+      block = reason
     },
-    reached: () => repeated && !changed && previous >= 3,
+    // Stop only *between* rounds. Give the model two chances to change
+    // paths and preserve any successful observation in a mixed batch.
+    reached: () => (repeated && !changed && previous >= 3)
+      || (!mixed && !!block && block === priorBlock && blockedRounds >= 2),
   }
 }
 

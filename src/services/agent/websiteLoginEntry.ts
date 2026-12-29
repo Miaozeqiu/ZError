@@ -15,14 +15,17 @@ export function browseTarget<T extends { name: string }>(goal: string, sites: re
   // “别提交”“不要换账号”限制后续操作。仅匹配入口时忽略明确列出的限制，
   // 不修改提供给模型的原始目标。指向导航、登录或站点的否定仍不推荐入口。
   const original = goal.trim().toLowerCase()
-  const tail = /[，,。；;！？?!]\s*(?:不用|不要|不必|无需|别|禁止)\s*(.+?)[。！!]?$/u.exec(original)
-  const text = tail && tail[1].split(/\s*[或和、，,]\s*/u).every(action =>
-    /^(?:答题|作答|填写|保存|提交|发布|修改|写入|(?:切换|换)(?:账号|帐号|账户))$/u.test(action))
-    ? original.slice(0, tail.index) : original
+  const text = original.replace(/[，,。；;！？?!]\s*([^，,。；;！？?!]+)/gu, (part, clause: string) => {
+    const tail = /^(?:先|也)?(?:不用|不要|不必|无需|别|禁止)\s*(.+)$/u.exec(clause.trim())
+    const restriction = tail && tail[1].split(/\s*(?:[或和、]|也(?:不要|别|不用))\s*/u).every(action =>
+      /^(?:答题|作答|填|填写|填到网页上|保存|交|交卷|提交|发布|修改|写入|(?:切换|换)(?:账号|帐号|账户))$/u.test(action))
+    if (restriction || /^(?:之前|原来|已经)(?:写|填)(?:过|好)?的(?:别|不要)(?:改|修改|覆盖)$/u.test(clause.trim())) return ''
+    return part
+  })
   // “分别交了没、答案分别是什么”是在问各项结果，不能把其中的
   // “别”解释成禁止打开网站。仍用原文确认站点名、动作和其他限制。
   const intent = text.replace(/分别(?:\s*是什么)?/gu, '逐项')
-  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出/.test(intent)) return
+  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出|不(?:要|再|去)?(?:打开|访问|进入|前往)(?:网站|网页|页面)/.test(intent)) return
   const hits = sites.filter(site => site.name.trim().length >= 2 && text.includes(site.name.trim().toLowerCase()))
   if (hits.length !== 1) return
   const site = hits[0]
@@ -36,6 +39,12 @@ export function browseTarget<T extends { name: string }>(goal: string, sites: re
   if (/^(?:打开|进入|访问|前往)(?:一下)?$/.test(before)) return site
   const action = /^(?:查看|看看|看一下|看下|查询|查一下|查下|核对|检查|列出|浏览|找一下)(?:一下)?/
   if ((before && action.exec(before)?.[0] === before && after) || (/^(?:在|去|到)?$/.test(before) && action.test(after))) return site
+  // This only recommends a starting page. The original task and all its
+  // constraints remain intact, including any limits on writing or submitting.
+  const task = after.split(/[，,。；;！？?!]/u, 1)[0] || ''
+  if (!task || /^(?:别|不|无需)|(?:不用|不要|别|不许|禁止|不能|不必|不)(?:做|完成|处理)/u.test(task)) return
+  if (/^(?:做|完成|处理)(?:一下|下)?(?:在|上)?$/u.test(before)) return site
+  if (/^(?:把|在|去|到)?$/u.test(before) && /^(?:做|完成|处理)(?:一下|下)?.+|.+(?:做一下|做下|做完|完成|处理一下|处理下)$/u.test(task)) return site
 }
 
 function staticEntryUrl(entry: unknown, host: string) {

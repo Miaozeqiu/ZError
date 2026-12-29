@@ -23,6 +23,23 @@ const tool = (name: string, status: ImportTaskStep['status'] = 'done'): ImportTa
 })
 
 describe('read-only review completion', () => {
+  it.each(['browser_click', 'browser_click_text'])('同标签的 %s 未证实只读，重读只能确认页面内容，不能证明点击效果', name => {
+    const review = (steps: ImportTaskStep[]) => reviewEvidence('只看页面，核对当前记录', steps, 'b1', url)
+    const click = { ...tool(name), result: JSON.stringify({ ok: true, url, navigated: false, domChanged: false }) }
+    const snapshot = { snapshot: '当前记录', observed_at: Date.now(), ok: undefined }
+    expect(review([read(snapshot), click]).unattestedClickRead).toBeUndefined()
+    for (const patch of [{ observed_browser_id: 'else' }, { observed_at: now }, { url: 'https://other.example/' },
+      { snapshot: '' }, { snapshotStale: true }, { busy: true }, { resultUncertain: true }, { denied: true }]) {
+      expect(review([click, read({ ...snapshot, ...patch })]).unattestedClickRead).toBeUndefined()
+    }
+    const rejected = tool('browser_finish', 'failed')
+    const observed = review([click, rejected, read(snapshot), rejected, read(snapshot)])
+    expect(observed).toMatchObject({ reviewRequested: true, unattestedClickRead: true, reviewObservationId: undefined })
+    expect(observed.unattestedPopupRead).toBeUndefined()
+    expect(review([{ ...click, result: '{"ok":true,"dispatched":false}' }, read(snapshot)]).unattestedClickRead).toBeUndefined()
+    expect(review([read(snapshot)]).reviewObservationId).toBe('page')
+  })
+
   it('脚本卡片换页后已经读到详情时不提示无限重读，且不把任意点击当成只读证明', () => {
     const click = { ...tool('browser_click'), result: JSON.stringify({ ok: true, tabChanged: true }) }
     const review = (steps: ImportTaskStep[]) => reviewEvidence('只看网站并核对开课时间', steps, 'b1', url)

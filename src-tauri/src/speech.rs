@@ -1,4 +1,5 @@
 mod capture;
+mod dialogue;
 mod dictation;
 mod media;
 mod model;
@@ -16,6 +17,7 @@ pub(crate) struct Speech {
     install: tokio::sync::Mutex<()>,
     active: Mutex<Option<Recording>>,
     recognizer: Arc<dictation::Cache>,
+    voices: dialogue::Cache,
 }
 
 struct Recording {
@@ -71,16 +73,26 @@ pub(crate) async fn speech_prepare(
 #[tauri::command]
 pub(crate) async fn speech_transcribe_media(
     webview: Webview,
+    speech: State<'_, Speech>,
     document_url: String,
     sources: Vec<String>,
     language: String,
+    dialogue: Option<bool>,
 ) -> Result<Vec<String>, String> {
     check_view(&webview)?;
     let directory = model_dir(&webview)?;
     if !model::ready(&directory) {
         return Err("语音模型尚未下载，请重试".into());
     }
-    media::transcribe(directory, &document_url, sources, language).await
+    media::transcribe(
+        directory,
+        &document_url,
+        sources,
+        language,
+        dialogue.unwrap_or(false),
+        &speech.voices,
+    )
+    .await
 }
 
 #[tauri::command]

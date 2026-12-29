@@ -419,7 +419,7 @@ export const executeChatTool = async (input: {
       }
       const blocked = shouldBlockRepeatFail(gateSession, call.name, args)
       if (blocked.block) {
-        return JSON.stringify({ ok: false, error: blocked.hint, failGate: true })
+        return JSON.stringify({ ok: false, dispatched: false, error: blocked.hint, failGate: true })
       }
       const click = call.name === 'browser_click' || call.name === 'browser_click_text'
       const hover = call.name === 'browser_hover'

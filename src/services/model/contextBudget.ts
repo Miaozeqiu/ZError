@@ -27,15 +27,13 @@ export const estimateContextTokens = (value: unknown) => {
   return estimateTextTokens(text) + images
 }
 // Classify the user's request once per turn. Tool results and system text must
-// never raise the requested output limit. Ambiguous tasks use the normal tier.
+// never raise the requested output limit. Reasoning shares the completion budget.
 export const agentOutputLimit = (task: string, thinking = false) => {
   const text = task.trim()
   const length = Number(text.replace(/(\d),(?=\d{3})/g, '$1').match(/(\d{3,6})\s*(?:字|words?\b|tokens?\b)/i)?.[1])
   if (length >= 10000 || /万字|超长篇|整本书|book-length/i.test(text)) return 32 * 1024
   if (length >= 3000 || /[三四五六七八九]千字|长文|长篇|论文|研究报告|详细分析|深入分析|全面分析|逐章|完整代码|完整实现|深度研究|复杂分析|long[ -]form|in[ -]depth|detailed (?:analysis|report)/i.test(text)) return 16 * 1024
-  if (!thinking && text.length <= 60 && /^(?:请|帮我|请帮我)?(?:打开|点击|切换到|刷新|列出|查找|搜索|open |click |list |find |search )[^，。；,;\n]*$/i.test(text)
-    && !/然后|并|再|生成|分析|总结|撰写|写出|and |then /i.test(text)) return 4096
-  return 8192
+  return thinking ? DEFAULT_MODEL_OUTPUT_TOKENS : 8192
 }
 
 export const resolveContextBudget = (model?: { contextWindow?: number; maxTokens?: number; context_window?: unknown; contextLength?: unknown; context_length?: unknown }, outputLimit?: number) => {

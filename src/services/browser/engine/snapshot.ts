@@ -408,14 +408,20 @@ function __zeScanFrame(win, path, controls, scope, roots){
       var hook = String(node.getAttribute('data-url') || node.getAttribute('onclick') || node.getAttribute('href') || '');
       var chromeName = __zeChromeName(node);
       if (!__zePainted(node)) continue;
-      var extraName = chromeName || String(node.getAttribute('aria-label') || node.getAttribute('title') || (node.shadowRoot ? '' : node.innerText || node.textContent || '')).replace(/\\s+/g, ' ').trim();
+      // Some toggles render an empty check mark followed by a caption and
+      // a nested tooltip. The tooltip is not the caption or the click target.
+      var marks = node.querySelectorAll(':scope > span.check-input:empty:not([role],[aria-checked])');
+      var mark = marks.length === 1 && __zePainted(marks[0]) && !node.closest('a,button,[contenteditable],[aria-disabled=true]')
+        && !node.querySelector('input,button,a') ? marks[0] : null;
+      var caption = mark ? Array.from(node.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent).join(' ').trim() : '';
+      var extraName = chromeName || String(node.getAttribute('aria-label') || node.getAttribute('title') || caption || (node.shadowRoot ? '' : node.innerText || node.textContent || '')).replace(/\\s+/g, ' ').trim();
       extraName = __zeChromeWord(extraName) || extraName;
       if (!extraName || extraName.length < 2 || extraName.length > 24) continue;
       if (seen.has(node) || extraNames.has(extraName)) continue;
       var st = '';
       try { st = String((node.ownerDocument.defaultView || window).getComputedStyle(node).cursor || ''); } catch (e4) {}
       var cls = String(node.className || '');
-      var looksCheck = extraName === '下次自动登录' || extraName === '记住密码' || extraName === '自动登录' || /check|autoLogin|remember/i.test(cls);
+      var looksCheck = !!mark || extraName === '下次自动登录' || extraName === '记住密码' || extraName === '自动登录' || /check|autoLogin|remember/i.test(cls);
       var looksBtn = !!chromeName || /^(登录|注册|提交|确定|下一步)$/.test(extraName);
       if (!looksCheck && !looksBtn && st !== 'pointer' && String(node.tagName || '') !== 'LABEL') continue;
       seen.add(node);
@@ -430,7 +436,8 @@ function __zeScanFrame(win, path, controls, scope, roots){
         try { extraChecked = !!(near && near.checked); } catch (e6) {}
         if (!extraChecked && /\\b(checked|active|on)\\b/i.test(cls + ' ' + String((node.parentElement && node.parentElement.className) || ''))) extraChecked = true;
       }
-      var extraLoc = { by: 'text', value: extraName, exact: true };
+      if (mark) extraChecked = mark.classList.contains('checked-input');
+      var extraLoc = mark ? { by: 'css', value: __zePath(mark, Infinity) + '.check-input:empty' } : { by: 'text', value: extraName, exact: true };
       if (path) extraLoc.framePath = path;
       if (frameHint) extraLoc.frame = frameHint;
       refs.push({

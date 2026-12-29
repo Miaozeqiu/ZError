@@ -69,6 +69,9 @@ bzip2 = "0.4"
 cpal = "0.15.3"
 psl = "2"
 sherpa-onnx = "=1.13.8"
+# Reuse the ONNX runtime linked by sherpa-onnx-sys for the optional voice classifier.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-17"] }
+ort-sys = { version = "=2.0.0-rc.12", default-features = false, features = ["disable-linking"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "wav", "pcm", "isomp4", "aac"] }
 tar = "0.4"
 tempfile = "3"

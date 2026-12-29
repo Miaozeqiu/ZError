@@ -145,6 +145,20 @@ describe('隔离凭据及文档宿主', () => {
     finish({ ok: true, event: 'cancelled' }); await pending
     expect(host.pause).toHaveBeenCalledOnce(); expect(host.resume).toHaveBeenCalledOnce()
   })
+  it('对话转写单独缓存，重复使用前仍核实当前播放器', async () => {
+    const host = makeHost()
+    const args = { document, selector: 'audio', sources: ['https://media.academy.example/q.mp3'], language: 'en' }
+    api.native.mockResolvedValueOnce(undefined).mockResolvedValueOnce(['hello'])
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce(['[0.0-1.5s S1] hello'])
+    await host.execute('media.transcribe', args)
+    const dialogue = { ...args, dialogue: true }
+    expect(await host.execute('media.transcribe', dialogue)).toEqual({ ok: true, transcripts: ['[0.0-1.5s S1] hello'] })
+    expect(api.native).toHaveBeenLastCalledWith('speech_transcribe_media', expect.objectContaining({ dialogue: true }))
+    expect(await host.execute('media.transcribe', args)).toEqual({ ok: true, transcripts: ['hello'] })
+    expect(api.native).toHaveBeenCalledTimes(4)
+    expect(host.invoke).toHaveBeenCalledTimes(7)
+    host.dispose()
+  })
   it('仅转写已绑定文档的音频，并在同一流程中按原顺序复用素材', async () => {
     const host = makeHost()
     const sources = ['https://media.academy.example/material.mp3', 'https://media.academy.example/question.mp3']

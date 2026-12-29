@@ -69,7 +69,8 @@ export function scopedWebsiteHost(input: {
         const changed = { ok: false, reason: 'media_changed', error: '课程音频已更换，请重新读取' }
         if (!(await verify()).ok) return changed
         const addresses = sources as string[]
-        const key = (source: string) => `${language}\n${source}`
+        const dialogue = args.dialogue === true
+        const key = (source: string) => `${language}\n${dialogue}\n${source}`
         const missing = [...new Set(addresses.filter(source => !transcriptCache.has(key(source))))]
         if (!missing.length) return { ok: true, transcripts: addresses.map(source => transcriptCache.get(key(source))) }
         input.pause()
@@ -77,7 +78,7 @@ export function scopedWebsiteHost(input: {
           await invokeNative('speech_prepare', { progress: new Channel() })
           if (!(await verify()).ok) return changed
           const transcripts = await invokeNative<string[]>('speech_transcribe_media', {
-            documentUrl: documentRecord(document).url, sources: missing, language,
+            documentUrl: documentRecord(document).url, sources: missing, language, dialogue,
           })
           if (!(await verify()).ok) return changed
           if (transcripts.length !== missing.length) throw new Error('课程音频转写结果不完整')

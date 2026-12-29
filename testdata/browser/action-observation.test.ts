@@ -1,10 +1,10 @@
 import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-const { read, evaluate, invoke } = vi.hoisted(() => ({ read: vi.fn(), evaluate: vi.fn(), invoke: vi.fn() }))
+const { read, evaluate, invoke, busy } = vi.hoisted(() => ({ read: vi.fn(), evaluate: vi.fn(), invoke: vi.fn(), busy: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 vi.mock('../../src/services/browser/appBrowser', () => ({ readBrowserPage: read }))
 vi.mock('../../src/services/browser/eval', async () => ({
-  ...await vi.importActual('../../src/services/browser/eval'), evalBrowserView: evaluate, waitMs: async () => {},
+  ...await vi.importActual('../../src/services/browser/eval'), evalBrowserView: evaluate, isEvalActBusy: busy, waitMs: async () => {},
 }))
 import { attachActionSnapshot, observeAfterClick, waitForNavigation } from '../../src/services/browser/engine/wait'
 import { rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
@@ -22,7 +22,35 @@ const prepare = () => {
 describe('点击成功但新页面快照超时', () => {
   const url = 'https://example.com'
   const pause = () => new Promise<never>(() => {})
-  afterEach(() => { read.mockReset(); vi.useRealTimers() })
+  afterEach(() => { read.mockReset(); busy.mockReset(); vi.useRealTimers() })
+
+  it('页面脚本仍占用队列时保留同一次读取，不让迟到的有效正文失效', async () => {
+    vi.useFakeTimers()
+    prepare()
+    busy.mockReturnValue(true)
+    read.mockImplementationOnce(() => new Promise(resolve => {
+      setTimeout(() => resolve({ url, snapshot: '- text "已加载"' }), 2800)
+    }))
+    const pending = observeAfterClick('observation', { ok: true }, url)
+    await vi.advanceTimersByTimeAsync(2900)
+    expect(await pending).toMatchObject({ ok: true, snapshot: '- text "已加载"', domChanged: true })
+    expect(read).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('脚本长期占线也有等待上限，仍至多补读一次', async () => {
+    vi.useFakeTimers()
+    prepare()
+    busy.mockReturnValue(true)
+    read.mockImplementation(pause)
+    const pending = observeAfterClick('observation', { ok: true }, url)
+    await vi.advanceTimersByTimeAsync(3900)
+    expect(read).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1700)
+    expect(await pending).toMatchObject({ snapshotStale: true, domChanged: false })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
 
   it('同一标签只补读一次，返回新正文，不重放动作或保留超时标记', async () => {
     vi.useFakeTimers()
@@ -52,6 +80,7 @@ describe('点击成功但新页面快照超时', () => {
   it.each(['switch', 'abort', 'newer', 'sensitive', 'failed'])('页面已变化、接管、敏感或动作失败时不补读 %s', async mode => {
     vi.useFakeTimers()
     prepare()
+    busy.mockReturnValue(true)
     const page = { url, title: '', snapshot: '另一份页面', refs: [] }
     if (mode === 'sensitive') rememberPageSnap('observation', { ...page, sensitive: true })
     const abort = new AbortController()

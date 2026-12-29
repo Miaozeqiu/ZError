@@ -1,7 +1,16 @@
 <template>
   <div v-if="needsModel || needsKey" class="setup-notice" role="status">
-    <span class="setup-icon" aria-hidden="true">
-      <Icon :icon="needsModel ? 'lucide:sparkles' : 'lucide:key-round'" width="18" height="18" />
+    <span class="setup-icon" :class="{ 'is-key': needsKey }" aria-hidden="true">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor">
+        <path v-if="needsModel" d="
+          M9.8 3.6c.6 0 1 .4 1.1 1 1 4.8 3 6.8 7.8 7.8a1.12 1.12 0 0 1 0 2.2
+          c-4.8 1-6.8 3-7.8 7.8a1.12 1.12 0 0 1-2.2 0c-1-4.8-3-6.8-7.8-7.8a1.12 1.12 0 0 1 0-2.2
+          c4.8-1 6.8-3 7.8-7.8.1-.6.5-1 1.1-1Z
+          M18.3 1.2a.7.7 0 0 1 1.4 0q.6 3 3.6 3.6a.7.7 0 0 1 0 1.4q-3 .6-3.6 3.6a.7.7 0 0 1-1.4 0q-.6-3-3.6-3.6a.7.7 0 0 1 0-1.4q3-.6 3.6-3.6Z" />
+        <path v-else fill-rule="evenodd" d="
+          M8.5 10.9a7.2 7.2 0 1 1 4.6 4.6l-2 2a1.5 1.5 0 0 1-1.06.44H8v1.56A1.5 1.5 0 0 1 6.5 21H5l-1 1H2.5a1 1 0 0 1-1-1v-2.48a2 2 0 0 1 .59-1.41Z
+          M19 7a2 2 0 1 0-4 0 2 2 0 1 0 4 0Z" />
+      </svg>
     </span>
     <div class="setup-copy">
       <strong v-if="needsModel">还没选择模型</strong>
@@ -61,8 +70,16 @@ function openKeySettings() {
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-  color: var(--action-color);
+  color: #3885ff;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.setup-icon.is-key {
+  color: #18b887;
+}
+
+.setup-icon svg {
+  filter: drop-shadow(0 3px 3px color-mix(in srgb, currentColor 22%, transparent));
 }
 
 .setup-copy {

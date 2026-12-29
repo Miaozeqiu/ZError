@@ -240,7 +240,15 @@ export const executeBrowserTool = async (input: {
       const dialog = await currentBrowserDialog(browserId).catch(() => null)
       input.signal?.throwIfAborted()
       if (current && current() !== id) return result
-      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(id, result, from, frame, input.signal, current)
+      if (dialog) return { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' }
+      const seen = await observeAfterClick(id, result, from, frame, input.signal, current)
+      // Only our own start page can attest a shortcut. A matching pathname
+      // on a remote origin or a stale tab URL is not sufficient.
+      const home = typeof location !== 'undefined' && from === location.origin + '/browser-home.html'
+      if (home && loop.url === from && !frame && seen.ok && seen.navigated && seen.snapshot) {
+        return { ...seen, localShortcut: true }
+      }
+      return seen
     },
     rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,
@@ -264,6 +272,7 @@ export const executeBrowserTool = async (input: {
       if (!session || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('请填写完整的 HTTP(S) 地址')
       if (browserIdsForChat(session).length >= 16) throw new Error('当前对话已达到 16 个标签')
       input.signal?.throwIfAborted()
+      const previous = session.browserId
       const tab = createChatBrowserTab(sessionId, { url: url.href, title: url.hostname })
       try {
         await ensureAgentBrowser(sessionId)
@@ -272,7 +281,11 @@ export const executeBrowserTool = async (input: {
         throw error
       }
       onNavigation?.()
-      return { ok: true, browser_id: tab.id, url: url.href, hint: '先读取新标签的页面。' }
+      const canReturn = previous && previous !== tab.id && browserIdsForChat(liveSession(sessionId)).includes(previous)
+      return {
+        ok: true, browser_id: tab.id, url: url.href, previous_browser_id: canReturn ? previous : undefined,
+        hint: canReturn ? '先读取新标签。查完参考资料后用 browser_select_tab 的 browser_id 传入 previous_browser_id 返回原页。' : '先读取新标签的页面。',
+      }
     },
   }
   return dispatchBrowserTool(toolCtx)

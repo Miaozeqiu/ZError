@@ -1,5 +1,7 @@
 import { coursePlanFor, coursePlanSummary } from '../../browser/coursePlan'
 import { browserControlRevision, userControlsBrowser } from '../../browser/control'
+import { browserCapabilities } from '../../browser/capabilities'
+import { isEvalActBusy } from '../../browser/eval'
 import { experienceHostForPage } from '../websiteRepository'
 import visibleDom from '../../browser/engine/visibleDom.inject.js?raw'
 import { ACCESS_DENIED_HINT, searchWindows } from '../../browser/engine/pageSnap'
@@ -94,10 +96,24 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         }
         if (interrupted()) return changed()
         if (!cached || canProbePage(cached)) {
-          await wait(200)
-          if (interrupted()) return changed()
+          // A timed-out queue entry never ran. Don't spend the only retry
+          // immediately behind the same outstanding evaluation. Check the
+          // local lock only, without sending any additional browser commands.
+          const pause = 200
+          const budget = timeout === 'queue' ? 4000 : pause
+          const until = Date.now() + budget
+          for (let elapsed = 0; elapsed < budget; elapsed += pause) {
+            await wait(pause)
+            if (interrupted() || cachedPageSnap(browserId) !== cached) return changed()
+            if (Date.now() >= until || !isEvalActBusy(browserId)) break
+          }
           const state = await getBrowserState(browserId).catch(() => null)
           if (interrupted() || state?.url !== url || cachedPageSnap(browserId) !== cached) return changed()
+          if (timeout === 'evaluation' && (await browserCapabilities()).renderPending) {
+            if (interrupted() || cachedPageSnap(browserId) !== cached) return changed()
+            const render = await callProtocol(browserId, 'render_pending', { url }).catch(() => null)
+            if (interrupted() || render?.requiresRefresh || cachedPageSnap(browserId) !== cached) return changed()
+          }
           snapshotRetry = timeout
           page = await readBrowserPage(browserId, { maxFrames: 8 })
           if (interrupted() || (page?.url && page.url !== url)) return changed()

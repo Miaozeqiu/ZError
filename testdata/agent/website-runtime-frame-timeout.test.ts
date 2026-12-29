@@ -5,6 +5,7 @@ import { runtimeBinding, runtimeFixture } from './fixtures/websiteRuntime'
 
 const api = vi.hoisted(() => ({
   binding: vi.fn(), documents: vi.fn(), wait: vi.fn(), save: vi.fn(), remove: vi.fn(), active: vi.fn(),
+  browserState: vi.fn(), capabilities: vi.fn(), protocol: vi.fn(),
 }))
 vi.mock('../../src/services/agent/websiteRepository', () => ({
   installedWebsiteRuntimeTool: api.binding, websiteRuntimeAuthorityActive: api.active, onWebsiteRepositoryChanged: () => () => {},
@@ -12,7 +13,9 @@ vi.mock('../../src/services/agent/websiteRepository', () => ({
 vi.mock('../../src/services/browser/documents', async original => ({
   ...await original<typeof import('../../src/services/browser/documents')>(), browserDocuments: api.documents,
 }))
-vi.mock('../../src/services/browser/appBrowser', () => ({ onAppBrowserClosed: () => () => {} }))
+vi.mock('../../src/services/browser/appBrowser', () => ({ onAppBrowserClosed: () => () => {}, getBrowserState: api.browserState }))
+vi.mock('../../src/services/browser/capabilities', () => ({ browserCapabilities: api.capabilities }))
+vi.mock('../../src/services/browser/protocol', () => ({ callProtocol: api.protocol }))
 vi.mock('../../src/services/agent/chatLogin', () => ({ requestChatLogin: vi.fn() }))
 vi.mock('../../src/services/security/secureStore', () => ({ redactNative: async (value: unknown) => value }))
 vi.mock('../../src/services/agent/agentPolicy', () => ({ getAgentPolicy: () => ({ permissionMode: 'default' }) }))
@@ -73,7 +76,31 @@ describe('WebView2 frame tree recovery', () => {
     vi.resetAllMocks()
     api.active.mockReturnValue(true)
     api.documents.mockResolvedValue({ documents: [document], blockedFrames: 0 })
+    api.capabilities.mockResolvedValue({ renderPending: false })
     api.wait.mockResolvedValue({ ok: false, reason: 'timeout' })
+  })
+
+  it.each([
+    [document.url, true], ['https://elsewhere.example/course', false],
+    [landed.url, false], ['about:blank', false], ['https://academy.example/login', false],
+  ] as const)('仅在原站原文档的只读重试中请求后台渲染 %s', async (url, allowed) => {
+    api.capabilities.mockResolvedValue({ renderPending:true })
+    api.browserState.mockResolvedValue({ url })
+    api.protocol.mockResolvedValue({ ok:true })
+    const test = readNine([1])
+    expect((await test.run()).ok).toBe(true)
+    expect(test.actions()).toEqual(Array(10).fill('query'))
+    if (allowed) expect(api.protocol).toHaveBeenCalledExactlyOnceWith('frame-tab','render_pending',{ url })
+    else expect(api.protocol).not.toHaveBeenCalled()
+  })
+
+  it('恢复渲染期间撤销权限，不继续查询或重放动作', async () => {
+    const { run, actions } = readNine([1])
+    api.capabilities.mockResolvedValue({ renderPending:true })
+    api.browserState.mockResolvedValue({ url:document.url })
+    api.protocol.mockImplementation(async () => { api.active.mockReturnValue(false); return { ok:true } })
+    expect((await run()).ok).toBe(false)
+    expect(actions()).toEqual(['query'])
   })
 
   it.each([
@@ -139,11 +166,13 @@ describe('WebView2 frame tree recovery', () => {
   })
 
   it('丢失脚本执行回执时不重发点击', async () => {
+    api.capabilities.mockResolvedValue({ renderPending:true })
     const { invoke, run, actions } = setup(true)
     invoke.mockRejectedValueOnce(new Error('浏览器文档操作失败 [Runtime.evaluate: timeout]'))
     expect(await run()).toMatchObject({ ok: false, reason: 'website_tool_timeout', workflowPending: true })
     expect(actions()).toEqual(['click'])
     expect(api.wait).not.toHaveBeenCalled()
+    expect(api.protocol).not.toHaveBeenCalled()
   })
 
   it('只读命令连续超时保留检查点并结束当前调用', async () => {

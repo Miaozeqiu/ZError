@@ -1,6 +1,7 @@
 import cheaptokensIcon from '../../assets/platforms/cheaptokens.svg?raw'
 import { isLoggedIn } from '../app/auth'
 import type { AIPlatform } from './configTypes'
+import { DEFAULT_MODEL_OUTPUT_TOKENS } from './contextBudget'
 
 export const ZE_DEFAULT_PLATFORM_ID = 'ze-default'
 export const ZE_AI_BASE_URL = 'https://webapi.zerrorai.com/ai/v1'
@@ -29,7 +30,12 @@ export function normalizeZEPlatform(platform: AIPlatform): AIPlatform {
   })
   return { ...platform, baseUrl: ZE_AI_BASE_URL, remoteBaseUrl: ZE_AI_BASE_URL, baseUrlOverride: undefined,
     apiKey: '', customHeaders: {}, apiProtocol: 'openai-chat', remoteApiProtocol: 'openai-chat', apiProtocolOverride: undefined,
-    models: (models.length ? models : createZEDefaultPlatform().models).map(model => ({ ...model, apiProtocol: 'openai-chat', jsCode: undefined })) }
+    models: (models.length ? models : createZEDefaultPlatform().models).map(model => ({
+      ...model, apiProtocol: 'openai-chat', jsCode: undefined,
+      // Older ZE catalogs and cached installations advertised the same 4K
+      // default for every model. Leave other providers and explicit limits alone.
+      maxTokens: model.maxTokens === 4096 && !model.contextWindow ? DEFAULT_MODEL_OUTPUT_TOKENS : model.maxTokens,
+    })) }
 }
 
 export const createZEDefaultPlatform = (): AIPlatform => ({
@@ -43,7 +49,7 @@ export const createZEDefaultPlatform = (): AIPlatform => ({
   isRemote: false,
   models: ZE_DEFAULT_MODELS.map(([modelId, displayName]) => ({
     id: `ze-default_${modelId}`, modelId, displayName, platformId: ZE_DEFAULT_PLATFORM_ID,
-    apiProtocol: 'openai-chat', category: 'text', maxTokens: 4096, temperature: 0.7, topP: 1,
+    apiProtocol: 'openai-chat', category: 'text', maxTokens: DEFAULT_MODEL_OUTPUT_TOKENS, temperature: 0.7, topP: 1,
     enabled: true, supportsTools: true, hasVision: false, isRemote: false,
   })),
   url: 'https://tiku.zerrorai.com',

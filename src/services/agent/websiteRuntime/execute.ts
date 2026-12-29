@@ -62,6 +62,7 @@ const commands: Record<WebsiteCommandName, { tool?: string; scoped?: boolean; mu
   'media.read': { scoped: true, mutates: false, schema: objectSchema(element, ['document', 'selector']) },
   'media.transcribe': { scoped: true, mutates: false, schema: objectSchema({ document, selector: string,
     sources: { type: 'array', minItems: 1, maxItems: 13, items: string }, language: { type: 'string', enum: ['auto', 'en', 'zh', 'ja'] },
+    dialogue: { type: 'boolean' },
   }, ['document', 'selector', 'sources', 'language']) },
   'media.wait': { scoped: true, mutates: false, schema: objectSchema({ ...element, until: { type: 'string', enum: ['ended', 'playing', 'paused'] }, timeoutMs: { type: 'integer', minimum: 1, maximum: 30000 } }, ['document', 'selector', 'until', 'timeoutMs']) },
   'media.play': { scoped: true, mutates: true, schema: objectSchema(element, ['document', 'selector']) },
@@ -100,7 +101,10 @@ export async function executeWebsitePackage(binding: InstalledWebsiteTool, input
   await verifyWebsiteRuntime(pinned.runtime)
   const resourceBytes = new Map<string, Uint8Array>()
   active()
-  const payload = JSON.stringify({ tool: pinned.tool.name, args: input, ...(resume ? { resume } : {}) })
+  // Optional API 2 extensions are advertised out of band. Older hosts reject
+  // unknown command arguments before a package can inspect a failure receipt.
+  const features = pinned.tool.commands.includes('media.transcribe') ? { mediaDialogue: true } : undefined
+  const payload = JSON.stringify({ tool: pinned.tool.name, args: input, features, ...(resume ? { resume } : {}) })
   const source = `${pinned.runtime.bundle.code}\n;const __websiteTask = ZErrorSitePackage.create(${payload}); (json => JSON.stringify(__websiteTask.next(JSON.parse(json))))`
   return withWebsiteSandbox(source, async next => {
     let requiresResumeRead = Boolean(resume), observed = false, mutated = false

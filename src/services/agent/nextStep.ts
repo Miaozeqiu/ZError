@@ -16,7 +16,8 @@ export const nextStep = (kind: NextStepKind, extra: { tool?: string; count?: num
   if (kind === 'repeat') {
     const tool = extra.tool || 'browser_click'
     const count = extra.count || 2
-    return `${tool} 用同一参数已经失败 ${count} 次。先核对错误与当前状态，使用最新成功快照重新定位；确认原因后换方法。操作可能已执行时先核对结果，不要直接再点。`
+    const retry = tool === 'browser_click' || tool === 'browser_click_text' ? '不要直接再点。' : '不要原样重试。'
+    return `${tool} 用同一参数已经失败 ${count} 次，本次未执行。${retry}先核对上次结果，使用最新成功快照重新定位，确认原因后换方法。`
   }
   if (kind === 'invoke-miss' || kind === 'empty-card' || kind === 'rows') {
     return '先读取最新页面快照，核对目标是否存在以及当前操作状态，再按用户目标选择可用工具；没有可行路径时说明具体阻塞。'

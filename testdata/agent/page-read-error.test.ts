@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
+import { invoke } from '@tauri-apps/api/core'
+import { evalBrowserView } from '../../src/services/browser/eval'
 import { handleNavTools } from '../../src/services/agent/tools/nav'
 import * as engine from '../../src/services/browser/engine'
 import { browserControlState } from '../../src/services/browser/control'
+import { browserCapabilities, type BrowserCapabilities } from '../../src/services/browser/capabilities'
 import { invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 // 只验证快照和页面通道，避免真实 Open 请求影响结果或测试耗时。
+vi.mock('@tauri-apps/api/core', async original => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(),
+}))
 vi.mock('../../src/services/agent/websiteRepository', () => ({
   experienceHostForPage: vi.fn(async () => 'example.com'),
 }))
 vi.mock('../../src/services/browser/siteGraph', () => ({ siteGraphAgentSnap: () => undefined }))
+vi.mock('../../src/services/browser/capabilities', () => ({ browserCapabilities: vi.fn(async () => ({ renderPending:false })) }))
 
 const base = () => ({
   name: 'browser_get_page', args: {}, browserId: 'tab', sessionId: 'session',
@@ -34,6 +41,53 @@ describe('只读快照超时', () => {
     expect(ctx.callProtocol).not.toHaveBeenCalled()
     expect(ctx.navigateBrowserView).not.toHaveBeenCalled()
     expect(ctx.reloadBrowserView).not.toHaveBeenCalled()
+  })
+  it.each(['released', 'busy', 'switched'])('同标签预读持续占线时，限时等候并只采纳新读结果 %s', async mode => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', globalThis)
+    const native = vi.mocked(invoke)
+    try {
+      const ctx = create()
+      const id = ctx.browserId
+      const read = () => evalBrowserView(id, 'document.title', { expectedEpoch: 1 })
+      const duration = mode === 'busy' ? 11_000 : 5800
+      native.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve('"预读"'), duration)))
+        .mockResolvedValue('"新读"')
+      const preview = read()
+      if (mode === 'switched') setTimeout(() => { ctx.currentBrowser = () => 'other' }, 3200)
+      ctx.wait.mockImplementation((ms: number) => new Promise(resolve => setTimeout(resolve, ms)))
+      ctx.readBrowserPage.mockImplementation(async () => {
+        try { return { url, snapshot: await read() } }
+        catch (error) { return { url, snapshot: '', refs: [], error: (error as Error).message } }
+      })
+      const attempt = handleNavTools(ctx)
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(await preview).toBe('预读')
+      const result = JSON.parse((await attempt)!)
+      if (mode === 'released') expect(result).toMatchObject({ snapshot: '新读', snapshotRetry: 'queue' })
+      if (mode === 'busy') expect(result).toMatchObject({ ok: false, reason: 'timeout', snapshotTimeout: 'queue' })
+      if (mode === 'switched') expect(result).toMatchObject({ ok: false, requiresRefresh: true })
+      expect(ctx.readBrowserPage).toHaveBeenCalledTimes(mode === 'switched' ? 1 : 2)
+      expect(native).toHaveBeenCalledTimes(mode === 'released' ? 2 : 1)
+      expect(ctx.navigateBrowserView).not.toHaveBeenCalled()
+    } finally {
+      native.mockReset()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+  it.each(['evaluation', 'changed', 'queue'])('后台标签仅在执行读取超时且页面未变时恢复渲染 %s', async mode => {
+    const ctx = create()
+    if (mode !== 'queue') vi.mocked(browserCapabilities).mockResolvedValueOnce({ renderPending: true } as BrowserCapabilities)
+    ctx.callProtocol.mockResolvedValue({ requiresRefresh: mode === 'changed' })
+    ctx.readBrowserPage.mockResolvedValueOnce(mode === 'queue' ? { ...failed, error: '页面正忙，eval 排队超时' } : failed)
+      .mockResolvedValue({ url, snapshot: '已就绪' })
+    const result = JSON.parse((await handleNavTools(ctx))!)
+    if (mode === 'queue') expect(ctx.callProtocol).not.toHaveBeenCalled()
+    else expect(ctx.callProtocol).toHaveBeenCalledExactlyOnceWith('tab', 'render_pending', { url })
+    if (mode === 'changed') expect(result.requiresRefresh).toBe(true)
+    else expect(result.snapshot).toBe('已就绪')
+    expect(ctx.readBrowserPage).toHaveBeenCalledTimes(mode === 'changed' ? 1 : 2)
   })
   it('第二次仍超时要报告失败，不能无限重读或使用旧快照', async () => {
     const ctx = create()

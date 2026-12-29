@@ -40,7 +40,9 @@ describe('下一轮上下文明细', () => {
     expect(empty.lastInput).toBeUndefined()
     const simple = estimateAgentContext(chat, '打开题库')
     const detailed = estimateAgentContext(chat, '详细分析')
-    expect(simple.limit - detailed.limit).toBe(12288)
+    expect(simple.outputReserve).toBe(8192)
+    expect(detailed.outputReserve).toBe(16384)
+    expect(simple.limit - detailed.limit).toBe(detailed.outputReserve - simple.outputReserve)
     const files = [{ kind: 'file' as const, fileName: '题库.pdf', filePath: '/tmp/test.pdf' }]
     const img = { ...picture('one').attachments![0], imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB' }
     const withFiles = estimateAgentContext(chat, '打开题库', [...files, img])

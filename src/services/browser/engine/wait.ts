@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { readBrowserPage } from '../appBrowser'
 import { browserCapabilities } from '../capabilities'
-import { asObject, evalBrowserView, evalBrowserViewInFrame, evalBrowserViewMainIdle, waitMs } from '../eval'
+import { asObject, evalBrowserView, evalBrowserViewInFrame, evalBrowserViewMainIdle, isEvalActBusy, waitMs } from '../eval'
 import { callProtocol } from '../protocol'
 import { probeOnBrowser } from './act'
 import {
@@ -22,6 +22,7 @@ const lastFocus = new Map<string, string>()
 
 const WAIT_POLL_MS = 150
 const WAIT_TIMEOUT_MS = 8000
+const MAX_ACTION_READ_MS = 4000
 const RESPONSE_LOOKBACK_MS = 8000
 
 const watched = new Set<string>()
@@ -383,21 +384,27 @@ export const attachActionSnapshot = async <T extends ActResult>(
   result: T,
   frame?: string,
   includeFrames = false,
+  canSettle?: () => boolean,
 ): Promise<T> => {
   const id = String(browserId || '').trim()
   if (!id) return result
   const gen = beginPageSnap(id)
   const prev = cachedPageSnap(id)
-  let timer = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const broad = result.requiresRefresh || includeFrames
-    const page = await Promise.race([
-      readBrowserPage(id, { frame: result.requiresRefresh ? undefined : frame,
-        acted: !broad, maxFrames: broad ? 8 : 2, gen }),
-      new Promise<null>((resolve) => {
-        timer = window.setTimeout(() => resolve(null), broad ? 4000 : actionSnapBudgetMs())
-      }),
-    ])
+    const read = readBrowserPage(id, { frame: result.requiresRefresh ? undefined : frame,
+      acted: !broad, maxFrames: broad ? 8 : 2, gen })
+    const within = (ms: number) => Promise.race([read, new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), ms)
+    })])
+    const budget = broad ? MAX_ACTION_READ_MS : actionSnapBudgetMs()
+    let page = await within(budget)
+    // An evaluate may still hold the tab's queue. Keep this generation
+    // alive instead of discarding it and queueing a read behind itself.
+    if (!page && budget < MAX_ACTION_READ_MS && canSettle?.() && isEvalActBusy(id)) {
+      page = await within(MAX_ACTION_READ_MS - budget)
+    }
     if (!page) {
       abandonPageSnap(id, gen)
       const changedPage = result.url && prev?.url && result.url !== prev.url
@@ -448,7 +455,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
       hint: [result.hint, '页面读取失败，缓存仅供参考；先 get_page 更新后再使用 ref。'].filter(Boolean).join(' '),
     }
   } finally {
-    if (timer) window.clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -544,15 +551,16 @@ export const observeAfterClick = async (
   }
   signal?.throwIfAborted()
   if (switched()) return result
-  let seen = await attachActionSnapshot(id, base, frame)
+  const samePage = () => Boolean(result.ok && result.dispatched !== false && !result.requiresRefresh && !frame
+    && !base.navigated && base.url === fromUrl && previous && previous.url === fromUrl
+    && !previous.sensitive && !previous.protectedSnapshot && !previous.captcha && !previous.httpStatus
+    && previous === cachedPageSnap(id) && !signal?.aborted && !switched())
+  let seen = await attachActionSnapshot(id, base, frame, false, samePage)
   signal?.throwIfAborted()
   if (switched()) return result
   // The click already ran. On a slow renderer, get one fresh observation
   // before the next action can replace this view. Never repeat the click.
-  if (result.ok && result.dispatched !== false && seen.snapshotStale && !seen.snapshotError
-    && !seen.requiresRefresh && !seen.navigated && !frame && previous?.url === fromUrl && seen.url === fromUrl
-    && !previous.sensitive && !previous.protectedSnapshot && !previous.captcha && !previous.httpStatus
-    && previous === cachedPageSnap(id)) {
+  if (seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh && !seen.navigated && seen.url === fromUrl && samePage()) {
     seen = await attachActionSnapshot(id, base)
     signal?.throwIfAborted()
     if (switched()) return result

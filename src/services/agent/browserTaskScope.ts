@@ -118,5 +118,8 @@ export function recoveryScope(history: readonly GoalInput[]) {
   if (history.length < 2) return ''
   const task = replayTask(history)
   if (!task || task.intent === 'unknown' || !task.targets?.length) return ''
-  return `本轮目标小节为 ${task.targets.join('、')}。除非用户要求对照或追加，只处理和汇报这些小节的结果，不附带旧范围的数据。`
+  // Different records may share a section number. Keep the user's own
+  // subject together with the latest selection, even after a correction.
+  const subject = task.focus ? `对象名称为 ${JSON.stringify(task.focus)}，按名称和小节同时匹配同一条记录。` : ''
+  return `本轮目标小节为 ${task.targets.join('、')}。${subject}除非用户要求对照或追加，只处理和汇报目标结果，不列其他对象或旧范围的数据。`
 }

@@ -9,6 +9,7 @@ export interface CompletionEvidence {
   reviewRequested?: boolean
   reviewObservationId?: string
   unattestedPopupRead?: boolean
+  unattestedClickRead?: boolean
   playing?: boolean
   watching?: boolean
   planTotal?: number
@@ -26,7 +27,12 @@ export function completionIssue(evidence: CompletionEvidence) {
   if (evidence.playing || evidence.watching) return incomplete('视频监控仍在运行，请继续核对任务或使用 watching。')
   if ((evidence.planTotal || 0) > 0 && !evidence.planComplete) return incomplete('当前课程计划仍有未完成条目，请核对计划范围。')
   if (evidence.packagePending && !evidence.reviewObservationId) return incomplete('网站工作流仍有待处理步骤，请使用当前仓库工具继续核对，或说明具体阻塞。')
-  if (evidence.reviewRequested && !evidence.reviewObservationId) return incomplete(evidence.unattestedPopupRead
-    ? '已读取新标签，但无法确认之前的点击仅触发了页面跳转。不要重复点击或反复读取。请报告已核实的内容和限制，用 browser_finish(status=blocked) 收尾。'
-    : '只读复核还缺少当前标签的新页面证据，请读取页面或仓库只读工具后反馈。')
+  if (evidence.reviewRequested && !evidence.reviewObservationId) {
+    if (evidence.unattestedPopupRead || evidence.unattestedClickRead) {
+      const reason = evidence.unattestedPopupRead ? '已读取新标签，但无法确认之前的点击仅触发了页面跳转。'
+        : '已读取当前页面，但无法核实之前点击的影响，重新读页也无法证明该操作只读。'
+      return incomplete(reason + '不要重复点击或反复读取。请报告已核实的内容和限制，用 browser_finish(status=blocked) 收尾。')
+    }
+    return incomplete('只读复核还缺少当前标签的新页面证据，请读取页面或仓库只读工具后反馈。')
+  }
 }

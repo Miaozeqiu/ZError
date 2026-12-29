@@ -62,6 +62,29 @@ it('只读限制不阻断明确的浏览请求，仍保留否定导航和含糊�
   ]) expect(browseTarget(goal, sites), goal).toBeUndefined()
 })
 
+it('口语化任务选择唯一的网站入口，不把禁止写入误解为禁止导航', () => {
+  const school = { name:'我的课堂', host:'academy.example' }
+  const sites = [school, { name:'我的项目', host:'tasks.example' }]
+  for (const goal of [
+    '帮我把我的课堂的作业做一下，先别交，我看下',
+    '帮我做下我的课堂《合成课程》的作业1，先别交，我看下，之前写过的别改。',
+    '帮我看看我的课堂的任务，草稿发我，别填到网页上，也别交。',
+    '帮我看下我的课堂《合成课程》的课程作业啥时候截止，具体有啥要求？先别填也别交。',
+    '帮我看下我的课堂的任务，先不要填写也不要交卷。',
+    '请在我的课堂完成今天的练习，不要提交',
+    '我的课堂的任务处理一下',
+  ]) expect(browseTarget(goal, sites), goal).toBe(school)
+  for (const goal of [
+    '帮我把我的课堂的作业做一下，先别进网站',
+    '帮我做下我的课堂的作业，不要打开页面，别交',
+    '帮我看看我的课堂，不要提交或打开我的项目',
+    '帮我看下我的课堂，先别填也别打开网站。',
+    '帮我看看我的课堂，别交也不要进入我的项目。',
+    '不要做我的课堂的练习', '我的课堂的练习不做完', '帮我把我的课堂和我的项目的任务做一下',
+    '介绍一下我的课堂的作业怎么做', '帮我做下我的课堂的作业 https://example.com/user',
+  ]) expect(browseTarget(goal, sites), goal).toBeUndefined()
+})
+
 it('只认唯一的站内静态非登录入口，空间和登录节点可共用同一根地址', () => {
   const root = 'https://i.chaoxing.com/'
   const login = { id: 'login', entryUrl: root }

@@ -387,6 +387,21 @@ it('CSS 快照保留可见名称，文字点击不会被额外 ref 或 selector 
   expect(io.approve).toHaveBeenCalledTimes(2)
 })
 
+it.each(['下次自动登录', '记住密码', 'Keep me signed in'])('登录偏好 %s 不接受错误的协议声明', async name => {
+  io.document.url = 'https://academy.example/login'
+  rememberPageRefs(browserId, [{
+    id: 'e7', role: 'checkbox', name, checked: false, locator: { by: 'css', value: '#remember' },
+  }])
+  const args = { ref: 'e7', checked: true, effect: 'accept_terms' }
+  for (const tool of ['browser_set_checked', 'browser_click']) {
+    const receipt = JSON.parse((await checkSubmission(input(tool, args)))!)
+    expect(receipt).toMatchObject({ ok: false, dispatched: false, reason: 'invalid' })
+    expect(receipt.error).toContain('可选登录偏好')
+  }
+  expect(io.approve).not.toHaveBeenCalled()
+  expect(await checkSubmission(input('browser_set_checked', { ref: 'e7', checked: true }))).toBeUndefined()
+})
+
 it('识别 U校园式登录协议，即使允许提交作业也必须由用户选择', async () => {
   io.policy.submit = 'allow'
   io.document.url = 'https://academy.example/portal/sso/login'

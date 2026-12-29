@@ -3,7 +3,7 @@ import { isReadOnlyBrowserScript } from './scriptEffect'
 import { createActionBatch } from './actionBatch'
 import { LiveOperationProof, type OperationDocument } from './operationEvidence'
 import { failedToolReceipt, receiptToolName } from './receipt'
-import { createReadProgress, createRepeatedRoundLimit, createSnapshotProgress } from './readProgress'
+import { createReadProgress, createRepeatedRoundLimit, createSnapshotProgress, siteBlockKey, siteStalled } from './readProgress'
 import { createRunTiming } from './runTiming'
 import { captureReviewClick, newTextHint, singleClickRef, type BrowserReadScope } from './clickReview'
 import { captureStationaryScroll } from './scrollReview'
@@ -444,15 +444,18 @@ export const createRunController = (input: {
         raw = JSON.stringify(result)
       }
       const siteTool = receiptToolName(call.name, result)
+      const stalled = !failed && !!siteTool && siteStalled(result)
+      if (stalled) result.result.noProgress = true
       if (progressRead) {
         if (failed || !browserId || browserId !== input.browserId() || run.needsObservation
           || run.operations.some(op => op.state === 'pending' || op.state === 'uncertain')) {
           progress.reset()
           readRounds.record(false)
         } else {
-          const period = progress.observe(call.name, object(call.arguments), result,
-            JSON.stringify([browserId, input.browserReadScope?.(browserId)]))
-          readRounds.record(Boolean(period && !result.result?.noProgress && !result.recovery))
+          const scope = JSON.stringify([browserId, input.browserReadScope?.(browserId)])
+          const period = progress.observe(call.name, object(call.arguments), result, scope)
+          readRounds.record(Boolean(period && !stalled && !result.recovery),
+            stalled && siteTool ? siteBlockKey(siteTool, result, scope) : '')
           if (period && !result.result?.noProgress && !result.recovery) {
             result.recovery = repeatedObservation(call.name, period,
               '连续三次得到相同结果。已有足够信息就直接回答，未读完则检查范围和翻页位置。仍需等待时使用页面事件，不要原样重复查询。')
@@ -471,17 +474,24 @@ export const createRunController = (input: {
             /^(not_found|ambiguous|disabled|covered|invalid|stale|verification_required)$/.test(result.reason || ''))
         // 模型请求仍需权限和持久化检查点。收到生成结果后，网页上没有需要另行核对的操作。
         if (generatesText) current.state = failed ? 'not_completed' : 'verified'
+        // Opening a local shortcut has a complete receipt once the target
+        // is visible. Resuming after credentials still needs a fresh read,
+        // but must not require a write receipt from the sign-in page.
+        else if (click && !failed && !internal && browserId === activeTab && result.localShortcut === true &&
+          result.ok === true && result.navigated === true && !result.busy && !result.snapshotStale && !result.snapshotError &&
+          !result.pageLoadTimedOut && typeof result.snapshot === 'string' && result.snapshot.trim() &&
+          /^https:\/\//i.test(result.url || '') && input.browserReadScope?.(browserId)?.url === result.url) current.state = 'verified'
         else current.state = failed ? (rejected ? 'not_completed' : 'uncertain') : 'dispatched'
       }
       // Count business-level stalls once per package invocation. Nested DOM
       // reads and checklist updates say nothing about the requested outcome.
-      if (!failed && siteTool && result.ok === true && result.result?.noProgress === true) {
+      if (stalled) {
         const count = (run.usage.noProgress || 0) + 1
         run.usage.noProgress = count
         result.recovery = {
           code: 'no_progress',
           hint: count > 1
-            ? '网站工具仍未推进任务。已有候选时核对标识，缺少信息就询问用户，否则说明具体阻塞。不要重复读取或手动重放工具内部操作。'
+            ? '网站工具仍未推进任务。先处理回执指出的前置条件，不要只换目标反复尝试。没有安全路径时用 browser_finish(status=blocked) 说明具体阻塞。不要重复读取或手动重放工具内部操作。'
             : '网站工具已执行，但目标尚未达成。按返回的候选或阻塞原因处理，不要重复原调用。',
         }
         raw = JSON.stringify(result)

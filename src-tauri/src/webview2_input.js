@@ -2,8 +2,21 @@
   const fail = reason => ({ reason });
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
   const label = el => compact(el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id=>el.ownerDocument.getElementById(id)?.textContent || '').join(' ').trim() || el.labels?.[0]?.textContent || el.getAttribute('placeholder') || el.textContent);
-  const role = el => el.getAttribute('role') || ({BUTTON:'button', A:'link', TEXTAREA:'textbox', SELECT:'combobox'}[el.tagName]) || (el.tagName === 'INPUT' ? ({checkbox:'checkbox',radio:'radio',button:'button',submit:'button'}[el.type] || 'textbox') : '');
+  const role = el => el.getAttribute('role')?.toLowerCase() || ({BUTTON:'button', A:'link', TEXTAREA:'textbox', SELECT:'combobox', H1:'heading', H2:'heading', H3:'heading', H4:'heading'}[el.tagName]) || (el.tagName === 'INPUT' ? ({checkbox:'checkbox',radio:'radio',button:'button',submit:'button',image:'button'}[el.type] || 'textbox') : '');
   const matches = (want, got) => loc.exact ? compact(want) === compact(got) : compact(got).includes(compact(want));
+  // Extra snapshot controls use the rendered label. Block siblings contribute
+  // a line break in innerText, but no separator at all in textContent.
+  const textMatches = el => {
+    const value = label(el);
+    if (matches(loc.value, value)) return true;
+    if (loc.by !== 'text' || !loc.exact) return false;
+    const caption = el.getAttribute('aria-label') || el.getAttribute('title');
+    if (caption) return matches(loc.value, caption);
+    // Avoid forcing layout for each element on large pages. Only a full
+    // rendered match is accepted, never the whitespace-free comparison.
+    return el.childElementCount > 0 && value.replace(/\s/g, '') === compact(loc.value).replace(/\s/g, '') &&
+      matches(loc.value, el.innerText);
+  };
   const docs = [];
   // This locator runs standalone in an isolated WebView2 world. Match the
   // rendered tree used by visibleDom.inject.js before assigning ordinals.
@@ -60,8 +73,8 @@
     let nodes;
     if (loc.by === 'css') nodes = [...doc.querySelectorAll(loc.value)];
     else {
-      nodes = [...doc.querySelectorAll(loc.by === 'role' ? 'button,a,input,textarea,select,[role]' : loc.by === 'label' ? 'input,textarea,select,[contenteditable]' : 'body *')].filter(el =>
-        loc.by === 'role' ? role(el) === loc.value && (!loc.name || matches(loc.name,label(el))) : matches(loc.value,label(el)));
+      nodes = [...doc.querySelectorAll(loc.by === 'role' ? 'button,a,input,textarea,select,h1,h2,h3,h4,[role]' : loc.by === 'label' ? 'input,textarea,select,[contenteditable]' : 'body *')].filter(el =>
+        loc.by === 'role' ? role(el) === loc.value && (!loc.name || matches(loc.name,label(el))) : textMatches(el));
       if (loc.by === 'text') nodes = nodes.filter(el => !nodes.some(child => child !== el && el.contains(child)));
     }
     pool.push(...nodes.filter(el => el.isConnected && (loc.fileInput
@@ -70,5 +83,11 @@
     if (pool.length > 512) return fail('ambiguous');
   }
   if (loc.nth > 0) return pool[loc.nth-1] || fail('not_found');
+  // A snapshot's full accessible name can also be a prefix of another
+  // control. Preserve explicit ordinals and never guess between equal names.
+  if (pool.length > 1 && loc.by === 'role' && loc.name && !loc.exact) {
+    const exact = pool.filter(el => label(el) === compact(loc.name));
+    if (exact.length === 1) return exact[0];
+  }
   return pool.length === 1 ? pool[0] : fail(pool.length ? 'ambiguous' : 'not_found');
 })
