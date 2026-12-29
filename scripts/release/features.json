@@ -147,7 +147,8 @@
       "id": "cli",
       "name": "CLI 协议、参数、持久化和任务等待",
       "tests": [
-        "testdata/cli/"
+        "testdata/cli/",
+        "testdata/release/fixture-model.test.ts"
       ]
     }
   ],

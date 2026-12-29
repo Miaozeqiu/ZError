@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { addFixtureModel } from './release/fixture-model.mjs';
 
 const binary = resolve(process.argv[2] || `src-tauri/target/debug/zerror-cli${process.platform === 'win32' ? '.exe' : ''}`);
 const sessions = new Set();
@@ -100,11 +101,10 @@ try {
   const invalid=await fetch(origin+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(5000)});
   assert.equal(invalid.status,400); checks.push('real question HTTP server startup, health and invalid request rejection');
 
-  const models = await call('models.list'); originalAgent = models.selectedAgentModel;
-  const next = await call('models.add', { name: `CLI fixture ${Date.now()}`, baseUrl: `${url}/v1`, apiKey: 'synthetic-cli-smoke-key', model: { modelId: 'cli-fixture', supportsTools: true } });
-  const platform = next.platforms.find(p => !models.platforms.some(old => old.id === p.id));
-  platformId = platform.id;
-  await call('models.select', { id: platform.models[0].id, role: 'agent' });
+  originalAgent = (await call('models.list')).selectedAgentModel;
+  const fixtureModel = await addFixtureModel(call, `${url}/v1`, 'cli-fixture');
+  platformId = fixtureModel.platformId;
+  await call('models.select', { id: fixtureModel.id, role: 'agent' });
   const done = await cli(['agent', 'run', 'CLI local integration check', '--wait', '--timeout', '25']);
   sessions.add(done.id);
   assert.ok(done.messages.some(m => m.content.includes('CLI_SMOKE_OK')));
