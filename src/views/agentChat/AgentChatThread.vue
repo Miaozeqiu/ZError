@@ -378,10 +378,11 @@
                 <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
                 <div v-if="message.status === 'done' && message.taskOutcome === 'incomplete'" class="chat-stopped" role="status">任务未全部完成，可继续处理</div>
                 <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'steer' ? '已按补充要求调整任务' : message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
-                <template v-if="message.error && hasTurnError(message)">
-                  <div class="chat-error">{{ message.error }}</div>
-                  <ModelResponseHint :message="message.error" />
-                </template>
+                <AgentChatError
+                  v-if="message.error && hasTurnError(message)"
+                  :message="message.error"
+                  @open-model="emit('open-model')"
+                />
               </div>
             </div>
             <div class="chat-thread-spacer" aria-hidden="true"></div>
@@ -425,7 +426,7 @@ import type { ImportTaskStep } from '../../services/app/importTasks'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
 import { parseOptions } from '../../utils/question/quizPractice'
 import UnifiedContextMenu from '../../components/ui/UnifiedContextMenu.vue'
-import ModelResponseHint from '../../components/ui/ModelResponseHint.vue'
+import AgentChatError from './AgentChatError.vue'
 import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
 import AgentQuizReview from './AgentQuizReview.vue'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
@@ -491,6 +492,7 @@ const emit = defineEmits<{
   'reveal-file': [filePath: string]
   quote: [text: string]
   ask: [text: string]
+  'open-model': []
   'hide-composer-menu': []
 }>()
 
@@ -1769,11 +1771,6 @@ button.activity-line.is-group-toggle {
 
 .write-more:hover {
   color: var(--color-success, #166534);
-}
-
-.chat-error {
-  font-size: 12px;
-  color: var(--color-error, #dc2626);
 }
 
 .chat-stopped {

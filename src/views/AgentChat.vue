@@ -23,6 +23,7 @@
           @reveal-file="revealInFileManager"
           @quote="onQuoteSelection"
           @ask="onAskSelection"
+          @open-model="openModelSelector()"
           @hide-composer-menu="composerCompRef?.hideContextMenu()"
         />
         <AgentChatComposer

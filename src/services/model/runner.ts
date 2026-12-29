@@ -1,6 +1,7 @@
 import { toolRegistry, validateToolCall, type ToolDefinition } from '../agent/core/tools'
 import { DEFAULT_RUN_LIMITS, RunBudgetError } from '../agent/core/run'
 import { isZEPlatform } from './builtinPlatforms'
+import { AGENT_MODEL_REQUIRED, PLATFORM_KEY_REQUIRED } from './setupErrors'
 import { createBuiltinProvider } from './providers'
 import { secureFetch } from '../security/secureFetch'
 import { redactNative } from '../security/secureStore'
@@ -247,7 +248,7 @@ export async function runTextModel(
       options?.useVisionModel
         ? '请先在模型设置里选择一个能看图的模型'
         : options?.useAgentModel
-          ? '请先在模型设置的 agent 里选择一个模型'
+          ? AGENT_MODEL_REQUIRED
           : '请先在设置里选择一个答题模型',
     )
   }
@@ -260,7 +261,7 @@ export async function runTextModel(
   }
   const apiKey = modelConfigManager.getPlatformApiKey(platform)
   if (!apiKey?.trim() && !isZEPlatform(platform)) {
-    throw new Error('当前平台还没有填写 API Key')
+    throw new Error(PLATFORM_KEY_REQUIRED)
   }
 
   const inputHasImage = Array.isArray(options?.userContent) && options.userContent.some((part: any) => part?.type === 'image_url')
