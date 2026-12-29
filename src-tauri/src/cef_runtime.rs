@@ -438,15 +438,12 @@ fn framework_binary(frameworks: &Path) -> PathBuf {
 }
 
 fn frameworks_beside_helper(path: &Path) -> Option<PathBuf> {
-  if !path.to_string_lossy().contains("Helper.app") {
+  let app = enclosing_app(path)?;
+  let name = app.file_name().and_then(|n| n.to_str()).unwrap_or("");
+  if !name.contains("Helper") {
     return None;
   }
-  path
-    .parent()
-    .and_then(|p| p.parent())
-    .and_then(|p| p.parent())
-    .and_then(|p| p.parent())
-    .map(Path::to_path_buf)
+  app.parent().map(Path::to_path_buf)
 }
 
 fn candidate_framework_dirs() -> Vec<PathBuf> {
@@ -654,4 +651,34 @@ pub fn ensure(app: &tauri::AppHandle) -> Result<(), String> {
   static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
   let _g = LOCK.get_or_init(|| Mutex::new(())).lock().map_err(|e| e.to_string())?;
   initialize_browser_process(app)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::frameworks_beside_helper;
+  use std::path::Path;
+
+  #[test]
+  fn resolves_frameworks_for_all_helper_bundles() {
+    let expected = Some(Path::new("/Applications/ZError.app/Contents/Frameworks").to_path_buf());
+    for helper in [
+      "ZError Helper",
+      "ZError Helper (Renderer)",
+      "ZError Helper (GPU)",
+      "ZError Helper (Plugin)",
+    ] {
+      let exe = format!(
+        "/Applications/ZError.app/Contents/Frameworks/{helper}.app/Contents/MacOS/{helper}"
+      );
+      assert_eq!(frameworks_beside_helper(Path::new(&exe)), expected, "{helper}");
+    }
+  }
+
+  #[test]
+  fn ignores_non_helper_app_bundle() {
+    assert_eq!(
+      frameworks_beside_helper(Path::new("/Applications/ZError.app/Contents/MacOS/zerror")),
+      None
+    );
+  }
 }
