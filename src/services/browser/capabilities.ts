@@ -3,8 +3,11 @@ import { invoke } from '@tauri-apps/api/core'
 export type BrowserCapabilities = {
   secureFill: boolean
   secureFillInFrames: boolean
+  secureLoginFrame?: boolean
   audioMute: boolean
   snapshotViaScript: boolean
+  scriptFrameIdentities?: boolean
+  renderPending?: boolean
   pageScriptActions: boolean
   cdpInput: boolean
   nativeGtkInput: boolean
@@ -20,8 +23,11 @@ export const browserCapabilities = async (): Promise<BrowserCapabilities> => {
   const capabilities = {
     secureFill: raw?.secureFill === true,
     secureFillInFrames: raw?.secureFillInFrames === true,
+    ...(raw?.secureLoginFrame === true ? { secureLoginFrame: true } : {}),
     audioMute: raw?.audioMute === true,
     snapshotViaScript: raw?.snapshotViaScript === true,
+    scriptFrameIdentities: raw?.scriptFrameIdentities === true,
+    ...(raw?.renderPending === true ? { renderPending: true } : {}),
     pageScriptActions: raw?.pageScriptActions === true,
     cdpInput: raw?.cdpInput === true,
     nativeGtkInput: raw?.nativeGtkInput === true,

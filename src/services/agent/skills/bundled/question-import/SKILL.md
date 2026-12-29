@@ -10,7 +10,7 @@ metadata:
 
 用户明确要求导入、识别、收录或从文件提取题目时使用。有附件时，“导入下”就是导入附件，默认保存到本地题库。Agent 自行选择脚本或分批工具，根据上下文和题库结构确定或创建文件夹，不要求用户补充位置。详细步骤见 [references/workflow.md](references/workflow.md)。
 
-- 读文件：`get_file_info` → 分段 `read_range`
+- 先用 `get_file_info` 查看文件。返回 `ready_import` 且用户要整份导入本地时，核对样本和数量后直接 `save_questions(result_id, folder_id)`。否则用 `read_range` 分段读取。
 - 脚本解析：先看样本，再 `run_file_script` 返回结果引用；核对后 `save_questions(result_id)`
 - 模板复用：`list_import_templates` 查看结构说明，再 `run_file_script(template_id)`；需要看代码用 `read_import_template`
 - 文件概况会附带少量适用模板；脚本与模板工具一次解锁。用户明确要求保存算法时，调用 `save_import_template(result_id)`，支持当前对话的历史成功结果；不需要重新入库。仅解析成功不能声称模板已保存。

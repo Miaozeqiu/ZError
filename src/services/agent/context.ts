@@ -1,13 +1,14 @@
 import { browserWorkflowForTurn } from './prompts'
-import { promptTopics } from './promptScope'
+import { turnPromptScope } from './promptScope'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { getActiveAgentProfile } from './agentProfiles'
 import { modelAgentTools } from './toolDiscovery'
+import { installedWebsiteRuntimeTool } from './websiteRepository'
 import { useSettings } from '../app/settings'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { peekAppBrowserUrl } from '../browser/appBrowser'
 import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
-import { recoveryMode } from './taskGoals'
+import { goalTextFrom, recoveryMode } from './taskGoals'
 import { isImageAttachment } from './folderTokens'
 import { estimateImageTokens } from '../model/imageBudget'
 import { replayAsBackground } from '../model/replayState'
@@ -67,19 +68,21 @@ export const estimateAgentContext = (
   const browserUrl = peekAppBrowserUrl(session?.browserId || '')
   const available = availableAgentTools(assembleAgentTools(browserUrl), useSettings().settings.search)
   const attachments = Array.isArray(pending) ? pending : []
-  const tools = modelAgentTools(available, session, { content: draftText, attachments })
-  const latest = session?.messages.at(-1)
-  const workflow = session?.browserId && !sameBrowser
-    ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [])
-    : ''
   const messages = session?.messages || []
   const recovery = turnRecovery(messages, recoveryMode(draftText))
+  const taskText = goalTextFrom([...recovery.goalHistory, { content: draftText }])
+  const tools = modelAgentTools(available, session, { content: taskText, attachments }, installedWebsiteRuntimeTool, browserUrl, modelHasVision(model))
+  const latest = session?.messages.at(-1)
+  const workflow = session?.browserId && !sameBrowser
+    ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [],
+      { url: browserUrl, text: taskText, hasAttachments: Boolean(attachments.length) })
+    : ''
   const summaryText = contextSummaryPrompt(summary)
   const summaryTokens = estimateTextTokens(summaryText)
   const system = turnSystemContext({
-    topics: promptTopics(draftText, session, attachments, recovery.recovery?.goalMessageId),
-    catalog: getEnabledSkillCatalog(), overlay: (getActiveAgentProfile()?.systemOverlay || '').trim(),
-    platforms, summary: summaryText, recovery: recoveryPrompt(recovery, messages, kept), environment: '',
+    ...turnPromptScope(taskText, session, attachments, getEnabledSkillCatalog(), browserUrl),
+    overlay: (getActiveAgentProfile()?.systemOverlay || '').trim(),
+    platforms, summary: summaryText, recovery: recoveryPrompt(recovery, kept), environment: '',
   })
   const systemTokens = estimateContextTokens({ role: 'system', content: system }) - summaryTokens
   const live = sameBrowser ? sample.live + (sample.browserPrefix || 0) : estimateTextTokens(workflow + (session?.browserId ? browserUrl : ''))

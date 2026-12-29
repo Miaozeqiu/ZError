@@ -1,5 +1,6 @@
 //! documents implementation; the parent module preserves the public facade.
 use super::*;
+mod word_html;
 
 /// 读取文本文件内容（用于算法运行时提供原始文本输入）
 #[tauri::command]
@@ -229,6 +230,9 @@ pub(super) fn read_doc_paragraphs(path: &str) -> Result<Vec<String>, String> {
 }
 
 pub(super) fn doc_from_bytes(data: Vec<u8>) -> Result<Vec<String>, String> {
+    if let Some(paragraphs) = word_html::paragraphs(&data)? {
+        return Ok(paragraphs);
+    }
     let mut paras: Vec<String> = Vec::new();
     let sample_len = data.len().min(512);
     let sample = String::from_utf8_lossy(&data[..sample_len]).to_string();

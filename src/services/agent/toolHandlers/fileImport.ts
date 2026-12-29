@@ -3,7 +3,10 @@ import { fileExtOf } from '../../../utils/ui/fileKind'
 import { selectedDocument } from '../attachmentGrants'
 import type { ChatToolHandler } from '../toolContext'
 import { inspectLocalFile, readLocalFileDocument, readLocalFileRange } from '../import'
-import { directImportKey, existingQuestionBatch, restoreImportJournal, saveImportJournal, compactQuestionImport, questionImportResult, stageQuestionBatch, stageQuestionImport, validateImportQuestions } from '../questionImport'
+import {
+  directImportKey, existingQuestionBatch, restoreImportJournal, saveImportJournal, compactQuestionImport,
+  questionImportResult, stageQuestionBatch, stageQuestionImport, validateImportQuestions, stageNumberedWord, importRowAt,
+} from '../questionImport'
 import { saveQuestions } from '../quizTools'
 import { resolveWriteFolder } from '../toolShared'
 import { isNativeSecureStore } from '../../security/secureStore'
@@ -11,12 +14,16 @@ import { isNativeSecureStore } from '../../security/secureStore'
 export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
   get_file_info: async ({ args, ctx }) => {
     const path = selectedDocument(args, ctx)
-    const info = await inspectLocalFile(path)
+    const info = await inspectLocalFile(path, async questions => {
+      if (ctx.checkpointImport && isNativeSecureStore()) await restoreImportJournal()
+      ctx.abort.throwIfAborted()
+      return stageNumberedWord(ctx.sessionId, ctx.importGoalId || ctx.assistantId, path.fileId, questions)
+    })
     const templates = await listImportTemplates(fileExtOf(info.fileName))
     return JSON.stringify({...info, file_id: path.fileId, import_templates: {
       total: templates.length,
       templates: templates.slice(0, 5).map(({id,name,description,extensions}) => ({id,name,description:description.slice(0,180),extensions})),
-      next: templates.length ? '结合文件样本判断适用排版，匹配时直接 run_file_script(template_id) 试跑；预览不符可改写脚本或分批识题。更多模板用 list_import_templates。' : '没有该文件类型的已保存模板，可自主选择新脚本或分批识题。',
+      next: info.ready_import ? undefined : templates.length ? '结合文件样本判断适用排版，匹配时直接 run_file_script(template_id) 试跑；预览不符可改写脚本或分批识题。更多模板用 list_import_templates。' : '没有该文件类型的已保存模板，可自主选择新脚本或分批识题。',
     }})
   },
   read_range: async ({ args, ctx }) => JSON.stringify(await readLocalFileRange(selectedDocument(args, ctx), args.start, args.end, args.offset ?? 0)),
@@ -101,7 +108,8 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
     try {
       if (previous < total) await checkpoint(previous)
       const result = await saveQuestions(staged.questions.slice(previous), folder.id, subjectId, {
-        batch: { id, offset: previous },
+        importRow: index => importRowAt(staged, previous + index),
+        documentChunks: durable && !batchOriginals,
         fromDocument: item => batchOriginals ? batchOriginals.has(item) : true,
         signal: ctx.abort, onSaved: questionId => { questionIds.push(questionId) },
       })

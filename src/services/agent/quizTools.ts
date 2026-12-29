@@ -143,28 +143,42 @@ export async function resolveQuizCards(raw: unknown, folderId?: number) {
 
 export const saveQuestions = async (items: ExtractedQuestion[], folderId: number, subjectId?: number, control?: {
   signal?: AbortSignal
-  batch?: { id: string; offset: number }
+  importRow?: (index: number) => { batch: string; position: number }
+  documentChunks?: boolean
   fromDocument?: (item: ExtractedQuestion) => boolean
   onSaved?: (id: number) => void
 }) => {
   let error: string | undefined
   let warning: string | undefined
   const created: { id: number; item: ExtractedQuestion }[] = []
-  for (const item of items) {
+  const fields = (item: ExtractedQuestion) => ({
+    content: item.question, options: item.options || '', answer: item.answer,
+    question_type: normalizeType(item.question_type),
+    importance: item.importance, mastery: item.mastery, difficulty: item.difficulty,
+  })
+  while (created.length < items.length) {
     try {
       control?.signal?.throwIfAborted()
+      const offset = created.length
+      const importRow = control?.importRow
+      if (control?.documentChunks && importRow) {
+        const chunk = items.slice(offset, offset + 100)
+        const ids = await databaseService.addDocumentQuestions(folderId,
+          chunk.map((item, i) => ({ ...fields(item), importRow: importRow(offset + i) })))
+        if (ids.length !== chunk.length) throw new Error('题目写入回执不完整，请用原批次续传')
+        ids.forEach((id, i) => {
+          created.push({ id, item: chunk[i]! })
+          control.onSaved?.(id)
+        })
+        continue
+      }
+      const item = items[offset]!
       const question = await databaseService.addQuestion({
-        ...(control?.batch ? { importRow: { batch: control.batch.id, position: control.batch.offset + created.length } } : {}),
-        content: item.question,
-        options: item.options || '',
-        answer: item.answer,
-        question_type: normalizeType(item.question_type),
+        ...fields(item),
+        ...(importRow ? { importRow: importRow(offset) } : {}),
         folderId,
         // 原文允许无答案，生成题继续使用原生层的 AI 空答案校验。
         isAi: control?.fromDocument?.(item) ? 0 : 1,
-        importance: item.importance,
-        mastery: item.mastery,
-        difficulty: item.difficulty,
       })
       created.push({ id: question.id, item })
       // 写入成功立即记下 Id，即使后续取消或图谱关联失败，也不能重复插入。

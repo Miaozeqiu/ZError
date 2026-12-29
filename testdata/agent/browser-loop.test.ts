@@ -44,6 +44,18 @@ describe('browser task intent', () => {
     expect(focusFromText('帮我刷完《成衣工艺学》')).toBe('成衣工艺学')
     expect(focusFromText('把高等数学作业写了')).toBe('高等数学')
     expect(focusFromText('刷课')).toBeUndefined()
+    expect(focusFromText('帮我完成下云港与灯塔的章节任务')).toBe('云港与灯塔')
+    expect(focusFromText('查看历史记录')).toBeUndefined()
+    expect(focusFromText('只看这门课的作业')).toBeUndefined()
+  })
+
+  it('网页提示不把普通标题指定成课程，也不把查看升级为写入或播放', () => {
+    const input = { url: 'https://example.test/', sessionId: 'a' }
+    rememberBrowserTaskIntent('a', '打开《迁移指南》')
+    expect(formatBrowserLiveContext(input)).not.toMatch(/课=|刷课|写作业/)
+    rememberBrowserTaskIntent('a', '只看《晨曦》的作业，不提交')
+    expect(formatBrowserLiveContext(input)).toContain('晨曦')
+    expect(formatBrowserLiveContext(input)).not.toMatch(/写作业|刷课/)
   })
 
   it('不把上一次作业意图漏到新会话', () => {
@@ -123,25 +135,32 @@ describe('browser page loop', () => {
     expect(shouldAttachLiveRefs(login, false)).toBe(true)
     expect(shouldAttachLiveRefs('https://www.zjooc.cn/login', false)).toBe(true)
     expect(shouldAttachLiveRefs(player, true)).toBe(true)
+    const control = (id: string, role: string, name: string) => ({ id, role, name, locator: { by: 'css' as const, value: '#' + id } })
     const slim = formatSlimRefs([
-      { id: 'e1', role: 'textbox', name: '手机号' },
-      { id: 'e2', role: 'textbox', name: '密码' },
-      { id: 'e3', role: 'button', name: '登录' },
-      { id: 'e4', role: 'heading', name: '欢迎' },
-      { id: 'e5', role: 'button', name: '下一页', disabled: true },
+      control('e1', 'textbox', '手机号'),
+      control('e2', 'textbox', '密码'),
+      control('e3', 'button', '登录'),
+      control('e4', 'heading', '欢迎'),
+      { ...control('e5', 'button', '下一页'), disabled: true },
     ], 12)
     expect(slim).toContain('【页面控件】')
     expect(slim).toContain('e1:textbox「手机号」')
     expect(slim).toContain('e3:button「登录」')
     expect(slim).not.toContain('heading')
     expect(slim).not.toContain('e5')
-    expect(slim).toMatch(/browser_find/)
+    expect(slim).not.toContain('browser_find')
+    const capped = formatSlimRefs([
+      control('e1', 'button', '第一项'),
+      control('e2', 'button', '第二项'),
+    ], 1)
+    expect(capped).toContain('browser_find')
+    expect(capped).not.toContain('第二项')
     const live = formatBrowserLiveContext({
       url: login,
       sessionId: 's',
       refs: [
-        { id: 'e1', role: 'textbox', name: '用户名' },
-        { id: 'e2', role: 'button', name: '登录' },
+        control('e1', 'textbox', '用户名'),
+        control('e2', 'button', '登录'),
       ],
     })
     expect(live).toContain('【页面控件】')
@@ -149,7 +168,7 @@ describe('browser page loop', () => {
     const scoped = formatBrowserLiveContext({
       url: login,
       sessionId: 's',
-      refs: [{ id: 'e1', role: 'textbox', name: '用户名' }],
+      refs: [control('e1', 'textbox', '用户名')],
       preferSiteTools: true,
     })
     expect(scoped).toContain('直接使用对应站点工具')
@@ -163,7 +182,7 @@ describe('browser page loop', () => {
     const blocked = formatBrowserLiveContext({
       url: player,
       sessionId: 's',
-      refs: [{ id: 'e9', role: 'button', name: '播放' }],
+      refs: [control('e9', 'button', '播放')],
     })
     expect(blocked).toContain('【页面控件】')
     expect(blocked).toContain('e9:button')

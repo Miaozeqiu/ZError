@@ -20,7 +20,6 @@ import {
 } from '../browser/appBrowser'
 import { captchaScreenshotHint, collectPageCaptchaHits, materializeCaptchaImages } from '../browser/captchaImages'
 import { asObject, evalBrowserFrames, evalBrowserViewMain, isCefEngine, isEvalActBusy, waitMs } from '../browser/eval'
-import { notePageProbe, resetPageProbe } from './pageProbe'
 
 import {
   actOnBrowser,
@@ -87,12 +86,12 @@ const typedResult = (
   missHint = '',
 ) => {
   const body = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
-  if (raw == null) return JSON.stringify({ ok: false, error: '填写没有回执，再填一次', filled: false })
+  if (raw == null) return JSON.stringify({ ok: false, reason: 'unstable', error: '未收到填写回执，请先核对原输入框。', filled: false })
   if (body.ok === false) {
     return JSON.stringify({
       ...body,
       filled: false,
-      hint: missHint || (body.hint ? String(body.hint) : undefined),
+      hint: body.dispatched === true ? '请在原页面核实填写结果，不要重复填写。' : missHint || (body.hint ? String(body.hint) : undefined),
     })
   }
   const password = Boolean(check?.password || body.password)
@@ -159,6 +158,7 @@ const liveHref = async (browserId: string) => {
 }
 
 export const executeBrowserTool = async (input: {
+  excluded?: import('./clickExclusion').ClickExclusion
   name: string
   signal?: AbortSignal
   currentBrowser?: () => string
@@ -218,21 +218,37 @@ export const executeBrowserTool = async (input: {
   }
 
   const toolCtx = {
-    name, args, browserId, sessionId, signal: input.signal, wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
+    name, args, browserId, sessionId, signal: input.signal, currentBrowser: input.currentBrowser,
+    wait, role, loop, policy, failWithCard, platformTool: null, onNavigation,
     authorizeCheck: async (item: Record<string, unknown>, url: string) => {
       const { checkSubmission } = await import('./submitPolicy')
       const rejected = await checkSubmission({ ...input, args: item, url })
       return rejected ? JSON.parse(rejected) : undefined
     },
-    currentUrl, graphUrlOf, liveHref, nativeNavigation, resetPageProbe,
-    notePageProbe, readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
+    currentUrl, graphUrlOf, liveHref, nativeNavigation,
+    readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
     graphNodeId, siteGraphNodeForUrl, navigation: siteNavigationFor(loop.url),
     browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,
     resolveRefLocator, actOnBrowser, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, asObject,
-    observeAfterClick: async (...params: Parameters<typeof observeAfterClick>) => {
+    observeAfterClick: async (id: string, result: Parameters<typeof observeAfterClick>[1], from: string, frame?: string) => {
+      // Only clicks have a controller that verifies popup ownership and
+      // requires an observation on the new tab. Never replay the action.
+      const current = name === 'browser_click' || name === 'browser_click_text' ? input.currentBrowser : undefined
+      input.signal?.throwIfAborted()
+      if (current && current() !== id) return result
       const dialog = await currentBrowserDialog(browserId).catch(() => null)
-      return dialog ? { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' } : observeAfterClick(...params)
+      input.signal?.throwIfAborted()
+      if (current && current() !== id) return result
+      if (dialog) return { ok: true, dialog, hint: '网页打开了对话框，请用 browser_dialog 处理。' }
+      const seen = await observeAfterClick(id, result, from, frame, input.signal, current)
+      // Only our own start page can attest a shortcut. A matching pathname
+      // on a remote origin or a stale tab URL is not sufficient.
+      const home = typeof location !== 'undefined' && from === location.origin + '/browser-home.html'
+      if (home && loop.url === from && !frame && seen.ok && seen.navigated && seen.snapshot) {
+        return { ...seen, localShortcut: true }
+      }
+      return seen
     },
     rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,
@@ -256,6 +272,7 @@ export const executeBrowserTool = async (input: {
       if (!session || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('请填写完整的 HTTP(S) 地址')
       if (browserIdsForChat(session).length >= 16) throw new Error('当前对话已达到 16 个标签')
       input.signal?.throwIfAborted()
+      const previous = session.browserId
       const tab = createChatBrowserTab(sessionId, { url: url.href, title: url.hostname })
       try {
         await ensureAgentBrowser(sessionId)
@@ -264,7 +281,11 @@ export const executeBrowserTool = async (input: {
         throw error
       }
       onNavigation?.()
-      return { ok: true, browser_id: tab.id, url: url.href, hint: '先读取新标签的页面。' }
+      const canReturn = previous && previous !== tab.id && browserIdsForChat(liveSession(sessionId)).includes(previous)
+      return {
+        ok: true, browser_id: tab.id, url: url.href, previous_browser_id: canReturn ? previous : undefined,
+        hint: canReturn ? '先读取新标签。查完参考资料后用 browser_select_tab 的 browser_id 传入 previous_browser_id 返回原页。' : '先读取新标签的页面。',
+      }
     },
   }
   return dispatchBrowserTool(toolCtx)

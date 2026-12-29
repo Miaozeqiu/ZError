@@ -61,6 +61,20 @@
   },
   {
     "input": "{\"same\":false}",
+    "fails": false,
+    "answerInvalid": true
+  },
+  {
+    "input": "{\"same\":true,\"matched_id\":1139}",
+    "fails": false,
+    "answerInvalid": true
+  },
+  {
+    "input": "{\"answer\":\"正确\"}",
+    "fails": false
+  },
+  {
+    "input": "{\"answer\":\"错误\"}",
     "fails": false
   },
   {

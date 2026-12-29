@@ -3,18 +3,25 @@ import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
-import { onAppBrowserClosed } from '../../browser/appBrowser'
-import { browserDocuments } from '../../browser/documents'
+import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
+import { browserCapabilities } from '../../browser/capabilities'
+import { callProtocol } from '../../browser/protocol'
+import { browserDocuments, sameBrowserDocument, type BrowserDocument } from '../../browser/documents'
 import { watch } from 'vue'
 import { redactNative } from '../../security/secureStore'
 import { executeWebsitePackage, type WebsiteHost } from './execute'
 import { waitForWebsitePage } from './pageEvents'
-import { WEBSITE_TOOL_TIMEOUT_MS } from './protocol'
+import { WEBSITE_TOOL_TIMEOUT_MS, websiteUrlInScope, type WebsiteCommandName } from './protocol'
 import { scopedWebsiteHost } from './scopedHost'
 import { websiteCheckpoints, sameWorkflowInput, type WebsiteCheckpoint } from './checkpoints'
 import { validateWebsiteRuntime, verifyWebsiteRuntime } from './protocol'
 
 const activeInvocations = new Map<string, { background: boolean; control: AbortController; finished: Promise<void> }>()
+const restoreDelays = [200, 400, 800, 1500, 2500, 4000, 5000, 6000, 7000, 8000]
+const retryableReads = new Set<WebsiteCommandName>(['document.list', 'document.frames', 'document.query', 'document.value', 'document.compare', 'media.read'])
+const isDocumentTimeout = (error: unknown) =>
+  /^(?:浏览器文档操作失败 )?\[(?:Page\.(?:getFrameTree|createIsolatedWorld)|DOM\.(?:getFrameOwner|describeNode)|Runtime\.evaluate): timeout\]$/
+    .test(error instanceof Error ? error.message : String(error))
 export async function executeInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToolContext, browserId: string, options: { background?: boolean } = {}) {
   // A tab can belong to a parent chat and a subagent. They still share one document.
   const key = browserId
@@ -69,10 +76,12 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
   const stopSelection = watch(() => ctx.browserId(), revoke, { flush: 'sync' })
   let remaining = WEBSITE_TOOL_TIMEOUT_MS, started = performance.now()
   let deadline: ReturnType<typeof setTimeout> | undefined
+  const timeoutError = new Error('网站工具超过单次执行时间限制')
+  const frameTimeout = new Error('读取网页文档超时。请保留当前页面，先核对上次操作，不要重复执行。')
   const resume = () => {
     if (scope.signal.aborted) return
     started = performance.now()
-    deadline = setTimeout(() => scope.abort(new Error('网站工具超过单次执行时间限制')), Math.max(0, remaining))
+    deadline = setTimeout(() => scope.abort(timeoutError), Math.max(0, remaining))
   }
   const pause = () => { clearTimeout(deadline); remaining -= performance.now() - started }
   resume()
@@ -87,28 +96,105 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     let state = saved?.state
     let writes = 0
     let initialDocument = true
+    let currentDocuments: BrowserDocument[] = []
+    // A scope check after navigation and a package read share the first retry.
+    // Only a long query sequence with new visible rows can earn one more, on that document.
+    let retries = 0
+    let progressDocument: BrowserDocument | undefined
+    const visibleRows = new Set<string>()
+    const clearProgress = () => { visibleRows.clear(); progressDocument = undefined }
+    const inCurrentDocument = (expected: BrowserDocument) => currentDocuments.some(doc => sameBrowserDocument(doc, expected))
+    const withDocumentRecovery = async <T>(command: WebsiteCommandName, execute: () => Promise<T>, target?: BrowserDocument): Promise<T> => {
+      for (;;) {
+        try { return await execute() }
+        catch (error) {
+          scope.signal.throwIfAborted()
+          if (!isDocumentTimeout(error)) throw error
+          // A CDP method name alone never makes a call safe to repeat.
+          const progressed = command === 'document.query' && target && progressDocument
+            && sameBrowserDocument(target, progressDocument) && visibleRows.size >= 3
+          if (!retryableReads.has(command) || retries >= 2 || (retries === 1 && !progressed)) throw frameTimeout
+          retries++
+          clearProgress()
+          await waitForWebsitePage(browserId, scope.signal, 750)
+          revoke()
+          scope.signal.throwIfAborted()
+          // A hidden WebView2 renderer can stop responding even though the
+          // native tab still knows its URL. Use the existing guarded render
+          // lease inside the read retry, never replay input or reload a tab.
+          if ((await browserCapabilities()).renderPending) {
+            const page = await getBrowserState(browserId).catch(() => null)
+            revoke()
+            scope.signal.throwIfAborted()
+            if (page?.url && websiteUrlInScope(page.url, pinned.host) &&
+              (!target || currentDocuments[0]?.url === page.url) && !/\/login/i.test(page.url)) {
+              await callProtocol(browserId, 'render_pending', { url: page.url }).catch(() => null)
+              revoke()
+              scope.signal.throwIfAborted()
+            }
+          }
+          if (target) {
+            // A load event wakes us up, but cannot prove the old target is still in scope.
+            const fresh = await browserDocuments(browserId, pinned.host).catch(error => {
+              throw isDocumentTimeout(error) ? frameTimeout : error
+            })
+            revoke()
+            scope.signal.throwIfAborted()
+            if (!websiteUrlInScope(fresh.documents[0].url, pinned.host)) throw new Error('网页已离开网站工具的域名范围，请重新核对')
+            if (!fresh.documents.some(doc => sameBrowserDocument(doc, target))) throw new Error('当前文档已更换，请重新读取')
+          }
+        }
+      }
+    }
     const host: WebsiteHost = {
       signal: scope.signal, browserId,
       readOnly: () => ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict',
       isActive: active,
       popupPending: () => Boolean(packageWaitFor(browserId)?.selectPopup),
+      documents: () => currentDocuments,
       currentUrl: async allowFrames => {
-        // A newly restored native view may still be on about:blank. Only wait
-        // before the first scope check. Never retry a dispatched command.
+        // Only the initial scope check may wait for a restored about:blank tab.
         let state
         for (let attempt = 0; ; attempt++) {
           scope.signal.throwIfAborted()
-          try { state = await browserDocuments(browserId, installed.host); break }
+          try { state = await withDocumentRecovery('document.list', () => browserDocuments(browserId, pinned.host)); break }
           catch (error) {
-            if (!initialDocument || attempt >= 3 || !String(error).includes('当前页面不在网站授权范围内')) throw error
-            await waitForWebsitePage(browserId, scope.signal, 200 * (attempt + 1))
+            if (!initialDocument || !String(error).includes('当前页面不在网站授权范围内')) throw error
+            // The tab cache may still say "personal space" while the new WebView
+            // has no document. Its live URL can only veto a wait, never grant access.
+            const page = await getBrowserState(browserId).catch(() => null)
+            scope.signal.throwIfAborted()
+            if (page?.url && page.url !== 'about:blank' && !websiteUrlInScope(page.url, installed.host)) throw error
+            if (attempt >= restoreDelays.length) throw timeoutError
+            await waitForWebsitePage(browserId, scope.signal, restoreDelays[attempt]!)
           }
         }
         initialDocument = false
+        currentDocuments = state.documents
+        if (progressDocument && !inCurrentDocument(progressDocument)) clearProgress()
         if (!allowFrames && (state.documents.length > 1 || state.blockedFrames > 0)) throw new Error('包含 iframe 的页面请使用绑定文档身份的 document 命令')
         return state.documents[0].url
       },
-      scoped: async (command, input) => await redactNative(await scoped.execute(command, input)),
+      scoped: async (command, input) => {
+        if (!retryableReads.has(command)) clearProgress()
+        const target = command === 'document.query' ? input.document as BrowserDocument : undefined
+        const receipt = await withDocumentRecovery(command, async () => {
+          const result: Record<string, unknown> = await scoped.execute(command, input)
+          if (result.ok === false && isDocumentTimeout(result.error)) throw result.error
+          return result
+        }, target)
+        if (retries === 1 && target && inCurrentDocument(target) && receipt.ok === true && !receipt.error && !receipt.denied
+          && !receipt.loading && !receipt.resultUncertain && Array.isArray(receipt.nodes)) {
+          const node = receipt.nodes.find(row => row?.visible === true)
+          if (node) {
+            if (progressDocument && !sameBrowserDocument(progressDocument, target)) clearProgress()
+            progressDocument = target
+            // Count one distinct match per successful read, not a wide query's entire list.
+            if (visibleRows.size < 3) visibleRows.add(node.selector || String(input.selector))
+          }
+        }
+        return await redactNative(receipt)
+      },
       checkpoint: async nextState => {
         await savePackageCheckpoint(browserId, () => websiteCheckpoints.save({
           id: checkpointId, sessionId: ctx.sessionId, browserId, name, installed: pinned,
@@ -120,6 +206,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
         return { ok: true, checkpoint_id: checkpointId }
       },
       invoke: async (tool, input) => {
+        clearProgress()
         const output = await ctx.invokeHostTool!(tool, input)
         return await redactNative(output)
       },
@@ -154,6 +241,10 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
     return JSON.stringify(await redactNative({ ...result, workflow_id: checkpointId, workflow_tool: name, workflowPending }))
   } catch (error) {
     if (ctx.abort.aborted) throw error
+    if (error === frameTimeout || error === timeoutError || scope.signal.reason === timeoutError) {
+      return JSON.stringify({ ok: false, reason: 'website_tool_timeout', error: error === frameTimeout ? frameTimeout.message : timeoutError.message,
+        ...(checkpointWritten ? { workflow_id: checkpointId, workflow_tool: name, workflowPending: true } : {}) })
+    }
     return JSON.stringify(await redactNative({ ok: false, error: error instanceof Error ? error.message : String(error) }))
   } finally {
     clearTimeout(deadline)

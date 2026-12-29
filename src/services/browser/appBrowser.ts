@@ -7,6 +7,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { clickByLocator, fillByLocator } from './engine/act'
 import { clickLabelMatches } from './engine/clickFind'
 import { beginPageSnap, invalidatePageSnap, rememberPageSnap } from './engine/pageSnap'
+import { clearBrowserVerification } from './engine/verificationHandoff'
 import { publicRefs, rememberPageRefs, type PageRef } from './engine/refs'
 import { formatAriaSnapshot, readPageSnapshot } from './engine/snapshot'
 import { browserCapabilities } from './capabilities'
@@ -258,6 +259,7 @@ export const patchAppBrowser = (id: string, patch: Partial<Pick<AppBrowser, 'nam
 }
 
 const forgetPageState = (id: string) => {
+  clearBrowserVerification(id)
   invalidatePageSnap(id)
   rememberPageRefs(id, [])
   loadPhase.delete(id)
@@ -411,6 +413,8 @@ export const readBrowserFrameSrcs = async (id: string) => {
 }
 
 export type ReadPageOptions = {
+  /** 仅供查找时扩大可见正文范围，避免把全文放入对话。 */
+  search?: boolean
   controlEpoch?: number
   /** 只附带网址里包含这段的那个子 frame（动作后）。 */
   frame?: string
@@ -428,9 +432,16 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
   // 普通读取也参与版本控制：后台读取晚于用户接管或新快照返回时，不能恢复旧引用。
   const gen = opts.gen ?? beginPageSnap(id)
   try {
-    if ((await browserCapabilities()).snapshotViaScript) {
-      const page = await readPageSnapshot(id, { gen, controlEpoch: opts.controlEpoch })
-      return { ...page, refs: publicRefs(page.refs), frames: [], preferredFrame: null, framesCapped: false }
+    const capabilities = await browserCapabilities()
+    if (capabilities.snapshotViaScript) {
+      const page = await readPageSnapshot(id, {
+        gen, search: opts.search, controlEpoch: opts.controlEpoch,
+        shadowControls: capabilities.cdpInput,
+        frameQuery: capabilities.scriptFrameIdentities
+          ? { frame: opts.frame, maxFrames: opts.acted ? 2 : (opts.maxFrames ?? 8) }
+          : undefined,
+      })
+      return { ...page, refs: publicRefs(page.refs), preferredFrame: null }
     }
     const { callProtocol } = await import('./protocol')
     const cdp = asObject(await callProtocol(id, 'snapshot', {
@@ -473,6 +484,8 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
       url: page.url,
       title: page.title,
       snapshot: page.snapshot,
+      captcha: page.captcha,
+      framesCapped: page.framesCapped,
       refs,
     }, gen)) {
       return { ...page, snapshot: '', refs: publicRefs([]), error: '页面快照已过期，请重新读取。' }
@@ -511,13 +524,17 @@ export const clickBrowserText = async (id: string, text: string) => {
   const claimed = await claimClickText(id, want)
   if (claimed) return claimed
   try {
-    const acted = await act(id, { op: 'click', at: { by: 'text', value: want } })
+    // Preserve the native preflight receipt. The generic act projection
+    // discards dispatched=false and makes an ambiguous label look submitted.
+    const acted = await clickByLocator(id, { by: 'text', value: want })
     const got = String(acted.text || '')
     if (acted.ok && (clickLabelMatches(want, got) || !got)) return { ok: true, text: got || want, via: 'cdp' }
     if (acted.ok && got) return { ok: false, error: `点到的是「${got}」，不是「${want}」`, text: got }
     const err = acted.error ? String(acted.error) : ''
     if (err.includes('点到的是')) return { ok: false, error: err, text: got }
-    return { ok: false, error: err || `没有找到「${want}」`, text: got }
+    return { ok: false, error: err || `没有找到「${want}」`, text: got,
+      ...(acted.dispatched != null ? { dispatched: acted.dispatched } : {}),
+      ...(acted.reason === 'ambiguous' ? { reason: acted.reason } : {}) }
   } catch (error) {
     return { ok: false, error: String((error as Error)?.message || error || `没有找到「${want}」`) }
   }
@@ -680,5 +697,12 @@ export const listenBrowserLoad = (handler: (state: BrowserLoadState) => void): P
 export const listenBrowserOpened = (handler: (state: BrowserPageState & { openerId?: string }) => void): Promise<UnlistenFn> => (
   listen<BrowserPageState & { openerId?: string }>('app-browser-opened', (event) => {
     if (event.payload) handler(event.payload)
+  })
+)
+
+type PopupCloseRequest = { id: string; openerId: string }
+export const listenBrowserCloseRequested = (handler: (request: PopupCloseRequest) => void): Promise<UnlistenFn> => (
+  listen<PopupCloseRequest>('app-browser-close-requested', ({ payload }) => {
+    if (payload?.id && payload.openerId) handler(payload)
   })
 )

@@ -2,6 +2,10 @@ use rusqlite::Connection;
 use std::env;
 
 pub(crate) fn get_db_path() -> String {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(path) = crate::dev_profile::root() {
+        return path.join("airesponses.db").to_string_lossy().into_owned();
+    }
     #[cfg(target_os = "windows")]
     {
         let username = get_username().unwrap_or_else(|_| "Administrator".to_string());

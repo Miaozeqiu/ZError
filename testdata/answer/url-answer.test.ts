@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildUrlOptionMapForMode,
   buildUrlQuestionPromptParts,
+  classifyUrlQuestionMode,
   countCompletionBlanks,
   normalizeCompletionAnswer,
   resolveUrlAnswer,
@@ -73,6 +74,41 @@ describe('resolveUrlAnswer 选择题回归', () => {
     const options = 'A. 键盘\nB. 显示器\nC. 鼠标'
     const optionMap = buildUrlOptionMapForMode('multiple', options)
     expect(resolveUrlAnswer('ANSWER: A C', optionMap, 'multiple')).toBe('键盘###鼠标')
+  })
+})
+
+describe('图片题小数选项（#70）', () => {
+  it('样本 1205 在提示词和答案中都保留完整小数', () => {
+    const title = '设随机变量X与Y相互独立且服从参数为2的泊松分布，又令 [图片1] 则 [图片2] ( )'
+    const options = '0.6\n1.2\n1.8\n2.4'
+    const mode = classifyUrlQuestionMode('single', options)
+    const map = buildUrlOptionMapForMode(mode, options)
+    const { optionsText } = buildUrlQuestionPromptParts(mode, options, map, 'single')
+    expect(optionsText.trim()).toBe('选项：\n1. 0.6\n2. 1.2\n3. 1.8\n4. 2.4')
+    expect(resolveUrlAnswer('ANSWER: 1', map, mode, title)).toBe('0.6')
+    expect(resolveUrlAnswer('ANSWER: D', map, mode, title)).toBe('2.4')
+  })
+
+  it.each([
+    ['数字标号', '1. 0.6\n2. 1.2'],
+    ['字母标号', 'A.0.6\nB.1.2'],
+    ['全角点标号', '1． 0.6\n2． 1.2'],
+    ['顿号标号', '1、0.6\n2、1.2'],
+    ['独占一行的标号', '1.\n0.6\n2.\n1.2'],
+  ])('保留%s之后的小数正文', (_, options) => {
+    expect(classifyUrlQuestionMode('', options)).toBe('single')
+    const map = buildUrlOptionMapForMode('multiple', options)
+    expect(resolveUrlAnswer('ANSWER: 1 2', map, 'multiple')).toBe('0.6###1.2')
+  })
+
+  it.each([
+    ['小数与整数', '0.6\n4\n7\n9'],
+    ['全角小数点', '0．6\n1．2\n1．8\n2．4'],
+    ['小数与其他选项', '1.25 kg\n2\n3.5 kg\n以上都不是'],
+  ])('按行保留混排的%s，不据此推断题型', (_, options) => {
+    const map = buildUrlOptionMapForMode('single', options)
+    expect([...map.values()]).toEqual(options.split('\n'))
+    expect(classifyUrlQuestionMode('', options)).toBe('open')
   })
 })
 

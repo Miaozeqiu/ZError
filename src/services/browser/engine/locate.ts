@@ -1,4 +1,5 @@
 import { SAME_ORIGIN_FRAMES } from '../eval'
+import visibleDom from './visibleDom.inject.js?raw'
 import { locatorScriptArg, normalizeLocator, type ActReason, type BrowserLocator } from './types'
 
 /** 可再探：节点还没好。ambiguous / disabled / invalid 立刻失败。 */
@@ -75,15 +76,7 @@ function __zeLabel(el){
   try { t = String(el.innerText || el.textContent || el.value || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(); } catch (e2) { t = ''; }
   return t.slice(0, 80);
 }
-function __zePainted(el){
-  if (!el || !el.ownerDocument) return false;
-  try {
-    var st = (el.ownerDocument.defaultView || window).getComputedStyle(el);
-    if (!st || st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    var r = el.getBoundingClientRect();
-    return r.width >= 2 && r.height >= 2;
-  } catch (e) { return false; }
-}
+${visibleDom}
 function __zeVisible(el){ return __zePainted(el); }
 function __zeDisabled(el){
   if (!el) return false;
@@ -214,18 +207,22 @@ function __zeCollect(loc){
   var value = String(loc.value || '');
   var name = String(loc.name || '');
   var exact = !!loc.exact;
+  // An explicit ordinal counts visible candidates. A snapshot can expose
+  // 220 refs, and hidden copies may precede them in document order.
+  var limit = loc.nth > 0 ? 512 : 24;
   var out = [];
   if (!value) return out;
   var frames = __zePickFrames(__sameFrames(window, 0), String(loc.framePath || ''), String(loc.frame || ''));
   var want = __zeCompact(value);
   for (var i = 0; i < frames.length; i++) {
+    if (!__zeFrameShown(frames[i])) continue;
     var doc = null;
     try { doc = frames[i].document; } catch (e) { continue; }
     if (!doc) continue;
     try {
       if (by === 'css') {
         var found = doc.querySelectorAll(value);
-        for (var c = 0; c < found.length && out.length < 24; c++) out.push(found[c]);
+        for (var c = 0; c < found.length && out.length < limit; c++) out.push(found[c]);
         continue;
       }
       if (by === 'label') {
@@ -241,9 +238,9 @@ function __zeCollect(loc){
       }
       if (by === 'text') {
         var texts = __zeFindText(doc, want, exact);
-        for (var t = 0; t < texts.length && out.length < 24; t++) out.push(texts[t]);
+        for (var t = 0; t < texts.length && out.length < limit; t++) out.push(texts[t]);
         var tagged = doc.querySelectorAll('a, button, input, label, [role="tab"], [role="button"], [role="link"], [title], [aria-label]');
-        for (var g = 0; g < tagged.length && out.length < 24; g++) {
+        for (var g = 0; g < tagged.length && out.length < limit; g++) {
           var gl = __zeCompact(__zeLabel(tagged[g]));
           if (gl === want || (!exact && gl.indexOf(want) === 0)) out.push(tagged[g]);
         }
@@ -252,7 +249,7 @@ function __zeCollect(loc){
       var nodes = doc.querySelectorAll('a, button, input, label, select, textarea, [role], [onclick], [data-url], [title]');
       var wantRole = want.toLowerCase();
       var wantName = __zeCompact(name);
-      for (var j = 0; j < nodes.length && out.length < 24; j++) {
+      for (var j = 0; j < nodes.length && out.length < limit; j++) {
         var el = nodes[j];
         var label = __zeCompact(__zeLabel(el));
         if (by === 'role') {

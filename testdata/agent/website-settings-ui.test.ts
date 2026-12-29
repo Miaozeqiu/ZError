@@ -52,7 +52,9 @@ const openMenu = async (row: Element) => {
   row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 100, clientY: 100 }))
   await nextTick()
 }
-const menuItem = (label: string) => [...document.querySelectorAll<HTMLElement>('.website-context-menu [role="menuitem"]')].find(item => (item.getAttribute('aria-label') || item.textContent?.trim()) === label)!
+// A teleported menu may still be leaving when the next one is opened.
+const activeMenuItems = () => [...document.querySelectorAll<HTMLElement>('.website-context-menu:not(.context-menu-pop-leave-active) [role="menuitem"]')]
+const menuItem = (label: string) => activeMenuItems().find(item => (item.getAttribute('aria-label') || item.textContent?.trim()) === label)!
 const choose = async (row: Element, label: string) => {
   await openMenu(row)
   menuItem(label).click()
@@ -68,7 +70,7 @@ describe('one settings card per website', () => {
     websiteIdentityState.profiles = [...websiteIdentityState.profiles]
     await openMenu(site('chaoxing'))
     await vi.waitFor(() => expect(menuItem('操作经验')?.title).toBe('操作经验 · 已同步'))
-    const items = [...document.querySelectorAll('.website-context-menu [role="menuitem"]')]
+    const items = activeMenuItems()
     expect(items.map(item => item.textContent?.trim())).toEqual(['账号密码', '操作经验', '网站设置', '删除'])
     expect(items.every(item => item.querySelector('.menu-icon svg'))).toBe(true)
     expect(menuItem('删除网站')).toBe(items[3])

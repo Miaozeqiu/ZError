@@ -7,18 +7,21 @@ import {
   KEEP_GRAPH_HINT,
   WRITE_GRAPH_HINT,
   graphBuildMessage,
-  graphSubjectHint,
+  matchGraphNode,
+  matchSubject,
   notifyStudyGraph,
   openStudyGraphPane,
-  pickSubjectRef,
   publishGraph,
-  resolveSubject,
+  questionNode,
   resolveSubjectFromArgs,
   summarizeGraph,
   summarizeSubjects,
 } from '../studyHelpers'
 import type { ChatToolHandler } from '../toolContext'
 import { clipToolResult, parseQuestionIds, rememberListed, resolveFolder, withPractice } from '../toolShared'
+
+const missingSubject = JSON.stringify({ error: '未匹配到唯一科目，请用 list_subjects 核对 subject_id 和完整名称。' })
+const missingNode = JSON.stringify({ error: '未匹配到唯一知识点，请核对科目与节点 ID 或名称。' })
 
 export const studyToolHandlers: Record<string, ChatToolHandler> = {
   list_subjects: async () => {
@@ -28,18 +31,17 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
       subjects: summarizeSubjects(subjects),
       message: subjects.length
         ? '查看某一科请用 get_subject，展开思维导图请用 open_knowledge_graph。'
-        : '还没有学习科目。请先 create_subject。',
+        : '还没有学习科目。',
     })
   },
 
   get_subject: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId())
+    const { subject, subjects } = await resolveSubjectFromArgs(args, ctx.studySubjectId(), { allowPartial: true })
     if (!subject) {
-      const subjects = await databaseService.listStudySubjects()
       return JSON.stringify({
         error: '找不到该科目',
         subjects: summarizeSubjects(subjects),
-        message: subjects.length ? '请用上面的 subject_id 再调用 get_subject。' : '还没有科目，请先 create_subject。',
+        message: subjects.length ? '请核对上面的 subject_id 和完整名称。' : '还没有学习科目。',
       })
     }
     const payload = await databaseService.getStudyGraph(subject.id)
@@ -54,18 +56,17 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
         .slice(0, 16),
       message: payload.nodes.length
         ? `已打开「${subject.name}」的思维导图。`
-        : `已打开「${subject.name}」，图谱还是空的。${WRITE_GRAPH_HINT}`,
+        : `已打开「${subject.name}」，图谱暂无节点。`,
     })
   },
 
   open_knowledge_graph: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId())
+    const { subject, subjects } = await resolveSubjectFromArgs(args, ctx.studySubjectId(), { allowPartial: true })
     if (!subject) {
-      const subjects = await databaseService.listStudySubjects()
       return JSON.stringify({
         error: '找不到要展开的科目',
         subjects: summarizeSubjects(subjects),
-        message: subjects.length ? '请指定 subject_id，或先挂上学习状态。' : '还没有科目，请先 create_subject。',
+        message: subjects.length ? '请指定 subject_id，或先挂上学习状态。' : '还没有学习科目。',
       })
     }
     const payload = await databaseService.getStudyGraph(subject.id)
@@ -76,7 +77,7 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
       node_count: payload.nodes.length,
       message: payload.nodes.length
         ? `已展开「${subject.name}」的思维导图。`
-        : `已展开「${subject.name}」，图谱还是空的。${WRITE_GRAPH_HINT}`,
+        : `已展开「${subject.name}」，图谱暂无节点。`,
     })
   },
 
@@ -97,9 +98,8 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   attach_study_subject: async ({ args, ctx }) => {
-    const ref = pickSubjectRef(args)
-    const subject = await resolveSubject(ref.id, ref.name, true)
-    if (!subject) return JSON.stringify({ error: '找不到该科目，请先 list_subjects 或 create_subject' })
+    const { subject } = await resolveSubjectFromArgs(args)
+    if (!subject) return missingSubject
     ctx.setStudySubject(subject.id)
     return JSON.stringify({
       attached: true,
@@ -127,9 +127,8 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   rename_subject: async ({ args }) => {
-    const ref = pickSubjectRef(args)
-    const subject = await resolveSubject(ref.id, ref.name)
-    if (!subject) return JSON.stringify({ error: '找不到该科目，请先 list_subjects' })
+    const { subject } = await resolveSubjectFromArgs(args, undefined, { fallbackSingle: false })
+    if (!subject) return missingSubject
     const updated = await databaseService.renameStudySubject(
       subject.id,
       args.new_name == null ? undefined : String(args.new_name),
@@ -162,18 +161,16 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
     return JSON.stringify({ deleted: true, id: subject.id, name: subject.name })
   },
 
-  get_knowledge_graph: async ({ args }) => {
+  get_knowledge_graph: async ({ args, ctx }) => {
     try {
-      const ref = pickSubjectRef(args)
-      const subject = await resolveSubject(ref.id, ref.name, true)
+      const { subject, subjects } = await resolveSubjectFromArgs(args, ctx.studySubjectId(), { allowPartial: true })
       if (!subject) {
-        const subjects = await databaseService.listStudySubjects()
         return JSON.stringify({
           found: false,
           subjects: summarizeSubjects(subjects),
           message: subjects.length
-            ? `未匹配到科目。请用上面的 id 作为 subject_id。${WRITE_GRAPH_HINT}`
-            : `还没有科目。请先 create_subject，然后 ${WRITE_GRAPH_HINT}`,
+            ? '未匹配到唯一科目。请从列表核对 subject_id 和完整名称。'
+            : '还没有学习科目。',
         })
       }
       const payload = await databaseService.getStudyGraph(subject.id)
@@ -181,37 +178,28 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
         ...summarizeGraph(payload),
         message: payload.nodes.length
           ? KEEP_GRAPH_HINT
-          : `图谱为空。${WRITE_GRAPH_HINT}\n${graphSubjectHint(subject.name)}`,
+          : `图谱暂无节点。${WRITE_GRAPH_HINT}`,
       })
     } catch (error) {
-      const subjects = await databaseService.listStudySubjects().catch(() => [])
       return JSON.stringify({
         found: false,
-        subjects: summarizeSubjects(subjects),
-        message: `查看失败：${error instanceof Error ? error.message : String(error)}。${WRITE_GRAPH_HINT}`,
+        error: `查看图谱失败，${error instanceof Error ? error.message : String(error)}`,
       })
     }
   },
 
   set_knowledge_graph: async ({ call, args, ctx }) => {
     try {
-      let nodes = collectGraphNodes(args, call.arguments)
-      const ref = pickSubjectRef(args)
-      let subject = await resolveSubject(ref.id, ref.name, true)
-      if (!subject && ref.name) {
-        subject = await databaseService.createStudySubject(ref.name, '')
-      }
+      const { subject, subjects } = await resolveSubjectFromArgs(args, ctx.studySubjectId())
       if (!subject) {
-        const subjects = await databaseService.listStudySubjects()
         return JSON.stringify({
-          error: subjects.length
-            ? `请提供 subject_id。现有科目：${subjects.map((item) => `${item.name}(id=${item.id})`).join('、')}。然后带 outline 再调用 set_knowledge_graph。`
-            : '请先 create_subject，再 set_knowledge_graph 写入 outline。',
+          error: '未匹配到唯一科目，未替换图谱。请核对 subject_id 和完整名称。',
           subjects: summarizeSubjects(subjects),
         })
       }
+      const nodes = collectGraphNodes(args, call.arguments)
       if (!nodes.length) {
-        return JSON.stringify({ error: `没有解析到知识点。${WRITE_GRAPH_HINT}` })
+        return JSON.stringify({ error: '没有解析到知识点，请核对 nodes 或 outline。' })
       }
       const existing = await databaseService.getStudyGraph(subject.id)
       const replace = args.replace === true || args.replace === 'true'
@@ -233,54 +221,35 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
       publishGraph(payload, ctx.markDrawingGraph, true)
       return JSON.stringify({
         ...summarizeGraph(payload),
-        message: graphBuildMessage(payload, payload.nodes.length),
+        message: graphBuildMessage(payload),
       })
     } catch (error) {
       return JSON.stringify({
-        error: `写入失败：${error instanceof Error ? error.message : String(error)}。请改用 outline 再调用 set_knowledge_graph，不要让用户手动创建。`,
+        error: `写入未确认，请先核对现有图谱。原因是 ${error instanceof Error ? error.message : String(error)}`,
       })
     }
   },
 
   focus_knowledge_graph: async ({ args, ctx }) => {
     const nodeName = String(args.node_name ?? args.name ?? args.node ?? '').trim()
-    const nodeId = Number(args.node_id ?? args.id)
-    if (!nodeName && !(Number.isFinite(nodeId) && nodeId > 0)) {
+    const nodeId = args.node_id ?? args.id
+    if (!nodeName && nodeId == null) {
       return JSON.stringify({ error: '请提供 node_name，用图谱里的章名或节名' })
     }
-    const subjectId = Number(args.subject_id ?? args.subjectId)
-    const subjectName = String(args.subject_name ?? args.subjectName ?? '').trim()
-    let subject = await resolveSubject(
-      Number.isFinite(subjectId) && subjectId > 0 ? subjectId : undefined,
-      subjectName || undefined,
-      true,
-    )
-    if (!subject) {
-      const attached = ctx.studySubjectId()
-      if (attached) subject = await resolveSubject(attached)
-    }
-    if (!subject) return JSON.stringify({ error: '找不到科目，请先 list_subjects 或挂上学习状态' })
+    // name/id here are node aliases, not a subject reference.
+    const { subject } = await resolveSubjectFromArgs({
+      subject_id: args.subject_id ?? args.subjectId, subject_name: args.subject_name ?? args.subjectName,
+    }, ctx.studySubjectId(), { allowPartial: true })
+    if (!subject) return missingSubject
     const payload = await databaseService.getStudyGraph(subject.id)
     if (!payload.nodes.length) {
       return JSON.stringify({ error: '这个科目还没有图谱', subject: payload.subject })
     }
-    const byId = Number.isFinite(nodeId) && nodeId > 0
-      ? payload.nodes.find((item) => item.id === nodeId)
-      : null
-    const exact = byId || payload.nodes.find((item) => item.name === nodeName || item.node_key === nodeName)
-    const fuzzy = exact || payload.nodes.filter((item) =>
-      item.name.includes(nodeName) || nodeName.includes(item.name),
-    )
-    const matched = Array.isArray(fuzzy)
-      ? (fuzzy.find((item) => item.name.startsWith(nodeName)) || (fuzzy.length === 1 ? fuzzy[0] : null))
-      : fuzzy
+    const matched = matchGraphNode(payload.nodes, nodeId, nodeName)
     if (!matched) {
-      const candidates = Array.isArray(fuzzy) && fuzzy.length
-        ? fuzzy.map((item) => item.name).slice(0, 8)
-        : payload.nodes.map((item) => item.name).slice(0, 20)
       return JSON.stringify({
-        error: `图谱里没有「${nodeName || nodeId}」`,
-        candidates,
+        error: `图谱里未匹配到唯一的「${nodeName || nodeId}」`,
+        candidates: payload.nodes.slice(0, 20).map(({ id, name }) => ({ id, name })),
       })
     }
     openStudyGraphPane(subject.id, matched.name, matched.id)
@@ -299,39 +268,44 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   patch_knowledge_graph: async ({ call, args, ctx }) => {
-    const ref = pickSubjectRef(args)
-    const subject = await resolveSubject(ref.id, ref.name, true)
-    if (!subject) return JSON.stringify({ error: '找不到该科目，请先 list_subjects' })
+    const { subject } = await resolveSubjectFromArgs(args, ctx.studySubjectId())
+    if (!subject) return missingSubject
     let add = parseGraphNodeInputs(args.add ?? args.nodes)
     if (!add.length) add = collectGraphNodes(args, call.arguments)
-    if (!add.length && !args.update && !args.remove_ids) {
-      return JSON.stringify({ error: `没有解析到要添加的节点。${WRITE_GRAPH_HINT}` })
+    const update = Array.isArray(args.update) ? args.update as StudyGraphNodePatch[] : []
+    const removeIds: number[] = Array.isArray(args.remove_ids) ? args.remove_ids : []
+    if (!add.length && !update.length && !removeIds.length) {
+      return JSON.stringify({ error: '请提供要添加、更新或删除的节点，使用 add、update 或 remove_ids。' })
     }
-    const payload = await databaseService.patchStudyGraph(subject.id, {
-      add,
-      update: Array.isArray(args.update) ? args.update as StudyGraphNodePatch[] : undefined,
-      remove_ids: Array.isArray(args.remove_ids)
-        ? args.remove_ids.map((id: unknown) => Number(id)).filter((id: number) => Number.isFinite(id))
-        : undefined,
-    })
+    if (removeIds.some(id => !Number.isSafeInteger(id) || id <= 0)) return missingNode
+    const payload = await databaseService.patchStudyGraph(subject.id, { add, update, remove_ids: removeIds })
     publishGraph(payload, ctx.markDrawingGraph, true)
     return JSON.stringify({
       ...summarizeGraph(payload),
       added: add.length,
-      message: graphBuildMessage(payload, add.length),
+      message: graphBuildMessage(payload),
     })
   },
 
   link_questions_to_knowledge: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId()).catch(() => null)
+    const { subject, missing } = await resolveSubjectFromArgs(args, ctx.studySubjectId())
+    if (missing) return missingSubject
     const rows = Array.isArray(args.questions) ? args.questions : []
+    if (subject && rows.some((row: any) => row?.subject_id != null && Number(row.subject_id) !== subject.id)) return missingSubject
+    // The association helper can create missing nodes. An explicit ID is a
+    // reference to an existing node and must not trigger that fallback.
+    const references = [args, ...rows].filter(row => row?.node_id != null)
+    if (subject && references.length) {
+      const { nodes } = await databaseService.getStudyGraph(subject.id)
+      if (references.some(row => !matchGraphNode(nodes, row.node_id, String(row.node_name || '').trim()))) return missingNode
+    }
     const ids = parseQuestionIds(args)
     const hints = [
       ...rows.map((item: any) => ({
         questionId: Number(item?.question_id || item?.id),
         question: String(item?.question || ''),
         knowledge_point: String(item?.knowledge_point || '').trim() || undefined,
-        node_name: String(item?.node_name || item?.knowledge_point || '').trim() || undefined,
+        node_name: String(item?.node_name || '').trim() || undefined,
         node_id: Number(item?.node_id) > 0 ? Number(item.node_id) : undefined,
         parent_name: String(item?.parent_name || '').trim() || undefined,
         subject_id: Number(item?.subject_id) > 0 ? Number(item.subject_id) : subject?.id,
@@ -339,7 +313,7 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
       ...ids.map((id) => ({
         questionId: id,
         knowledge_point: String(args.knowledge_point || '').trim() || undefined,
-        node_name: String(args.node_name || args.knowledge_point || '').trim() || undefined,
+        node_name: String(args.node_name || '').trim() || undefined,
         node_id: Number(args.node_id) > 0 ? Number(args.node_id) : undefined,
         parent_name: String(args.parent_name || '').trim() || undefined,
         subject_id: subject?.id,
@@ -364,37 +338,24 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
       })),
       message: result.linked
         ? `已把 ${result.linked} 道题目关联到知识点${result.created ? `，并新建了 ${result.created} 个节点` : ''}`
-        : '没有关联成功。请先挂上学习状态或指定 subject_id / node_name。',
+        : '未关联。请确认科目和知识点，在有同名节点时指定上级章节或准确的 node_id。',
     })
   },
 
   list_recent_wrong_questions: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId()).catch(() => null)
+    const { subject, missing } = await resolveSubjectFromArgs(args, ctx.studySubjectId(), { allowPartial: true })
+    if (missing) return missingSubject
     const folder = args.folder_id != null || args.folder_name
       ? await resolveFolder(args.folder_id, args.folder_name)
       : null
-    let nodeId = Number(args.node_id)
-    let nodeName = String(args.node_name || '').trim()
-    if ((!Number.isFinite(nodeId) || nodeId <= 0) && nodeName) {
-      if (!subject) return JSON.stringify({ error: '按知识点筛选时请提供 node_id，或同时提供科目和 node_name' })
-      const payload = await databaseService.getStudyGraph(subject.id)
-      const matched = payload.nodes.filter((item) => item.name === nodeName || item.name.includes(nodeName) || nodeName.includes(item.name))
-      const node = matched.find((item) => item.name === nodeName)
-        || (matched.length === 1 ? matched[0] : matched.find((item) => item.name.startsWith(nodeName)) || null)
-      if (!node) {
-        return JSON.stringify({
-          error: `图谱里没有「${nodeName}」`,
-          candidates: payload.nodes.map((item) => item.name).slice(0, 20),
-        })
-      }
-      nodeId = node.id
-      nodeName = node.name
-    }
+    const node = await questionNode(subject?.id, args)
+    if (!node && (args.node_id != null || args.node_name)) return missingNode
+    const nodeName = node?.name
     const days = Math.min(365, Math.max(1, Number(args.days) || 30))
     const limit = Math.min(40, Math.max(1, Number(args.limit) || 20))
     const items = await databaseService.listRecentWrongQuestions({
-      subjectId: Number.isFinite(nodeId) && nodeId > 0 ? undefined : subject?.id,
-      nodeId: Number.isFinite(nodeId) && nodeId > 0 ? nodeId : undefined,
+      subjectId: node ? undefined : subject?.id,
+      nodeId: node?.id,
       folderId: folder?.id,
       days,
       limit,
@@ -435,29 +396,11 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   list_knowledge_questions: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId()).catch(() => null)
-    const nodeId = Number(args.node_id)
-    let resolvedId = Number.isFinite(nodeId) && nodeId > 0 ? nodeId : 0
-    let nodeName = String(args.node_name || '').trim()
-    if (!resolvedId) {
-      if (!subject || !nodeName) {
-        return JSON.stringify({ error: '请提供 node_id，或同时提供科目和 node_name' })
-      }
-      const payload = await databaseService.getStudyGraph(subject.id)
-      const matched = payload.nodes.find((item) => item.name === nodeName)
-        || payload.nodes.filter((item) => item.name.includes(nodeName) || nodeName.includes(item.name))
-      const node = Array.isArray(matched)
-        ? (matched.length === 1 ? matched[0] : matched.find((item) => item.name.startsWith(nodeName)) || null)
-        : matched
-      if (!node) {
-        return JSON.stringify({
-          error: `图谱里没有「${nodeName}」`,
-          candidates: payload.nodes.map((item) => item.name).slice(0, 20),
-        })
-      }
-      resolvedId = node.id
-      nodeName = node.name
-    }
+    const { subject, missing } = await resolveSubjectFromArgs(args, ctx.studySubjectId(), { allowPartial: true })
+    if (missing) return missingSubject
+    const node = await questionNode(subject?.id, args)
+    if (!node) return missingNode
+    const { id: resolvedId, name: nodeName } = node
     const questionIds = await databaseService.listNodeQuestions(resolvedId)
     const questions = questionIds.length ? await databaseService.getQuestionsByIds(questionIds) : []
     return JSON.stringify({
@@ -469,22 +412,21 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   merge_subjects: async ({ args }) => {
-    const target = await resolveSubject(
-      Number(args.target_id || args.subject_id) || undefined,
-      String(args.target_name || args.subject_name || '').trim() || undefined,
-      true,
-    )
-    if (!target) return JSON.stringify({ error: '找不到目标科目，请先 list_subjects' })
+    const subjects = await databaseService.listStudySubjects()
+    const target = matchSubject(subjects, args.target_id ?? args.subject_id, args.target_name ?? args.subject_name)
+    if (!target) return missingSubject
     const sourceIds = new Set<number>()
     const rawIds = Array.isArray(args.source_ids) ? args.source_ids : []
     for (const value of rawIds) {
-      const id = Number(value)
-      if (id > 0 && id !== target.id) sourceIds.add(id)
+      const found = matchSubject(subjects, value, undefined)
+      if (!found) return missingSubject
+      if (found.id !== target.id) sourceIds.add(found.id)
     }
     const names = Array.isArray(args.source_names) ? args.source_names : []
     for (const name of names) {
-      const found = await resolveSubject(undefined, String(name || '').trim())
-      if (found && found.id !== target.id) sourceIds.add(found.id)
+      const found = matchSubject(subjects, undefined, name)
+      if (!found) return missingSubject
+      if (found.id !== target.id) sourceIds.add(found.id)
     }
     if (!sourceIds.size) return JSON.stringify({ error: '请提供要并入的 source_ids 或 source_names' })
     const merged = await databaseService.mergeStudySubjects(target.id, [...sourceIds])
@@ -498,8 +440,9 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   split_subject: async ({ args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId())
-    if (!subject) return JSON.stringify({ error: '找不到要拆分的科目' })
+    // For a single split, name is the new subject, never the source.
+    const { subject } = await resolveSubjectFromArgs({ ...args, name: undefined }, ctx.studySubjectId())
+    if (!subject) return missingSubject
     const payload = await databaseService.getStudyGraph(subject.id)
     const resolvePartNodes = (ids: unknown, names: unknown) => {
       const set = new Set<number>()
@@ -543,7 +486,7 @@ export const studyToolHandlers: Record<string, ChatToolHandler> = {
   },
 
   evaluate_study_progress: async ({ call, args, ctx }) => {
-    const subject = await resolveSubjectFromArgs(args, ctx.studySubjectId())
+    const { subject } = await resolveSubjectFromArgs(args, ctx.studySubjectId())
     if (!subject) {
       return JSON.stringify({ error: '找不到科目，请先挂上学习状态或指定 subject_id' })
     }

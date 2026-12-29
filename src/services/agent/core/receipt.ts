@@ -6,6 +6,8 @@ type SiteResult = {
   status?: 'pending'
   complete?: boolean
   noProgress?: boolean
+  pageLoadTimedOut?: boolean
+  loading?: boolean
   loggedIn?: boolean
   loginRequired?: boolean
   challenge?: boolean
@@ -16,6 +18,9 @@ type SiteResult = {
 export type ToolReceipt = SiteResult & {
   observed?: boolean
   read_only?: boolean
+  navigation_only?: boolean
+  authentication_only?: boolean
+  document_list_only?: boolean
   observed_browser_id?: string
   observation_id?: string
   workflow_id?: string
@@ -39,10 +44,11 @@ const fields = (value: unknown): Fields | undefined =>
 
 const flags = (value: Fields) => {
   const output: SiteResult = {}
-  for (const key of ['ok', 'complete', 'noProgress', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
+  for (const key of ['ok', 'complete', 'noProgress', 'pageLoadTimedOut', 'loading', 'loggedIn', 'loginRequired', 'workflowPending', 'watching'] as const) {
     if (typeof value[key] === 'boolean') output[key] = value[key]
   }
   if (value.status === 'pending') output.status = 'pending'
+  if (value.status === 'login_required') output.loginRequired = true
   if (value.challenge) output.challenge = true
   return output
 }
@@ -51,7 +57,7 @@ export function toolReceipt(input: unknown): ToolReceipt {
   const value = fields(input)
   if (!value) return {}
   const receipt: ToolReceipt = flags(value)
-  for (const key of ['observed', 'read_only', 'denied'] as const) {
+  for (const key of ['observed', 'read_only', 'navigation_only', 'authentication_only', 'document_list_only', 'denied'] as const) {
     if (typeof value[key] === 'boolean') receipt[key] = value[key]
   }
   for (const key of ['observed_browser_id', 'observation_id', 'workflow_id', 'result_id'] as const) {

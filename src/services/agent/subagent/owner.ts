@@ -30,14 +30,17 @@ export const clearBrowserOwners = () => {
 
 export const registerChildAbort = (parentId: string, abort: AbortController) => {
   const key = idOf(parentId)
-  if (!key) return
+  if (!key || abort.signal.aborted) return () => {}
   const set = childAborts.get(key) || new Set<AbortController>()
   set.add(abort)
   childAborts.set(key, set)
-  abort.signal.addEventListener('abort', () => {
+  const release = () => {
+    abort.signal.removeEventListener('abort', release)
     set.delete(abort)
-    if (!set.size) childAborts.delete(key)
-  }, { once: true })
+    if (!set.size && childAborts.get(key) === set) childAborts.delete(key)
+  }
+  abort.signal.addEventListener('abort', release, { once: true })
+  return release
 }
 
 export const abortChildrenOf = (parentId: string) => {

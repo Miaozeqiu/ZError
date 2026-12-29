@@ -45,6 +45,21 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
 describe('会话保留与运行检查点', () => {
+  it('发现新的凭据后会再次脱敏历史回执中的嵌套 JSON，不复用上次未脱敏的行', async () => {
+    const store = await load()
+    const session = store.createChat()
+    const content = JSON.stringify({ result: JSON.stringify({ text: 'example-sensitive-value' }) })
+    session.messages.push({ ...reply(), content })
+    await store.flushChatCheckpoint()
+    expect(lastSnapshot()[0].messages[0].content).toBe(content)
+    const { rememberRedaction } = await import('../../src/services/security/secretRedaction')
+    rememberRedaction('example-sensitive-value', '{{secret:test/field}}')
+    await store.flushChatCheckpoint()
+    expect(lastSnapshot()[0].messages[0].content).toContain('{{secret:test/field}}')
+    expect(JSON.stringify(lastSnapshot())).not.toContain('example-sensitive-value')
+    expect(session.messages[0].content).toBe(content)
+  })
+
   it('第 41 个会话不会停止或清理较早运行的任务，结束的历史按最后活动时间回收', async () => {
     const store = await load()
     const old = store.createChat({ browserId: 'active-tab' })
@@ -109,6 +124,24 @@ describe('会话保留与运行检查点', () => {
 })
 
 describe('加密图片附件与检查点', () => {
+  it('响应式对话里原地更新的嵌套回执和新消息会进入下一份独立快照', async () => {
+    const store = await load()
+    const chat = store.createChat()
+    chat.messages.push(reply())
+    store.addStep(chat.id, 'reply', { id: 'lookup', kind: 'tool', name: 'catalog',
+      label: '查目录', status: 'running', startedAt: 1 })
+    await store.flushChatCheckpoint()
+    const before = lastSnapshot()[0]
+    const live = store.liveSession(chat.id)!
+    live.messages[0].steps[0].result = '{"status":"listed"}'
+    live.messages.push({ ...reply(), id: 'next' })
+    await store.flushChatCheckpoint()
+    expect(before.messages).toHaveLength(1)
+    expect(before.messages[0].steps[0].result).toBeUndefined()
+    expect(lastSnapshot()[0].messages).toHaveLength(2)
+    expect(lastSnapshot()[0].messages[0].steps[0].result).toBe('{"status":"listed"}')
+  })
+
   it('恢复已有 CLI 工作流时去掉重复诊断事件并保留独立工具回执', async () => {
     const first = newRun('first')
     first.status = 'completed'

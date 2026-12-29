@@ -1,8 +1,9 @@
+import { toRaw } from 'vue'
 import { pendingTurns } from './turnInbox'
 import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
 import type { ImportStepPreview } from '../app/importTasks'
 import type { RunTrace } from './core/run'
-import { redactObject } from '../security/secretRedaction'
+import { redactBeforeSnapshot } from '../security/secretRedaction'
 import { writeSecureDocument } from '../security/secureStore'
 
 /** 只限制可以淘汰的普通历史。未结束、待恢复及前台会话允许暂时超出上限。 */
@@ -22,6 +23,7 @@ export function disposableChatIds(
     return reply.status === 'done' && (!reply.run || reply.run.status === 'completed')
       && (!reply.taskOutcome || reply.taskOutcome === 'completed')
       && !reply.todos?.some(todo => todo.status === 'pending')
+      && !reply.run?.deferredOperations?.length
       && !reply.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')
   }).reverse().sort((a, b) => a.updatedAt - b.updatedAt)
     .slice(0, Math.max(0, roots.length - CHAT_HISTORY_LIMIT)).map(row => row.id)
@@ -88,16 +90,22 @@ export function createChatPersistence() {
         current.set(imageUrl, id)
         return { ...metadata, imageRef: { id } }
       })
-      const rows = sessions.map(session => ({
-        ...session,
-        attachments: compact(session.attachments),
-        messages: session.messages.map(message => ({
-          ...message,
-          attachments: compact(message.attachments),
-          steps: message.steps.map(step => ({ ...step, preview: clipPreview(step.preview) })),
-        })),
-      }))
-      const payload = redactObject(rows)
+      // 保存只同步读取数据，不需要对历史消息和工具记录逐字段建立响应式代理。
+      // 在第一次 await 前仍完成脱敏和快照复制，不把原始引用交给异步写入。
+      const rows = sessions.map(item => {
+        const session = toRaw(item)
+        return {
+          ...session,
+          attachments: compact(session.attachments),
+          messages: session.messages.map(message => ({
+            ...message,
+            attachments: compact(message.attachments),
+            steps: message.steps.map(step => ({ ...step, preview: clipPreview(step.preview) })),
+          })),
+        }
+      })
+
+      const payload = redactBeforeSnapshot(rows)
       if (Object.keys(images).length) await writeSecureDocument('agent_chats', payload, { ackOnly: true }, images)
       else await writeSecureDocument('agent_chats', payload, { ackOnly: true })
       saved = current

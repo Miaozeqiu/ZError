@@ -68,6 +68,13 @@ describe('隔离凭据及文档宿主', () => {
     } finally { stopNativeWatch('tab'); vi.useRealTimers() }
   })
 
+  it('宿主要求核对上次操作时保留恢复方式，不让沙箱把原因改成脚本失败', async () => {
+    const host = makeHost()
+    host.invoke.mockResolvedValueOnce({ ok: false, dispatched: false, reason: 'verification_required' })
+    await expect(host.execute('document.click', { document, selector: 'button' })).rejects.toThrow('browser_verify_operation')
+    expect(host.invoke).toHaveBeenCalledTimes(1)
+  })
+
   it('跳转期间只读查询返回文档变更回执，动作与其他错误仍然失败', async () => {
     const host = makeHost()
     host.invoke.mockImplementation(async () => { api.documents = [{ ...document, loaderId: 'two' }]; throw new Error('页面文档已更换，请重新读取后操作') })
@@ -84,10 +91,14 @@ describe('隔离凭据及文档宿主', () => {
     const host = makeHost()
     host.invoke.mockRejectedValue(new Error('浏览器文档操作失败 [Runtime.evaluate: script_exception @2:46]'))
     const target = { document, selector: 'a' }
-    await expect(host.execute('document.query', target)).rejects.toThrow('script_exception')
-    api.documents = [{ ...document, url: 'https://academy.example/course' }]
-    expect(await host.execute('document.query', target)).toMatchObject({ ok: false, reason: 'document_changed' })
+    for (const command of ['document.query', 'document.frames', 'document.compare'] as const) {
+      api.documents = [document]
+      await expect(host.execute(command, target)).rejects.toThrow('script_exception')
+      api.documents = [{ ...document, url: 'https://academy.example/course' }]
+      expect(await host.execute(command, target)).toMatchObject({ ok: false, reason: 'document_changed' })
+    }
     await expect(host.execute('document.click', target)).rejects.toThrow('script_exception')
+    await expect(host.execute('document.fill', target)).rejects.toThrow('script_exception')
     host.dispose()
   })
   it('脚本只收到临时授权号，真实填写仍经过宿主工具和原生凭据接口', async () => {
@@ -133,6 +144,20 @@ describe('隔离凭据及文档宿主', () => {
     expect(host.invoke.mock.calls[1][1]).toMatchObject({ action: 'media_cancel', wait_id: wait.wait_id })
     finish({ ok: true, event: 'cancelled' }); await pending
     expect(host.pause).toHaveBeenCalledOnce(); expect(host.resume).toHaveBeenCalledOnce()
+  })
+  it('对话转写单独缓存，重复使用前仍核实当前播放器', async () => {
+    const host = makeHost()
+    const args = { document, selector: 'audio', sources: ['https://media.academy.example/q.mp3'], language: 'en' }
+    api.native.mockResolvedValueOnce(undefined).mockResolvedValueOnce(['hello'])
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce(['[0.0-1.5s S1] hello'])
+    await host.execute('media.transcribe', args)
+    const dialogue = { ...args, dialogue: true }
+    expect(await host.execute('media.transcribe', dialogue)).toEqual({ ok: true, transcripts: ['[0.0-1.5s S1] hello'] })
+    expect(api.native).toHaveBeenLastCalledWith('speech_transcribe_media', expect.objectContaining({ dialogue: true }))
+    expect(await host.execute('media.transcribe', args)).toEqual({ ok: true, transcripts: ['hello'] })
+    expect(api.native).toHaveBeenCalledTimes(4)
+    expect(host.invoke).toHaveBeenCalledTimes(7)
+    host.dispose()
   })
   it('仅转写已绑定文档的音频，并在同一流程中按原顺序复用素材', async () => {
     const host = makeHost()

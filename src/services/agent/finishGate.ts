@@ -9,29 +9,35 @@ import { coursePlanFor, courseProgress } from '../browser/coursePlan'
 import type { ImportTaskStep } from '../app/importTasks'
 import type { ScopedCompletionProof } from './scopedCompletionEvidence'
 import { completionRequirements, type CompletionStep } from './taskCompletion'
-import { logoutEvidence } from './logoutObservation'
+import { completionIssue, type CompletionEvidence } from './completionEvidence'
 import { reviewEvidence } from './observationReview'
 export type FinishStatus = 'done' | 'blocked' | 'watching'
 export type FinishRole = 'parent' | AgentSubagentKind
-export type FinishEvidence = {
+export type FinishEvidence = CompletionEvidence & {
   url?: string; intent?: BrowserTaskIntent; kind?: BrowserPageKind; todos?: AgentTodoItem[]; role?: FinishRole
-  playing?: boolean; paused?: boolean; hasVideo?: boolean; watching?: boolean; watchStatus?: string
-  pageSummary?: boolean; planDone?: number; planTotal?: number; planComplete?: boolean
-  unresolved?: 'incomplete' | 'blocked'; packagePending?: boolean; reviewObservationId?: string; reviewRequested?: boolean
-  logoutError?: string
+  paused?: boolean; hasVideo?: boolean; watchStatus?: string
+  pageSummary?: boolean; planDone?: number
+}
+
+export function browserWorkEvidence(browserId: string, sessionId: string) {
+  const watch = videoWatchFor(browserId)
+  const plan = coursePlanFor(browserId), progress = plan ? courseProgress(plan.items) : null
+  const owned = watch?.sessionId === sessionId
+  return {
+    playing: Boolean(owned && !watch.paused && !watch.ended), paused: watch?.paused,
+    hasVideo: Boolean(watch), watching: Boolean(owned && ['watching','paused','stalled'].includes(watch.status)),
+    watchStatus: owned ? watch.status : undefined,
+    planDone: progress?.done, planTotal: progress?.total, planComplete: progress?.complete,
+  }
 }
 export const collectFinishEvidence = async (browserId: string, sessionId: string,
   extras?: { todos?: AgentTodoItem[]; role?: FinishRole; steps?: ImportTaskStep[]; prior?: CompletionStep[]; completion?: ScopedCompletionProof; goalText?: string },
 ): Promise<FinishEvidence> => {
-  const url = browserId ? peekAppBrowserUrl(browserId) : '', watch = videoWatchFor(browserId)
-  const plan = coursePlanFor(browserId), progress = plan ? courseProgress(plan.items) : null
+  const url = browserId ? peekAppBrowserUrl(browserId) : ''
   const steps = extras?.steps || []
   return { url, kind: classifyBrowserPage(url), intent: browserTaskIntent(sessionId), todos: extras?.todos || [], role: extras?.role || 'parent',
-    playing: Boolean(watch?.sessionId === sessionId && !watch.paused && !watch.ended), paused: watch?.paused,
-    hasVideo: Boolean(watch), watching: Boolean(watch?.sessionId === sessionId && ['watching','paused','stalled'].includes(watch.status)), watchStatus: watch?.status,
-    pageSummary: Boolean(url), planDone: progress?.done, planTotal: progress?.total, planComplete: progress?.complete,
+    pageSummary: Boolean(url), ...browserWorkEvidence(browserId, sessionId),
     ...completionRequirements({ steps, goalText: extras?.goalText, prior: extras?.prior, browserId, url }),
-    logoutError: logoutEvidence(extras?.goalText, steps, browserId, url),
     ...reviewEvidence(extras?.goalText, steps, browserId, url),
   }
 }
@@ -43,16 +49,10 @@ export const judgeFinish = (status: string, summary: string, evidence: FinishEvi
   if (want === 'blocked') return text.length < 4 ? { ok:false,error:'blocked 要写清用户需要做什么' } : { ok:true,status:want,summary:text }
   if (want === 'watching') return evidence.watching || evidence.watchStatus === 'watching'
     ? { ok:true,status:want,summary:text } : { ok:false,error:'当前没有活动的视频监控，请先核对网页状态，再用 browser_watch 绑定目标媒体。' }
-  if (evidence.logoutError) return { ok: false, error: evidence.logoutError }
-  if (evidence.unresolved) return { ok: false, error: evidence.unresolved === 'incomplete'
-    ? '题目尚未全部保存。先核对解析和保存回执，只处理未入库的题目。'
-    : '登录尚未确认。pending 时用 browser_get_page 核对当前标签，不重复提交。明确拒绝或验证要求按网站提示处理。' }
+  const issue = completionIssue(evidence)
+  if (issue) return { ok: false, error: issue.error }
   const pending = pendingTodos(evidence.todos)
   if (evidence.role !== 'explore' && pending.length) return { ok:false,error:`清单还有未完成：${pending.map(row => row.text).join('、')}。请核对任务结果后更新清单，或说明具体阻塞。` }
-  if (evidence.playing || evidence.watching) return { ok:false,error:'视频监控仍在运行，请继续核对任务或使用 watching。' }
-  if ((evidence.planTotal || 0) > 0 && !evidence.planComplete) return { ok:false,error:'当前课程计划仍有未完成条目，请核对计划范围。' }
-  if (evidence.packagePending && !evidence.reviewObservationId) return { ok:false,error:'网站工作流仍有待处理步骤，请使用当前仓库工具继续核对，或说明具体阻塞。' }
-  if (evidence.reviewRequested && !evidence.reviewObservationId) return { ok:false,error:'只读复核还缺少当前标签的新页面证据，请读取页面或仓库只读工具后反馈。' }
   if (evidence.role === 'explore' && !evidence.pageSummary) return { ok:false,error:'尚无当前页面摘要，请先读取页面。' }
   // The model judges whether the requested goal is fulfilled from source receipts.
   // This host gate does not interpret platform URLs, job counters or tool names.

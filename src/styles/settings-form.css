@@ -2,7 +2,7 @@
   --settings-divider: color-mix(in srgb, var(--text-primary) 10%, transparent);
   box-sizing: border-box;
   container-type: inline-size;
-  max-width: 912px;
+  max-width: 832px;
   margin-inline: auto;
   padding-block: 24px 40px;
 }

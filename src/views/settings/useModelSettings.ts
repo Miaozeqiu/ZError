@@ -1,5 +1,6 @@
 /** 模型设置编排。状态 ModelSettings/state.ts；滚动 / 测连通 / 图标 / 平台操作分文件。弹窗逻辑在 useModelConfigDialog.ts。 */
 import { computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { useWorkspaceEvent } from '../../composables/useWorkspaceEvent'
 import { useModelConfig, modelHasVision } from '../../services/model/config'
 import { isZEPlatform } from '../../services/model/builtinPlatforms'
 import { bindModelIcons } from './ModelSettings/icons'
@@ -34,14 +35,6 @@ export function useModelSettings() {
 
     icons.loadPlatformIcons()
     icons.loadRemoteModelIconMappings()
-
-    if (orderedPlatforms.value.length > 0) {
-      state.selectedPlatform.value = orderedPlatforms.value[0]
-    }
-
-    nextTick(() => {
-      scroll.updatePlatformScrollbarThumb()
-    })
   })
 
   onUnmounted(() => {
@@ -54,13 +47,26 @@ export function useModelSettings() {
     scroll.cleanupScrollTimers()
   })
 
-  watch(state.selectedPlatform, async () => {
+  // Render the initial selection in the first pass, before the platform list measures moves.
+  state.selectedPlatform.value = orderedPlatforms.value[0] ?? null
+  useWorkspaceEvent('model-settings', 'open-model-settings', event => {
+    if ((event as CustomEvent).detail !== 'agent') return
+    const model = config.selectedAgentModel.value || config.selectedTextModel.value
+    const target = orderedPlatforms.value.find(item => item.id === model?.platformId)
+    if (target) platform.selectPlatform(target)
+    state.selectedCategory.value = 'agent'
+    if (scroll.detailContent.value) scroll.detailContent.value.scrollTop = 0
+  })
+  watch(scroll.detailContent, (_, __, onCleanup) => {
+    const observer = scroll.observeDetailResize()
+    onCleanup(() => observer?.disconnect())
+  }, { flush: 'post' })
+  watch(state.selectedPlatform, () => {
     platform.closePlatformProtocolDropdown()
-    await nextTick()
     scroll.updateScrollbarThumb()
     scroll.updatePlatformScrollbarThumb()
-    scroll.observeDetailResize()
-  })
+  }, { flush: 'post' })
+  onMounted(scroll.updatePlatformScrollbarThumb)
 
   watch(() => modelConfig.platforms.length, async () => {
     await nextTick()

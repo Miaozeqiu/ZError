@@ -6,6 +6,7 @@ export type AgentApprovalRequest = {
   id: string
   sessionId: string
   websiteSubmission?: boolean
+  submissionTrigger?: 'declared' | 'target' | 'both'
   kind: AgentApprovalKind
   title: string
   detail: string
@@ -25,6 +26,7 @@ export const pendingAgentApproval = (sessionId?: string) =>
 export const requestAgentApproval = (input: {
   sessionId: string
   websiteSubmission?: boolean
+  submissionEvidence?: { declared: boolean; target: boolean }
   kind: AgentApprovalKind
   title: string
   detail?: string
@@ -35,10 +37,16 @@ export const requestAgentApproval = (input: {
     reject(new DOMException('已停止', 'AbortError'))
     return
   }
+  // Diagnostics only. This does not grant the CLI a website submission.
+  const evidence = input.kind === 'submit' ? input.submissionEvidence : undefined
+  let trigger: AgentApprovalRequest['submissionTrigger']
+  if (evidence?.declared) trigger = evidence.target ? 'both' : 'declared'
+  else if (evidence?.target) trigger = 'target'
   const request: AgentApprovalRequest = {
     id: crypto.randomUUID(),
     sessionId,
     ...(input.websiteSubmission ? { websiteSubmission: true } : {}),
+    ...(trigger ? { submissionTrigger: trigger } : {}),
     kind: input.kind,
     title: input.title,
     detail: String(input.detail || '').trim(),

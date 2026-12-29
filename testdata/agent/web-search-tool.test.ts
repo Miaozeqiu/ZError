@@ -3,6 +3,17 @@ import { assembleBrowserTools, availableAgentTools, CHAT_TOOLS } from '../../src
 import { searchToolHandlers } from '../../src/services/agent/toolHandlers/search'
 
 describe('普通 Agent 联网搜索工具', () => {
+  it('未设置必要的搜索密钥时不推荐不可用的外部搜索', () => {
+    const has = (settings: Parameters<typeof availableAgentTools>[1]) =>
+      availableAgentTools(CHAT_TOOLS, settings).some(t => t.function.name === 'web_search')
+    for (const provider of ['tavily', 'brave', 'you'] as const) {
+      expect(has({ enabled: true, provider })).toBe(false)
+    }
+    expect(has({ enabled: true, provider: 'tavily', tavilyApiKey: ' ' })).toBe(false)
+    expect(has({ enabled: true, provider: 'brave', braveApiKey: 'configured' })).toBe(true)
+    expect(has({ enabled: true, provider: 'exa' })).toBe(true)
+    expect(has({ enabled: true, provider: 'deepseek' })).toBe(true)
+  })
   it('关闭搜索时普通和浏览器会话都不提供搜索工具，重新启用后恢复', () => {
     for (const tools of [CHAT_TOOLS, assembleBrowserTools({ role: 'parent' })]) {
       expect(availableAgentTools(tools, { enabled: false }).some(t => t.function.name === 'web_search')).toBe(false)

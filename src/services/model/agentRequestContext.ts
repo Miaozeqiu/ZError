@@ -1,11 +1,9 @@
 import { estimateContextTokens, estimateTextTokens, IMAGE_CONTEXT_TOKENS, type resolveContextBudget } from './contextBudget'
 import { estimateImageTokens } from './imageBudget'
 import { projectToolResult } from './toolResultProjection'
+import { PAGE_TOOLS, retainPageExcerpts, retirePageHandles, tablePreview } from './browserEvidence'
 /** 只裁剪发给模型的副本，完整工具文字记录仍用于对话展示与加密落盘。 */
 export const AGENT_REQUEST_TOKEN_BUDGET = 24 * 1024
-const PAGE_TOOLS = new Set(['browser_get_page', 'browser_click', 'browser_click_text', 'browser_hover', 'browser_type',
-  'browser_reload', 'browser_find', 'browser_navigate', 'browser_open_course', 'browser_open_homework',
-  'browser_select_option', 'browser_scroll', 'browser_drag', 'browser_upload'])
 
 export const estimateRequestTextTokens = estimateTextTokens
 export const isToolImageMessage = (message: any) => message?.__agentToolImage === true
@@ -61,9 +59,120 @@ const pageContent = (text: string, old: boolean, reference?: string) => {
     const summary = Object.fromEntries(['ok', 'error', 'reason', 'url', 'title', 'navigated', 'opened', 'course', 'assignment', 'path', 'frame', 'empty', 'captcha', 'observation_id', 'operation_id', 'resultUncertain', 'pendingOperations'].filter(key => next[key] !== undefined).map(key => [key, next[key]]))
     return JSON.stringify({ ...summary, history_ref: reference, history: '定位控件用最新快照。' })
   }
+  tablePreview(next)
   return JSON.stringify(next)
 }
 const historicalContent = projectToolResult
+
+function observedSiteRead(row: any) {
+  if (!row.name?.startsWith('browser_site_') || !row.tool_call_id) return
+  const data = parseObject(row.content)
+  if (!data || data.ok !== true || data.observed !== true || data.read_only !== true
+    || !data.observed_browser_id || !data.repository?.id || data.truncated || data.error || data.denied
+    || data.resultUncertain || data.pendingOperations?.length || data.workflowPending || data.workflow_id
+    || data.result?.ok === false || data.result?.noProgress || data.result?.workflowPending
+    || data.result?.error || data.result?.denied || data.result?.resultUncertain
+    || data.loading || data.busy || data.snapshotStale || data.pageLoadTimedOut
+    || data.result?.loading || data.result?.busy || data.result?.pageLoadTimedOut) return
+  return data
+}
+
+// Keep exact control values and the cursor even when a long passage or audio
+// transcript fills the whole request. Never split a question or an opaque ID.
+function compactQuestionReadback(row: any, max: number) {
+  const data = observedSiteRead(row)
+  const questions = data?.result?.questions
+  if (!data || data.history_ref || !Array.isArray(questions) || !questions.length || questions.length > 40) return
+  const brief = []
+  const lengths: number[] = []
+  let cursor = 0
+  for (const question of questions) {
+    if (!question?.id || !Number.isSafeInteger(question.number) || typeof question.supported !== 'boolean'
+      || (!Array.isArray(question.actual?.blanks) && !Array.isArray(question.actual?.choices))) return
+    const { stem, transcript, listening_rows, reviewAnswer, options, ...fields } = question
+    if (options !== undefined && !Array.isArray(options)) return
+    // The history tool slices the archived string in UTF-16 units. Only
+    // suggest an offset when the original serialization matches exactly.
+    const original = JSON.stringify(question)
+    lengths.push(original.length)
+    const offset = row.content.indexOf(original, cursor)
+    if (offset >= 0) cursor = offset + original.length
+    brief.push({ ...fields, details_omitted: true,
+      history_offset: offset >= 0 ? offset : undefined,
+      selected_options: options?.filter((option: any) => option?.selected === true) })
+  }
+  const projected = {
+    ...data, truncated: true, originalChars: row.content.length, history_ref: row.tool_call_id,
+    hint: [data.hint, 'details_omitted 只供核对已读值，不能据此答题。需要题干、选项或转写时用 read_conversation_history，tool_call_id 填 history_ref，有 history_offset 时填入 offset。'].filter(Boolean).join(' '),
+    result: { ...data.result, questions: brief },
+  }
+  let spare = max - JSON.stringify(projected).length
+  if (spare < 0) return
+  for (let i = 0; i < questions.length; i++) {
+    spare -= lengths[i] - JSON.stringify(brief[i]).length
+    if (spare < 0) break
+    brief[i] = questions[i]
+  }
+  return JSON.stringify(projected)
+}
+
+// A cut JSON prefix can make a multi-question paper look like a single
+// question. After trimming unrelated history, spend the remaining budget
+// on whole observations from this turn. Never restore an earlier user's data.
+function retainQuestionBatches(messages: any[], start: number, projected: any[], spare: number) {
+  for (let i = messages.length - 7; i > start; i--) {
+    const row = messages[i]
+    if (row.role !== 'tool' || row.content === projected[i].content || !row.name?.startsWith('browser_site_')) continue
+    const data = observedSiteRead(row), result = data?.result
+    if (!data || data.sensitive || data.protectedSnapshot || data.history_ref || data.observation_id !== row.tool_call_id ||
+        !Array.isArray(result?.questions) || !result.questions.length || result.questions.length > 40) continue
+    const before = estimateContextTokens(projected[i])
+    const restore = (content?: string) => {
+      if (!content) return false
+      const next = { ...row, content }
+      const cost = estimateContextTokens(next) - before
+      if (cost > Math.max(0, spare)) return false
+      spare -= cost
+      projected[i] = next
+      return true
+    }
+    if (row.content.length <= 4096 && restore(row.content)) continue
+    if (restore(compactQuestionReadback(row, 4096))) continue
+    // No isolated first row when the batch cannot fit. Keep a precise count
+    // and a recovery pointer without granting new authority to old controls.
+    const brief = JSON.parse(projectToolResult(row.content, 400, row.tool_call_id))
+    delete brief.historyExcerpt
+    restore(JSON.stringify({ ...brief, question_count: result.questions.length, question_details_omitted: true,
+      hint: '本批题目详情省略。核对时用 read_conversation_history 读取 history_ref，不按片段推断题数或答案。' }))
+  }
+}
+
+// Compare the full, current-turn receipts before clipping their excerpts. Two
+// different lists can share a long prefix. Never infer equality from a preview.
+function compactRepeatedLists(messages: any[]) {
+  const latest = new Map<string, string>()
+  let projected = messages
+  for (let i = messages.length - 1; i >= Math.max(0, messages.length - 12); i--) {
+    const row = messages[i]
+    if (row.role === 'user') break
+    if (row.role !== 'tool') continue
+    const data = observedSiteRead(row)
+    if (!data || !Array.isArray(data.result?.items)) break
+    const key = JSON.stringify([row.name, data.repository, data.observed_browser_id, data.url,
+      data.frameId, data.loaderId, data.result])
+    const duplicate = latest.get(key)
+    if (!duplicate) {
+      latest.set(key, row.tool_call_id)
+      continue
+    }
+    const content = JSON.stringify({ ...data, history_ref: data.history_ref ?? row.tool_call_id,
+      result: { ...data.result, items: undefined, items_same_as: duplicate } })
+    if (content.length >= row.content.length) continue
+    if (projected === messages) projected = messages.slice()
+    projected[i] = { ...row, content }
+  }
+  return projected
+}
 
 // 只合并请求中仍有完整副本的快照。每次调用的证据、操作状态和历史引用各自保留。
 function deduplicatePageSnapshots(messages: any[]) {
@@ -149,6 +258,7 @@ const archiveOlderToolBatches = (messages: any[], budget: number) => {
 }
 
 export const compactAgentRequestMessages = (messages: any[], toolImageMessages = new Set<any>(), budget = AGENT_REQUEST_TOKEN_BUDGET, priorTurn = false) => {
+  if (!priorTurn) messages = compactRepeatedLists(messages)
   const pages = messages.flatMap((message, index) => message.role === 'tool' && PAGE_TOOLS.has(message.name) ? [index] : [])
   const recentPages = new Set(pages.slice(-3))
   const image = (message: any) => isToolImageMessage(message) || toolImageMessages.has(message)
@@ -166,15 +276,36 @@ export const compactAgentRequestMessages = (messages: any[], toolImageMessages =
     if (message.role === 'tool' && index < messages.length - 12) {
       return { ...message, content: historicalContent(String(message.content || ''), 1600, message.tool_call_id) }
     }
-    if (message.role === 'tool') return { ...message, content: historicalContent(String(message.content || ''), 16000, message.tool_call_id) }
+    if (message.role === 'tool') {
+      const text = String(message.content || '')
+      const max = 16000
+      const readback = !priorTurn && text.length > max ? compactQuestionReadback(message, max) : undefined
+      return { ...message, content: readback ?? historicalContent(text, max, message.tool_call_id) }
+    }
     return message
   })
   // Remove duplicate snapshots before deciding whether older receipts need trimming.
-  const unique = deduplicatePageSnapshots(next.slice())
-  if (estimateContextTokens(unique) <= budget) return unique
-  // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
-  next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
-    ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
-    : message)
-  return deduplicatePageSnapshots(priorTurn ? archiveOlderToolBatches(next, budget) : next)
+  let unique = deduplicatePageSnapshots(next.slice())
+  let tokens = estimateContextTokens(unique)
+  if (tokens > budget) {
+    // 裁剪可能会移除被引用的快照，完成裁剪后再生成引用。
+    next = next.map((message, index) => message.role === 'tool' && index < next.length - 6
+      ? { ...message, content: historicalContent(String(message.content || ''), 400, message.tool_call_id) }
+      : message)
+    if (priorTurn) return deduplicatePageSnapshots(archiveOlderToolBatches(next, budget))
+    unique = deduplicatePageSnapshots(next)
+    tokens = estimateContextTokens(unique)
+  }
+  if (priorTurn) return unique
+  let start = messages.length - 1
+  while (start >= 0) {
+    const row = messages[start]
+    if (row.role === 'user' && !image(row) && row.__agentContinuation !== true) break
+    start--
+  }
+  retainQuestionBatches(messages, start, unique, budget - tokens)
+  if (!pages.length) return unique
+  tokens = estimateContextTokens(unique)
+  if (tokens >= budget) return retirePageHandles(unique)
+  return retirePageHandles(retainPageExcerpts(messages, pages.filter(index => index > start), unique, budget - tokens))
 }

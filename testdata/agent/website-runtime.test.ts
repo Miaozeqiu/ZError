@@ -10,6 +10,150 @@ const host = (signal = new AbortController().signal): WebsiteHost => ({
 })
 const code = (body: string) => `var ZErrorSitePackage = { *create({args}) { ${body} } };`
 describe('网站运行包 API 2',()=>{
+  it('允许经宿主声明的可选对话转写，拒绝非布尔参数和未声明字段', async () => {
+    const args = { document:{ frameId:'f', loaderId:'l', url:'https://academy.example/quiz' },
+      selector:'audio', language:'en', sources:['https://academy.example/a.mp3'] }
+    const run = (fields:string) => {
+      const runtime = runtimeFixture(`var ZErrorSitePackage = { *create({features}) {
+        yield {op:'media.transcribe',args:{...${JSON.stringify(args)},${fields}}}
+        return {title:'done'}
+      } };`)
+      runtime.tools[0].commands = ['media.transcribe']
+      const io = host()
+      io.scoped = vi.fn(async () => ({ok:true, transcripts:['hello']}))
+      return { result: executeWebsitePackage(runtimeBinding(runtime), {}, io), invoke:io.scoped }
+    }
+    const current = run('dialogue:features.mediaDialogue')
+    await expect(current.result).resolves.toMatchObject({read_only:true})
+    expect(current.invoke).toHaveBeenCalledWith('media.transcribe', {...args, dialogue:true})
+    await expect(run('').result).resolves.toMatchObject({read_only:true})
+    await expect(run('dialogue:1').result).rejects.toThrow('dialogue')
+    await expect(run('unknown:true').result).rejects.toThrow('unknown')
+  })
+  it('仅成功列出当前文档时，宿主可以标记为定位提示，不能当成页面观察', async () => {
+    const top = { frameId:'root', loaderId:'live', url:'https://academy.example/assignment' }
+    const list = { op:'document.list', args:{} } as const
+    const query = { op:'document.query', args:{ document:top, selector:'main', limit:1 } } as const
+    const wait = { op:'browser.wait', args:{ ms:200 } } as const
+    const invoke = async (ops: (typeof list | typeof query | typeof wait)[], mode = '') => {
+      const runtime = runtimeFixture(code(ops.map(op => 'yield ' + JSON.stringify(op) + ';').join('') +
+        'return {document_list_only:true};'))
+      runtime.tools[0].commands = ['document.list','document.query','browser.wait']
+      runtime.tools[0].result = objectSchema({ document_list_only:{ type:'boolean' } })
+      const io = host()
+      io.documents = () => [top]
+      io.scoped = async op => op === 'document.list'
+        ? { ok:mode !== 'failed', documents:mode === 'empty' ? [] : [{ ...top, loaderId:mode === 'old' ? 'old' : 'live' }] }
+        : { ok:true, nodes:[{visible:true}] }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    expect(await invoke([list])).toMatchObject({ observed:false, read_only:true, document_list_only:true })
+    for (const ops of [[], [query], [list, wait], [list, query], [query, list]]) {
+      expect((await invoke(ops)).document_list_only).toBeUndefined()
+    }
+    for (const mode of ['empty','failed','old']) expect((await invoke([list], mode)).document_list_only).toBeUndefined()
+  })
+
+  it('只认可同一授权的账号与密码、一次宿主确认的登录点击及跳转后主文档的真实读取', async () => {
+    const form = { frameId:'f', loaderId:'form', url:'https://academy.example/login' }
+    const landing = { ...form, loaderId:'next', url:'https://academy.example/student' }
+    const field = (field:string) => ({ op:'credentials.fill', args:{ document:form, selector:'#'+field, credential_id:'grant', field } } as const)
+    const commands = {
+      request:{ op:'credentials.request', args:{ document:form } },
+      account:field('account'), password:field('password'),
+      login:{ op:'document.click', args:{ document:form, selector:'button' } },
+      draft:{ op:'document.fill', args:{ document:form, selector:'textarea', text:'draft' } },
+      read:{ op:'document.query', args:{ document:landing, selector:'body', limit:1 } },
+    } as const
+    const standard = ['request','account','password','login','read'] as const
+    const invoke = async (steps: readonly (keyof typeof commands)[] = standard, mode = '') => {
+      const body = steps.map(key => 'yield ' + JSON.stringify(commands[key]) + ';').join('')
+      const runtime = runtimeFixture(code(body + "return {loggedIn:true};"))
+      const tool = runtime.tools[0]
+      tool.name = mode === 'not_login' ? 'other' : 'login'
+      tool.commands = [...new Set(steps.map(key => commands[key].op))]
+      tool.result = objectSchema({ loggedIn:{ type:'boolean' } })
+      const io = host()
+      let current = form
+      io.documents = () => [current]
+      io.scoped = async op => {
+        if (op === 'credentials.request') return { ok:true, credential_id: mode === 'other_grant' ? 'other' : 'grant' }
+        if (op === 'credentials.fill') return { ok:true, filled:mode !== 'failed_fill' }
+        if (op === 'document.click') {
+          if (mode !== 'wrong_landing') current = landing
+          return { ok:true, login_target:mode !== 'other_button', dispatched:true, resultUncertain:mode === 'uncertain' }
+        }
+        return { ok:true, nodes:[{ visible:mode !== 'hidden' }] }
+      }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    const confirmed = await invoke()
+    expect(confirmed).toMatchObject({ authentication_only:true, read_only:false, observed:true })
+    expect(confirmed.navigation_only).toBeUndefined()
+    expect(JSON.stringify(confirmed)).not.toContain('grant')
+    for (const mode of ['not_login','other_grant','failed_fill','wrong_landing','other_button','uncertain','hidden']) {
+      expect((await invoke(standard, mode)).authentication_only, mode).toBeUndefined()
+    }
+    for (const steps of [
+      ['request','account','login','read'], ['request','account','password','login'],
+      ['request','account','password','login','login','read'], ['draft', ...standard], [...standard, 'draft','read'],
+    ] as const) expect((await invoke(steps)).authentication_only).toBeUndefined()
+  })
+  it('宿主逐步区分页面导航、真实读页与编辑，不允许未知点击或稍后的导航覆盖写入', async () => {
+    const first = { frameId:'f', loaderId:'start', url:'https://academy.example/list' }
+    const next = { ...first, loaderId:'next', url:'https://academy.example/work' }
+    const commands = {
+      read: { op:'document.query', args:{ document:next, selector:'body', limit:1 } },
+      navigate: { op:'document.navigate', args:{ document:first, url:next.url } },
+      link: { op:'document.click', args:{ document:first, selector:'a' } },
+      draft: { op:'document.click', args:{ document:first, selector:'a', effect:'draft' } },
+      submit: { op:'document.click', args:{ document:first, selector:'a', effect:'submit' } },
+      fill: { op:'document.fill', args:{ document:first, selector:'textarea', text:'draft' } },
+      edit: { op:'document.edit', args:{ document:first, edits:[{ action:'click', selector:'li' }] } },
+      play: { op:'media.play', args:{ document:first, selector:'video' } },
+      select: { op:'document.select', args:{ document:first, selector:'select', index:1 } },
+    } as const
+    const invoke = async (steps: (keyof typeof commands)[], target = '', landing = '', accepted = true) => {
+      const body = steps.map(key => 'yield ' + JSON.stringify(commands[key]) + ';').join('')
+      const runtime = runtimeFixture(code(body + "return {title:'done'};"))
+      runtime.tools[0].commands = [...new Set(steps.map(key => commands[key].op))]
+      const io = host()
+      let documents = [first], clicked = false
+      io.documents = () => documents
+      io.currentUrl = async () => {
+        if (clicked && landing === 'frame') documents = [first, { ...next, frameId:'child' }]
+        return first.url
+      }
+      io.popupPending = () => clicked && landing === 'popup'
+      io.scoped = async op => {
+        if (op !== 'document.click') return { ok:true }
+        clicked = true
+        if (landing === 'immediate') documents = [next]
+        if (landing === 'uncertain') return { ok:true, navigation_target:target, resultUncertain:true }
+        return { ok:accepted, navigation_target:target }
+      }
+      return executeWebsitePackage(runtimeBinding(runtime), {}, io)
+    }
+    expect(await invoke(['navigate','read'])).toMatchObject({ observed:true, navigation_only:true, read_only:false })
+    expect(await invoke(['link','read'], 'tab')).toMatchObject({ observed:true, navigation_only:true, read_only:false })
+    expect(await invoke(['link','read'], 'link', 'frame')).toMatchObject({ observed:true, navigation_only:true })
+    expect(await invoke(['link','read'], 'link', 'immediate')).toMatchObject({ observed:true, navigation_only:true })
+    expect((await invoke(['link','read'], 'tab', 'uncertain')).navigation_only).toBeUndefined()
+    for (const op of ['draft','submit'] as const) {
+      expect((await invoke([op,'read'], 'link', 'frame')).navigation_only).toBeUndefined()
+    }
+    expect(await invoke(['read','link'], 'link', 'popup')).toMatchObject({ observed:false, navigation_only:true })
+    expect((await invoke(['link','read'], 'link')).navigation_only).toBeUndefined()
+    expect((await invoke(['link','read'], '', 'frame')).navigation_only).toBeUndefined()
+    expect((await invoke(['link','read'], 'tab', '', false)).navigation_only).toBeUndefined()
+    expect((await invoke(['link','navigate','read'], 'link')).navigation_only).toBeUndefined()
+    for (const op of ['edit','fill','select','play'] as const) {
+      const result = await invoke([op,'navigate','read'])
+      expect(result).toMatchObject({ observed:true, read_only:false })
+      expect(result.navigation_only).toBeUndefined()
+    }
+  })
+
   it('只有实际网页读取才产生宿主观察证据，操作后需要重新读取', async () => {
     for (const [body, observed, readOnly] of [
       ["return {title:'done'};", false, true],

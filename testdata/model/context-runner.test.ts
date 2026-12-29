@@ -33,11 +33,19 @@ describe('context maintenance in the actual model loop', () => {
     api.fetch.mockImplementation(async () => ({ status: 200, content: '完成', usage: { prompt_tokens: 3100 } }))
     await runTextModel('系统附加内容：万字', undefined, { agentTask: '打开题库', liveContext: () => '页面状态', onContextSample })
     const init = api.fetch.mock.calls[0][1]
-    expect(init.headers.limit).toBe('4096')
+    expect(init.headers.limit).toBe('8192')
     expect(onContextSample).toHaveBeenCalledWith({ actual: 3100, modelId: 'test-model', estimated: estimateContextTokens(JSON.parse(init.body)), live: expect.any(Number) })
     expect(onContextSample.mock.calls[0][0].live).toBeGreaterThan(0)
     await runTextModel('打开题库', undefined, {})
     expect(api.fetch.mock.calls[1][1].headers.limit).toBe('32768')
+  })
+  it('allows reasoning and final output to share 16K after a tool without replaying the action', async () => {
+    Object.assign(api.model, { contextWindow: 65536, maxTokens: 16384, enableThinking: true })
+    api.fetch.mockResolvedValueOnce(tool('check-status')).mockResolvedValueOnce({ status: 200, content: '已完成' })
+    const executeTool = vi.fn(async () => '已核对任务标记')
+    expect(await runTextModel('继续', undefined, { agentTask: '继续', executeTool, maxRounds: 3 })).toBe('已完成')
+    expect(api.fetch.mock.calls.map(([, init]) => init.headers.limit)).toEqual(['16384', '16384'])
+    expect(executeTool).toHaveBeenCalledOnce()
   })
   it('keeps the original after an empty soft summary, then requires compression after a tool pushes it over the limit', async () => {
     let summaries = 0, main = 0

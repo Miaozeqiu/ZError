@@ -35,6 +35,30 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 describe('website repository registry', () => {
+  it('首页浏览从已安装仓库读取入口，不联网，不把登录或其他站点当作当前站点', async () => {
+    const host = 'academy.example', id = 'academy'
+    const { source } = candidate(id, host)
+    const upstream = { ...snapshot(id, host), runtime: runtimeFixture() }
+    const url = 'https://academy.example/courses'
+    upstream.files['site-graph.json'] = JSON.stringify({ id, host, hostPattern: 'academy', edges: [],
+      nodes: [{ id: 'home', title: '课程', path: '/courses', summary: '课程首页', row: 0, col: 0, patterns: ['/courses'], entryUrl: url }] })
+    storage.value = { version: 2, entries: { [host]: { configuration: { id, host, name: '我的课堂', source },
+      document: { version: 3, generation: 1, migrated: true, supplement: '', upstream } } } }
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const mod = await import('../../src/services/agent/websiteRepository')
+    expect(await mod.installedBrowseEntry('帮我看看我的课堂还有什么任务')).toEqual({ host, url })
+    expect(await mod.installedLoginEntry('登录我的课堂')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('打开我的课堂和在浙学')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('打开在浙学')).toBeUndefined()
+    expect(await mod.uninstalledBrowseTarget('帮我把在浙学的作业做一下，先别交，我看下')).toBe('zjooc.cn')
+    expect(await mod.uninstalledBrowseTarget('打开我的课堂和在浙学')).toBeUndefined()
+    expect(await mod.uninstalledBrowseTarget('打开我的课堂')).toBeUndefined()
+    expect(await mod.installedBrowseEntry('我的课堂是什么')).toBeUndefined()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(storage.download).not.toHaveBeenCalled()
+  })
+
   it('停止下载后释放安装队列，允许立即重试，迟到结果不会覆盖新版本', async () => {
     const root = 'https://open.zerrorai.com/v1/website-experience'
     const host = 'school.example', entry = candidate('school', host)
@@ -312,6 +336,22 @@ describe('website repository registry', () => {
       storage.documents.mockResolvedValueOnce({ documents: [{ frameId: 'root', loaderId: 'one', url: 'https://academy.example/courses' }], blockedFrames: 1 })
       expect(JSON.parse(await executeInstalledWebsiteTool(name, {}, ctx, 'package-tab'))).toMatchObject({ ok: false, error: expect.stringContaining('iframe') })
       expect(invoke).toHaveBeenCalledTimes(1)
+      const pageEvents = await import('../../src/services/agent/websiteRuntime/pageEvents')
+      const waitForPage = vi.spyOn(pageEvents, 'waitForWebsitePage').mockResolvedValue({ ok: false, reason: 'timeout' })
+      const outOfScope = new Error('当前页面不在网站授权范围内')
+      for (let i = 0; i < 5; i++) {
+        storage.documents.mockRejectedValueOnce(outOfScope)
+        vi.mocked(browser.getBrowserState).mockResolvedValueOnce({ id: 'package-tab', url: 'about:blank', title: '' })
+      }
+      expect(JSON.parse(await executeInstalledWebsiteTool(name, {}, ctx, 'package-tab'))).toMatchObject({ ok: true })
+      expect(waitForPage).toHaveBeenCalledTimes(5)
+      expect(invoke).toHaveBeenCalledTimes(2)
+      storage.documents.mockRejectedValueOnce(outOfScope)
+      vi.mocked(browser.getBrowserState).mockResolvedValueOnce({ id: 'package-tab', url: 'https://other.example/', title: '' })
+      expect(JSON.parse(await executeInstalledWebsiteTool(name, {}, ctx, 'package-tab'))).toMatchObject({ ok: false, error: outOfScope.message })
+      expect(waitForPage).toHaveBeenCalledTimes(5)
+      expect(invoke).toHaveBeenCalledTimes(2)
+      waitForPage.mockRestore()
       cloud = { ...cloud, revision: 'b'.repeat(40) }
       await mod.refreshWebsiteRepository(host, true)
       expect(mod.websiteRuntimeAuthorityActive(binding)).toBe(true)
@@ -323,6 +363,14 @@ describe('website repository registry', () => {
       cloud = { ...cloud, runtime: waiting }
       await mod.refreshWebsiteRepository(host, true)
       const timers = vi.spyOn(globalThis, 'setTimeout')
+      const timeout = executeInstalledWebsiteTool(name, {}, ctx, 'package-tab')
+      await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), 30000))
+      const { WEBSITE_TOOL_TIMEOUT_MS } = await import('../../src/services/agent/websiteRuntime/protocol')
+      const deadline = timers.mock.calls.find(([, ms]) => ms === WEBSITE_TOOL_TIMEOUT_MS)
+      expect(deadline).toBeDefined()
+      ;(deadline![0] as () => void)()
+      expect(JSON.parse(await timeout)).toMatchObject({ ok: false, reason: 'website_tool_timeout' })
+      timers.mockClear()
       const pending = executeInstalledWebsiteTool(name, {}, ctx, 'package-tab')
       await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), 30000))
       await mod.removeWebsiteRepository(host)

@@ -4,8 +4,9 @@ import type { ToolDefinition } from '../core/tools'
 import { getAgentPolicy } from '../agentPolicy'
 import { callProtocol } from '../../browser/protocol'
 import { documentEdits } from './execute'
-import { validateWebsiteValue } from './protocol'
+import { isWebsiteHostCommand, validateWebsiteValue } from './protocol'
 import { packageWaitFor } from './submissionWait'
+import type { ClickExclusion } from '../clickExclusion'
 
 // These schemas are used by the host runner and excluded from model discovery.
 export const WEBSITE_HOST_TOOLS: ToolDefinition[] = ['browser_package_read', 'browser_package_act'].map(name => ({
@@ -17,9 +18,14 @@ export const WEBSITE_HOST_TOOLS: ToolDefinition[] = ['browser_package_read', 'br
     until: { type: 'string' }, timeoutMs: { type: 'integer' }, wait_id: { type: 'string' }, edits: documentEdits,
   }, required: ['host', 'action'], additionalProperties: false } },
 }))
+// Only these two internal schemas are fixed. Resolve public tools against the
+// current page on every use, including calls made from inside a package.
+export const hostCommandCatalog = (live: () => unknown[] | Promise<unknown[]>) =>
+  (name: string) => isWebsiteHostCommand(name) ? WEBSITE_HOST_TOOLS : live()
+
 const reads = new Set(['service', 'list', 'frames', 'query', 'glyphs', 'value', 'image', 'compare', 'media_read', 'media_wait', 'media_cancel', 'media_sources'])
 const writes = new Set(['service', 'reveal', 'scroll', 'select', 'navigate', 'click', 'fill', 'edit', 'fill_secret', 'media_play', 'media_pause', 'media_mute'])
-export async function executeWebsiteHostTool(name: string, args: Record<string, unknown>, ctx: ChatToolContext, browserId: string) {
+export async function executeWebsiteHostTool(name: string, args: Record<string, unknown>, ctx: ChatToolContext, browserId: string, excluded?: ClickExclusion) {
   const read = name === 'browser_package_read'
   if (!(read ? reads : writes).has(String(args.action))) return JSON.stringify({ ok: false, reason: 'invalid', error: '宿主文档操作类型不匹配' })
   if (!read && (ctx.role === 'explore' || getAgentPolicy().permissionMode === 'strict')) return JSON.stringify({ ok: false, denied: true, error: '当前权限不允许修改网页' })
@@ -65,17 +71,20 @@ export async function executeWebsiteHostTool(name: string, args: Record<string, 
   if (args.action === 'click') {
     const { checkSubmission } = await import('./scopedSubmission')
     const url = String((args.document as {url?: string})?.url || '')
-    const rejected = await checkSubmission({ args, browserId, epoch, sessionId: ctx.parentSessionId || ctx.sessionId,
-      currentBrowser: ctx.browserId, signal:ctx.abort, url })
+    let navigationTarget: 'link' | 'tab' | undefined
+    let loginTarget: true | undefined
+    const rejected = await checkSubmission({ args, browserId, epoch, excluded, sessionId: ctx.parentSessionId || ctx.sessionId,
+      currentBrowser: ctx.browserId, signal:ctx.abort, url, onNavigationTarget: kind => { navigationTarget = kind },
+      onLoginTarget: () => { loginTarget = true } })
     if (rejected) return rejected
     ctx.abort.throwIfAborted()
     const wait = packageWaitFor(browserId)
-    if (wait) {
-      wait.signal.throwIfAborted()
-      wait.clickPending = true
-      try { return JSON.stringify(await callProtocol(browserId, 'website_document', args, epoch)) }
-      finally { wait.clickPending = false }
-    }
+    wait?.signal.throwIfAborted()
+    if (wait) wait.clickPending = true
+    try {
+      const result = await callProtocol(browserId, 'website_document', args, epoch)
+      return JSON.stringify({ ...result, navigation_target: navigationTarget, login_target: loginTarget })
+    } finally { if (wait) wait.clickPending = false }
   }
   const result = await callProtocol(browserId, 'website_document', args, epoch)
   return JSON.stringify(result)

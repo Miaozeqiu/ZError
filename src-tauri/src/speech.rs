@@ -1,9 +1,11 @@
 mod capture;
+mod dialogue;
+mod dictation;
 mod media;
 mod model;
 pub(crate) mod synthesis;
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -14,6 +16,8 @@ use uuid::Uuid;
 pub(crate) struct Speech {
     install: tokio::sync::Mutex<()>,
     active: Mutex<Option<Recording>>,
+    recognizer: Arc<dictation::Cache>,
+    voices: dialogue::Cache,
 }
 
 struct Recording {
@@ -31,6 +35,8 @@ pub(crate) struct DownloadProgress {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RecordingPhase {
     Recording,
+    Meter { level: u8, elapsed_ms: u64 },
+    Preview(String),
     Transcribing,
 }
 
@@ -67,16 +73,26 @@ pub(crate) async fn speech_prepare(
 #[tauri::command]
 pub(crate) async fn speech_transcribe_media(
     webview: Webview,
+    speech: State<'_, Speech>,
     document_url: String,
     sources: Vec<String>,
     language: String,
+    dialogue: Option<bool>,
 ) -> Result<Vec<String>, String> {
     check_view(&webview)?;
     let directory = model_dir(&webview)?;
     if !model::ready(&directory) {
         return Err("语音模型尚未下载，请重试".into());
     }
-    media::transcribe(directory, &document_url, sources, language).await
+    media::transcribe(
+        directory,
+        &document_url,
+        sources,
+        language,
+        dialogue.unwrap_or(false),
+        &speech.voices,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -104,15 +120,26 @@ pub(crate) async fn speech_record(
             control: control.clone(),
         });
     }
+    let cache = speech.recognizer.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let Some(audio) = capture::record(control, receiver, &phase)? else {
-            return Ok(None);
-        };
-        phase.send(RecordingPhase::Transcribing).ok();
-        model::transcribe(&directory, audio.sample_rate, &audio.samples).map(Some)
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            // Model loading overlaps microphone startup. Never run inference on
+            // the CPAL callback or the thread responsible for closing the mic.
+            let worker = scope.spawn(|| dictation::recognize(&directory, &cache, id, rx, &phase));
+            capture::record(control, receiver, &phase, tx)?;
+            worker
+                .join()
+                .map_err(|_| "语音识别意外结束，请重试".to_owned())?
+        })
     })
     .await;
     speech.active.lock().take();
+    let cache = speech.recognizer.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || cache.expire(id)).await;
+    });
     result.map_err(|_| "语音识别意外结束，请重试".to_owned())?
 }
 

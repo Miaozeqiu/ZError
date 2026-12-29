@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { conversationHistory } from '../../src/services/agent/conversationHistory'
 import { taskStateContext } from '../../src/services/agent/core/taskContext'
 import { newRun } from '../../src/services/agent/core/run'
@@ -9,6 +9,24 @@ const session = (): AgentChatSession => ({ id: 'current', title: '任务', creat
   { id: 'answer', role: 'assistant', content: '处理中', status: 'streaming', steps: [], run: { ...newRun('run'), goalMessageId: 'goal' }, todos: [{ id: 'one', text: '完成测验', status: 'pending' }],
     transcript: [{ role: 'tool', tool_call_id: 'large-result', content: '前'.repeat(20000) + '末尾题干与选项' }] },
 ] })
+it('网页截止时间按用户当前目标提供本机时钟，跨日更新，不从网页或助手自述推断', () => {
+  vi.useFakeTimers()
+  try {
+    const source = session()
+    source.messages[1].todos = undefined
+    source.messages[1].content = '截止时间待核对'
+    source.messages[0].content = '帮我看看网页有哪些要求'
+    source.browserId = 'tab'
+    expect(taskStateContext(source,'answer')).toBe('')
+    source.messages[0].content = '帮我看下这个啥时候截止'
+    vi.setSystemTime(new Date(2031, 4, 8, 23, 59))
+    expect(taskStateContext(source,'answer')).toMatch(/2031-05-08 23:59 UTC[+-]\d{2}:\d{2}/)
+    vi.advanceTimersByTime(60_000)
+    expect(taskStateContext(source,'answer')).toContain('2031-05-09 00:00')
+    source.browserId = undefined
+    expect(taskStateContext(source,'answer')).toBe('')
+  } finally { vi.useRealTimers() }
+})
 it('retrieves a long result tail by reference and pages without changing archived text', () => {
   const source = session()
   const search = conversationHistory(source, 'search', { query: '末尾题干' }) as any

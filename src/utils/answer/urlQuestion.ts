@@ -1,7 +1,8 @@
 export type UrlQuestionMode = 'open' | 'single' | 'multiple' | 'judgement'
 
 const LETTER_LABEL = /^\s*([A-Za-z])[\.、．]\s*(.*)$/
-const NUMBER_LABEL = /^\s*(\d+)[\.、．]\s*(.*)$/
+// 数字之间的点是小数点。顿号后的正文则可以直接以数字开头，如「1、0.6」。
+const NUMBER_LABEL = /^\s*(\d+)(?:[.．](?![\d０-９])|、)\s*(.*)$/
 
 /** 从选项文本中解析带标签的选项块（支持块内换行） */
 const parseLabeledOptionBlocks = (optionsStr: string): string[] => {
@@ -73,7 +74,7 @@ const parseLineFallbackOptions = (optionsStr: string): string[] => {
     .split('\n')
     .map(l => l.trim())
     .filter(Boolean)
-    .map(line => line.replace(/^[A-Za-z\d]+[\.、．]\s*/, '').trim() || line)
+    .map(line => (line.match(LETTER_LABEL) ?? line.match(NUMBER_LABEL))?.[2]?.trim() || line)
 }
 
 /**

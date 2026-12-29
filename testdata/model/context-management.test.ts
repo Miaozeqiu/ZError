@@ -9,8 +9,9 @@ import { projectToolResult } from '../../src/services/model/toolResultProjection
 
 describe('context projections and loss-aware compaction', () => {
   it('scales the output allowance by task within the configured maximum and window', () => {
-    expect(['打开题库', '继续', '详细分析对比', '撰写一万字'].map(text => agentOutputLimit(text))).toEqual([4096, 8192, 16384, 32768])
-    expect(agentOutputLimit('打开题库', true)).toBe(8192)
+    expect(['打开题库', '继续', '详细分析对比', '撰写一万字'].map(text => agentOutputLimit(text))).toEqual([8192, 8192, 16384, 32768])
+    expect(agentOutputLimit('打开题库', true)).toBe(16384)
+    expect(agentOutputLimit('继续', true)).toBe(16384)
     expect(agentOutputLimit('打开题库并分析错题')).toBe(8192)
     expect(agentOutputLimit('write 10,000 words')).toBe(32768)
     expect(resolveContextBudget({ maxTokens: 1024 }, agentOutputLimit('深入分析')).outputReserve).toBe(1024)

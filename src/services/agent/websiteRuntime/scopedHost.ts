@@ -69,7 +69,8 @@ export function scopedWebsiteHost(input: {
         const changed = { ok: false, reason: 'media_changed', error: '课程音频已更换，请重新读取' }
         if (!(await verify()).ok) return changed
         const addresses = sources as string[]
-        const key = (source: string) => `${language}\n${source}`
+        const dialogue = args.dialogue === true
+        const key = (source: string) => `${language}\n${dialogue}\n${source}`
         const missing = [...new Set(addresses.filter(source => !transcriptCache.has(key(source))))]
         if (!missing.length) return { ok: true, transcripts: addresses.map(source => transcriptCache.get(key(source))) }
         input.pause()
@@ -77,7 +78,7 @@ export function scopedWebsiteHost(input: {
           await invokeNative('speech_prepare', { progress: new Channel() })
           if (!(await verify()).ok) return changed
           const transcripts = await invokeNative<string[]>('speech_transcribe_media', {
-            documentUrl: documentRecord(document).url, sources: missing, language,
+            documentUrl: documentRecord(document).url, sources: missing, language, dialogue,
           })
           if (!(await verify()).ok) return changed
           if (transcripts.length !== missing.length) throw new Error('课程音频转写结果不完整')
@@ -164,7 +165,8 @@ export function scopedWebsiteHost(input: {
         // 只读查询遇到真实的文档切换时返回明确回执，让仓库重新观察；绝不重放填写或点击。
         // WebView2 may report the isolated world's URL guard as a script exception.
         // Only translate it when the native frame tree confirms the original document is gone.
-        if (command === 'document.query' && /文档已更换|Runtime\.evaluate: script_exception/.test(String(error))) {
+        if (['document.query', 'document.frames', 'document.compare'].includes(command)
+          && /文档已更换|Runtime\.evaluate: script_exception/.test(String(error))) {
           const expected = documentRecord(args.document)
           const fresh = await browserDocuments(input.browserId, input.host)
           active()
@@ -175,6 +177,9 @@ export function scopedWebsiteHost(input: {
         throw error
       }
       active()
+      if (receipt.dispatched === false && receipt.reason === 'verification_required') {
+        throw new Error('网页操作未执行。请在原标签核对上次操作，若有未确认的操作请用 browser_verify_operation 核实，不能据此判断列表为空。')
+      }
       if (command.startsWith('media.') && receipt.ok !== false) {
         const key = JSON.stringify([args.document, args.selector, args.nth])
         if (!mediaSamples.has(key) && mediaSamples.size >= 4) mediaSamples.delete(mediaSamples.keys().next().value!)

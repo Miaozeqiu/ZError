@@ -9,6 +9,107 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 describe('原生固定文档脚本', () => {
+  function editor() {
+    document.body.innerHTML = '<iframe id="first"></iframe><iframe id="second"></iframe>'
+    const frame = document.querySelector<HTMLIFrameElement>('#second')!
+    const body = frame.contentDocument!.body
+    body.innerHTML = '<p><br></p>'
+    body.setAttribute('contenteditable', 'true')
+    Object.defineProperty(body, 'isContentEditable', { get: () => body.getAttribute('contenteditable') === 'true' })
+    vi.spyOn(frame.contentDocument!.defaultView!.HTMLElement.prototype, 'getClientRects').mockReturnValue([{ width: 80, height: 20 }] as any)
+    return { frame, body }
+  }
+  it('只读编辑框状态不输出已有正文、图片或子文档，也不扩大普通读写权限', () => {
+    const { body } = editor()
+    const query = () => run({ action: 'query', selector: 'iframe', limit: 2, allowFlags: true }).nodes
+    expect(query().map((n: { editorEmpty?: boolean }) => n.editorEmpty)).toEqual([undefined, true])
+    for (const html of ['<p>private-draft</p><p>second paragraph</p>', '<p><img alt="private-draft"></p>']) {
+      body.innerHTML = html
+      const nodes = query()
+      expect(nodes[1].editorEmpty).toBe(false)
+      expect(JSON.stringify(nodes)).not.toContain('private-draft')
+      expect(run({ action: 'value', selector: '#second' }).ok).toBe(false)
+      expect(run({ action: 'fill', selector: '#second', text: '8', allowFlags: true }).ok).toBe(false)
+      expect(body.innerHTML).toBe(html)
+    }
+  })
+  it('未授权、私密、只读、不明确的编辑器没有空白标记', () => {
+    const { frame, body } = editor()
+    const check = (allowFlags = true) => run({ action: 'query', selector: '#second', limit: 1, allowFlags }).nodes[0].editorEmpty
+    expect(check(false)).toBeUndefined()
+    for (const html of ['<p hidden>secret</p>', '<input type="password">', '<span data-zerror-private>secret</span>',
+      '<p><br></p><p><br></p>', '<div contenteditable="false">secret</div>']) {
+      body.innerHTML = html
+      expect(check()).toBeUndefined()
+    }
+    body.innerHTML = '<p><br></p>'
+    body.setAttribute('contenteditable', 'false')
+    expect(check()).toBeUndefined()
+    body.setAttribute('contenteditable', 'true')
+    frame.setAttribute('sandbox', '')
+    expect(check()).toBeUndefined()
+    frame.removeAttribute('sandbox')
+    document.body.insertAdjacentHTML('beforeend','<input type="password">')
+    expect(check()).toBeUndefined()
+  })
+  it('uses the exact visible owner of an inherited blank editor as one text field, never a sibling frame', () => {
+    const { body } = editor()
+    const args = { selector: '#second', text: '8', allowFlags: true }
+    const input = vi.fn()
+    body.addEventListener('input', input)
+    expect(run({ ...args, action: 'value' })).toMatchObject({ ok: true, value: '' })
+    expect(run({ ...args, action: 'fill' })).toMatchObject({ ok: true, filled: true })
+    expect(input).toHaveBeenCalledOnce()
+    expect(body.querySelector('p')?.textContent).toBe('8')
+    expect(run({ ...args, action: 'value' })).toMatchObject({ ok: true, value: '8' })
+    expect(run({ ...args, action: 'compare' })).toMatchObject({ ok: true, matches: true })
+    expect(run({ ...args, action: 'fill', text: '9' })).toMatchObject({ ok: false, dispatched: false })
+    expect(body.textContent).toBe('8')
+    expect(document.querySelector<HTMLIFrameElement>('#first')!.contentDocument!.body.textContent).toBe('')
+    expect(input).toHaveBeenCalledOnce()
+  })
+  it('refuses nested private, noneditable, non-blank or complex documents as fields', () => {
+    const { body, frame } = editor()
+    const blocked = () => {
+      for (const action of ['value', 'compare', 'fill']) {
+        expect(run({ action, selector: '#second', text: '9', allowFlags: true })).toMatchObject({ ok: false })
+      }
+    }
+    for (const html of ['<p>A</p><p>B</p>', '<p><img></p>', '<input type="password">', '<span data-zerror-private>hidden</span>',
+      '<p hidden>hidden</p>', '<p aria-hidden="true">hidden</p>', '<div aria-readonly="true"><br></div>']) {
+      body.innerHTML = html
+      const before = body.innerHTML
+      blocked()
+      expect(body.innerHTML).toBe(before)
+    }
+    body.innerHTML = '<p><br></p>'
+    body.setAttribute('contenteditable', 'false')
+    blocked()
+    body.setAttribute('contenteditable', 'true')
+    document.body.setAttribute('data-zerror-private', '')
+    try { blocked() } finally { document.body.removeAttribute('data-zerror-private') }
+    frame.contentDocument!.head.innerHTML = '<meta data-zerror-private>'
+    blocked()
+    frame.contentDocument!.head.innerHTML = ''
+    const privateInput = document.createElement('input')
+    privateInput.type = 'password'
+    document.body.append(privateInput)
+    blocked()
+    privateInput.remove()
+    expect(run({ action: 'fill', selector: '#second', text: '9', allowFlags: false })).toMatchObject({ ok: false })
+    Object.defineProperty(frame.contentDocument!, 'URL', { value: 'https://other.example/' })
+    blocked()
+  })
+  it('stops if a blank editor rejects input or changes during focus', () => {
+    const { body, frame } = editor()
+    const fill = () => run({ action: 'fill', selector: '#second', text: '8', allowFlags: true })
+    body.addEventListener('beforeinput', e => e.preventDefault(), { once: true })
+    expect(fill()).toMatchObject({ ok: false, dispatched: false })
+    expect(body.textContent).toBe('')
+    vi.spyOn(body, 'focus').mockImplementation(() => frame.remove())
+    expect(fill()).toMatchObject({ ok: false, dispatched: false })
+    expect(body.textContent).toBe('')
+  })
   it('Windows 只为当前可见 HTTPS PDF 追加页码，保留签名查询和原节点，不重复加载同页', () => {
     document.body.innerHTML = '<embed type="application/pdf" src="https://cdn.example/a.pdf?file=1%2F2"><div></div>'
     const pdf = document.querySelector('embed')!
@@ -135,7 +236,7 @@ it('只允许导出有界图片元素，不截取普通容器或密码控件', a
 
 it('课程音频绑定同一文档中的音频元素，并排除临时媒体与登录页', () => {
   document.body.innerHTML = '<audio title="http://cdn.example.test/source.mp3#duration=3"></audio><video src="https://cdn.example.test/video.mp3"></video>'
-  const args = { action: 'media_sources', selector: 'audio,video', sources: ['https://cdn.example.test/source.mp3'] }
+  const args = { action: 'media_sources', host:'example.test', selector: 'audio,video', sources: ['https://cdn.example.test/source.mp3'] }
   expect(run(args)).toEqual({ ok: true })
   expect(run({ ...args, sources: ['https://cdn.example.test/video.mp3'] })).toMatchObject({ ok: false, reason: 'media_changed' })
   document.querySelector('audio')!.setAttribute('title', 'blob:https://cdn.example.test/example')
@@ -145,14 +246,18 @@ it('课程音频绑定同一文档中的音频元素，并排除临时媒体与�
 })
 
 it('跨域听力材料只接受播放器实际加载的音源', () => {
-  const source = 'https://s2.cldisk.com/audio/example.mp3'
+  const policy = JSON.parse(readFileSync('src-tauri/security/embedded-audio.json', 'utf8'))
+  expect(policy).toContainEqual({player:'https://mooc1.chaoxing.com/ananas/common-modules/audioplay/audioplay.html',sourceOrigin:'https://s2.cldisk.com'})
+  const source = 'https://cdn.sample-education.test/audio/example.mp3'
   document.body.innerHTML = `<audio title="${source}"><source src="${source}"></audio>`
-  const args = { action: 'media_sources', selector: 'audio', sources: [source] }
+  const args = { action: 'media_sources', host:'education.test', selector: 'audio', sources: [source] }
   expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
   const audio = document.querySelector('audio')!
   Object.defineProperty(audio, 'currentSrc', { configurable: true, value: source })
   expect(run(args)).toEqual({ ok: true })
-  Object.defineProperty(audio, 'currentSrc', { value: 'https://s2.cldisk.com/audio/other.mp3' })
+  Object.defineProperty(audio, 'currentSrc', { configurable:true, value: source.replace('https:', 'http:') })
+  expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
+  Object.defineProperty(audio, 'currentSrc', { value: 'https://cdn.sample-education.test/audio/other.mp3' })
   expect(run(args)).toMatchObject({ ok: false, reason: 'media_changed' })
 })
 
@@ -169,6 +274,18 @@ it('额外 DOM 属性只有通过原生凭据隔离后才投影，私密属性�
   const hidden = run({ ...args, allowFlags: true }).nodes[0]
   expect(hidden.text).toBe('')
   expect(hidden.attributes['data-course']).toBeUndefined()
+})
+
+it('只对允许读取的隐藏数字提供零值标记，不暴露原值', () => {
+  document.body.innerHTML = '<input type="hidden" value="0"><input type="hidden" value="12">' +
+    '<input type="hidden" value=""><input type="hidden" value="text"><input value="0">' +
+    '<div data-zerror-private><input type="hidden" value="0"></div><input type="password" value="0">'
+  const args = { action: 'query', selector: 'input', limit: 10, attributes: ['value'] }
+  for (const node of run(args).nodes) expect(node.valueIsZero).toBeUndefined()
+  const { nodes } = run({ ...args, allowFlags: true })
+  expect(nodes.map((node: { valueIsZero?: boolean }) => node.valueIsZero))
+    .toEqual([true, false, undefined, undefined, undefined, undefined, undefined])
+  for (const node of nodes) expect(node.attributes.value).toBeUndefined()
 })
 
 it('字形读取拒绝登录文档和无效光栅，只输出所选字体的有界位图特征', async () => {
@@ -190,4 +307,18 @@ it('字形读取拒绝登录文档和无效光栅，只输出所选字体的有�
   expect(new Set(response.glyphs[0].coarse)).toEqual(new Set([255]))
   Object.defineProperty(document,'fonts',{configurable:true,value:{load:async()=>[]}})
   expect(await run(args)).toMatchObject({ok:true,webFont:false})
+})
+
+it('reports page initialization until DOMContentLoaded, without waiting for media', () => {
+  const args = { action:'query', selector:'#next', limit:1 }
+  const state = vi.spyOn(document, 'readyState', 'get').mockReturnValue('loading')
+  expect(run(args).loading).toBe(true)
+  state.mockReturnValue('interactive')
+  const navigation = { domContentLoadedEventEnd: 0 }
+  vi.spyOn(window, 'performance', 'get').mockReturnValue({ getEntriesByType: () => [navigation] } as unknown as Performance)
+  expect(run(args).loading).toBe(true)
+  navigation.domContentLoadedEventEnd = 128
+  expect(run(args).loading).toBeUndefined()
+  state.mockReturnValue('complete')
+  expect(run(args).loading).toBeUndefined()
 })

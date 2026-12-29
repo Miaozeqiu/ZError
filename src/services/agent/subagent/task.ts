@@ -26,7 +26,8 @@ import { assembleBrowserTools } from '../tools'
 import type { ChatToolContext } from '../toolContext'
 import { acquireBrowser, registerChildAbort, releaseBrowser } from './owner'
 import { SUBAGENT_DISABLED_HINT, SUBAGENTS_ENABLED } from './enabled'
-import { summarizeSubagentReceipt } from './receipt'
+import { childOutcome, summarizeSubagentReceipt } from './receipt'
+import { newRun } from '../core/run'
 import { runAgentTurnLoop } from './runtime'
 
 const DEFAULT_ROUNDS: Record<AgentSubagentKind, number> = {
@@ -40,17 +41,6 @@ const promptOf = (kind: AgentSubagentKind) => {
 }
 
 const needsBrowser = (kind: AgentSubagentKind) => kind === 'explore' || kind === 'execute'
-
-const lastFinishOf = (session?: AgentChatSession | null) => {
-  const steps = [...(session?.messages || [])].reverse().flatMap((message) => message.steps || [])
-  const finish = steps.find((step) => step.name === 'browser_finish' && step.result)
-  if (!finish?.result) return null
-  try {
-    return JSON.parse(finish.result) as Record<string, unknown>
-  } catch {
-    return null
-  }
-}
 
 export const runBrowserTask = async (input: {
   args: Record<string, unknown>
@@ -73,6 +63,7 @@ export const runBrowserTask = async (input: {
   }
   const goal = String(args.goal || '').replace(/\s+/g, ' ').trim()
   if (!goal) return JSON.stringify({ ok: false, error: '缺少 goal' })
+  if (ctx.abort.aborted) return JSON.stringify({ ok: false, error: '父任务已中止' })
   const browserId = ctx.browserId()
   if (!browserId) return JSON.stringify({ ok: false, error: '当前没有浏览器窗口' })
 
@@ -94,6 +85,7 @@ export const runBrowserTask = async (input: {
     status: 'running',
     startedAt: Date.now(),
   }
+  const parentTodo = parent?.todos?.find(item => item.id === job.todoId && item.status === 'pending')?.text
   if (parent) {
     patchSession(ctx.sessionId, (session) => ({
       ...session,
@@ -124,6 +116,7 @@ export const runBrowserTask = async (input: {
   }
   const assistantMessage: AgentChatMessage = {
     id: assistantId,
+    run: { ...newRun(assistantId), goalMessageId: userMessage.id, usedBrowser: false },
     role: 'assistant',
     content: '',
     steps: [],
@@ -135,32 +128,27 @@ export const runBrowserTask = async (input: {
 
   const abort = new AbortController()
   chatAborts.set(childId, abort)
-  registerChildAbort(ctx.sessionId, abort)
+  const unregister = registerChildAbort(ctx.sessionId, abort)
   const onParentAbort = () => {
     if (!abort.signal.aborted) abort.abort()
   }
   ctx.abort.addEventListener('abort', onParentAbort, { once: true })
 
-  const url = peekAppBrowserUrl(browserId) || listAppBrowsers().find((item) => item.id === browserId)?.url || ''
-  const profile = getActiveAgentProfile()
-  const catalog = getEnabledSkillCatalog('browser')
-  const caps = hostCapabilitiesFor(url)
-  const tools = assembleBrowserTools({
-    url,
-    role: kind,
-    capabilities: caps,
-  })
-  const systemPrompt = [
-    buildBrowserSystemPrompt({ catalog }),
-    profile.systemOverlay.trim() ? `【附加规则】\n${profile.systemOverlay.trim()}` : '',
-    promptOf(kind),
-  ].filter(Boolean).join('\n\n')
-
-  const releaseIfHeld = () => {
-    releaseBrowser(browserId, jobId)
-  }
-
   try {
+    const url = peekAppBrowserUrl(browserId) || listAppBrowsers().find((item) => item.id === browserId)?.url || ''
+    const profile = getActiveAgentProfile()
+    const catalog = getEnabledSkillCatalog('browser')
+    const caps = hostCapabilitiesFor(url)
+    const tools = assembleBrowserTools({
+      url,
+      role: kind,
+      capabilities: caps,
+    })
+    const systemPrompt = [
+      buildBrowserSystemPrompt({ catalog }),
+      profile.systemOverlay.trim() ? `【附加规则】\n${profile.systemOverlay.trim()}` : '',
+      promptOf(kind),
+    ].filter(Boolean).join('\n\n')
     const result = await runAgentTurnLoop({
       sessionId: childId,
       assistantId,
@@ -199,19 +187,13 @@ export const runBrowserTask = async (input: {
     })
 
     const childNow = liveSession(childId)
-    const finish = lastFinishOf(childNow)
+    const outcome = childOutcome(childNow?.messages.find(item => item.id === assistantId),
+      { ...result, aborted: result.aborted || abort.signal.aborted || ctx.abort.aborted })
     const playback = nativeWatchFor(browserId)
-    const ok = !result.failed && !result.aborted && finish?.ok !== false
-    const summary = String(finish?.summary || childNow?.messages.find((item) => item.id === assistantId)?.content || result.text || goal)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 400)
     const receipt = summarizeSubagentReceipt({
-      ok,
+      ...outcome,
       kind,
-      summary: summary || (result.aborted ? '已中止' : result.failed || '子任务结束'),
       url: peekAppBrowserUrl(browserId) || url,
-      error: result.failed || (result.aborted ? '已中止' : finish && finish.ok === false ? String(finish.error || '') : undefined),
       playing: playback ? !playback.paused && !playback.ended : undefined,
       jobs: packAgentPanel(browserId)?.jobLine,
       wrote: childNow?.messages.some((message) => (message.steps || []).some((step) => step.name === 'write_agent_skill_file' && step.status === 'done')),
@@ -239,8 +221,9 @@ export const runBrowserTask = async (input: {
       updatedAt: Date.now(),
     }))
 
-    if (receipt.ok && job.todoId) {
-      const current = liveSession(ctx.sessionId)?.todos || []
+    const current = liveSession(ctx.sessionId)?.todos || []
+    if (receipt.ok && job.todoId && parentTodo && current.some(item =>
+      item.id === job.todoId && item.status === 'pending' && item.text === parentTodo)) {
       const next = applyBrowserTodo(current, { action: 'check', id: job.todoId })
       if (next.ok) {
         patchSession(ctx.sessionId, (session) => ({ ...session, todos: next.todos, updatedAt: Date.now() }))
@@ -248,13 +231,20 @@ export const runBrowserTask = async (input: {
       }
     }
 
-    sessions.value = sessions.value.filter((item) => item.id !== childId)
-    persistSoon(true)
     return JSON.stringify(receipt)
+  } catch (error) {
+    patchSession(ctx.sessionId, session => ({
+      ...session, jobs: (session.jobs || []).map(item => item.id === jobId
+        ? { ...item, status: abort.signal.aborted ? 'stopped' : 'failed', endedAt: Date.now() } : item),
+      updatedAt: Date.now(),
+    }))
+    throw error
   } finally {
+    unregister()
     ctx.abort.removeEventListener('abort', onParentAbort)
     if (chatAborts.get(childId) === abort) chatAborts.delete(childId)
-    releaseIfHeld()
+    releaseBrowser(browserId, jobId)
     sessions.value = sessions.value.filter((item) => item.id !== childId)
+    persistSoon(true)
   }
 }

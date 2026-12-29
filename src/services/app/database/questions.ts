@@ -380,7 +380,28 @@ export async function moveQuestionToFolder(questionId: number, targetFolderId: n
 
 // 添加新题目
 
-export async function addQuestion(questionData: { importRow?: { batch: string; position: number }; content: string; options?: string; answer: string; question_type?: string; folderId: string | number; isAi?: number; importance?: number; mastery?: number; difficulty?: number }): Promise<AIResponse> {
+type ImportRow = { batch: string; position: number }
+type QuestionFields = {
+  content: string
+  options?: string
+  answer: string
+  question_type?: string
+  importance?: number
+  mastery?: number
+  difficulty?: number
+}
+type QuestionInput = QuestionFields & { folderId: string | number; isAi?: number; importRow?: ImportRow }
+
+export async function addDocumentQuestions(folderId: number, rows: (QuestionFields & { importRow: ImportRow })[]) {
+  return invoke<number[]>('add_document_questions', {
+    folderId,
+    questions: rows.map(({ question_type, options, ...row }) => ({
+      ...row, questionType: question_type || null, options: options || null,
+    })),
+  })
+}
+
+export async function addQuestion(questionData: QuestionInput): Promise<AIResponse> {
   const folderId = typeof questionData.folderId === 'string' ? parseInt(questionData.folderId) : questionData.folderId;
   
   if (!isTauri()) {

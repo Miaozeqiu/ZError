@@ -93,6 +93,61 @@ describe('模型无有效输出与拒绝', () => {
 })
 
 describe('工具调度与无进展保护', () => {
+  it.each([true, false])('同批导航、安装与发现依赖最新站点，安装成功为 %s', async success => {
+    const catalog = 'browser_site_demo__catalog'
+    const batch = ['browser_navigate', 'install_website_repository', 'load_agent_tools',
+      'read_agent_skill_file', catalog, 'get_file_info']
+    const calls: string[] = []
+    const resolve = (name: string) => ({ type: 'function' as const, function: { name, parameters: { type: 'object' } } })
+    let page = 'previous', installed = false, localRead = false
+    api.request.mockResolvedValueOnce(reply({ tool_calls: batch.map((name, i) => call(name, 'id' + i)) }))
+      .mockResolvedValueOnce(reply({ content: '已检查。' }))
+    await runTextModel('打开测试网站并安装经验，再查目录', undefined, {
+      maxRounds: 3, validateTools: true, tools: batch.filter(name => name !== catalog).map(resolve),
+      resolveAvailableTool: async name => {
+        calls.push('resolve:' + installed)
+        return installed && name === catalog ? resolve(name) : undefined
+      },
+      executeTool: async ({ name }) => {
+        if (name === 'get_file_info') {
+          localRead = true
+          return '{"ok":true}'
+        }
+        if (name === 'browser_navigate') {
+          await Promise.resolve()
+          page = 'target'
+          calls.push('arrived')
+        } else if (name === 'install_website_repository') {
+          calls.push('install:' + page)
+          await new Promise<void>(done => setTimeout(done, 0))
+          installed = success
+          calls.push('installed:' + installed + '/local:' + localRead)
+          return JSON.stringify({ ok: success })
+        } else calls.push(name + ':' + installed)
+        return '{"ok":true}'
+      },
+    })
+    expect(calls).toEqual(['arrived', 'install:target', 'installed:' + success + '/local:true', 'load_agent_tools:' + success,
+      'read_agent_skill_file:' + success, 'resolve:' + success, ...(success ? [catalog + ':true'] : [])])
+    const messages = input(1).messages.filter((row: any) => row.role === 'tool')
+    expect(messages.map((row: any) => row.tool_call_id)).toEqual(batch.map((_, i) => 'id' + i))
+    if (!success) expect(messages[4].content).toContain('无此工具')
+  })
+
+  it('异步解析工具期间被用户停止时不再派发', async () => {
+    const abort = new AbortController()
+    const executeTool = vi.fn()
+    api.request.mockResolvedValueOnce(reply({ tool_calls: [call('browser_click', 'late', { ref: 'e2' })] }))
+    await expect(runTextModel('检查网页', undefined, {
+      signal: abort.signal, executeTool, validateTools: true,
+      resolveAvailableTool: async name => {
+        abort.abort()
+        return { type: 'function', function: { name, parameters: { type: 'object' } } }
+      },
+    })).rejects.toMatchObject({ name: 'ModelStoppedError' })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+
   it.each(['list_folders', 'get_file_info'])('重复 %s 限制模型请求，提醒不累积', async name => {
     const events: ModelRunEvent[] = []
     const executeTool = vi.fn(async () => '{"ok":true}')

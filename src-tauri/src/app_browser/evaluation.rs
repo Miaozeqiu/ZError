@@ -215,7 +215,7 @@ pub(crate) fn format_eval_error_near(raw: &str, script: &str) -> String {
   raw.chars().take(240).collect()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) fn new_eval_token() -> String {
   format!(
     "{:x}{:x}",
@@ -225,6 +225,69 @@ pub(super) fn new_eval_token() -> String {
       .unwrap_or(0),
     std::process::id()
   )
+}
+
+// The old title channel required a WebView round trip per 360 UTF-16 units.
+// A navigation or a page changing its own title could lose any one of them.
+// Use one main-world evaluation and one native callback. Never replay it.
+#[cfg(any(windows, test))]
+fn webview2_expression(script: &str) -> String {
+  let prepared = prepare_eval_script(script);
+  format!(r#"(function(){{
+    try {{
+      var value = {prepared};
+      var out = JSON.stringify(value === undefined ? null : value);
+      return typeof out === 'string' ? out : 'null';
+    }} catch (e) {{
+      return JSON.stringify({{__error: String(e && e.message || e).slice(0, 240)}});
+    }}
+  }})()"#)
+}
+
+#[cfg(any(windows, test))]
+fn webview2_result(raw: &serde_json::Value) -> Result<String, String> {
+  let text = raw["result"]["value"].as_str().ok_or("执行结果丢失")?;
+  if text.encode_utf16().take(72_001).count() > 72_000 {
+    return Err("执行结果过长".into());
+  }
+  Ok(text.to_owned())
+}
+
+#[cfg(windows)]
+async fn evaluate_webview2(view: &tauri::Webview, script: &str) -> Result<String, String> {
+  let params = serde_json::json!({
+    "expression": webview2_expression(script), "returnByValue": true,
+    "awaitPromise": false, "userGesture": false, "silent": true
+  });
+  let raw = crate::webview2::call_ms(
+    view, "Runtime.evaluate", zeroize::Zeroizing::new(params.to_string()), "网页脚本执行失败", 10_000,
+  ).await?;
+  webview2_result(&raw)
+}
+
+#[cfg(test)]
+mod webview2_eval_tests {
+  use super::*;
+  use serde_json::json;
+
+  #[test]
+  fn one_expression_without_title_or_shared_window_state() {
+    let expr = webview2_expression("const n = 3; return n");
+    assert_eq!(expr.matches("const n = 3").count(), 1);
+    for forbidden in ["document.title", "ZRRESULT", "__ZE_EVAL_MAP__", "setTimeout"] {
+      assert!(!expr.contains(forbidden));
+    }
+  }
+
+  #[test]
+  fn preserve_json_and_old_utf16_limit_without_truncating() {
+    let raw = json!({"snapshot":"课程😀".repeat(7000)}).to_string();
+    let response = |value: &str| json!({"result":{"type":"string", "value":value}});
+    assert_eq!(webview2_result(&response(&raw)), Ok(raw));
+    assert!(webview2_result(&response(&"😀".repeat(36_000))).is_ok());
+    assert!(webview2_result(&response(&"😀".repeat(36_001))).is_err());
+    assert!(webview2_result(&json!({"result":{"type":"undefined"}})).is_err());
+  }
 }
 
 #[tauri::command]
@@ -263,7 +326,9 @@ pub async fn browser_eval(app: AppHandle, id: String, script: String, expected_e
   let webview = find_browser(&app, &id)?;
   #[cfg(target_os = "linux")]
   return super::evaluation_linux::evaluate(&webview, prepare_eval_script(script)).await;
-  #[cfg(not(target_os = "linux"))]
+  #[cfg(windows)]
+  return evaluate_webview2(&webview, script).await;
+  #[cfg(not(any(windows, target_os = "linux")))]
   {
   let token = new_eval_token();
   let prepared = prepare_eval_script(script);

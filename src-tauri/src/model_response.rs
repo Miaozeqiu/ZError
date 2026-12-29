@@ -69,8 +69,26 @@ pub fn callback_succeeded(content: &str, reported_success: Option<bool>) -> bool
     reported_success != Some(false) && !content.trim().is_empty() && failure_message(content).is_none()
 }
 
+// A successful comparison callback is valid transport data, but neither value
+// of "same" says anything about the truth of the question itself.
+pub fn is_same_question_result(text: &str) -> bool {
+    fn inspect(text: &str, depth: usize) -> bool {
+        if depth > 4 || !text.contains("same") { return false; }
+        let text = text.trim();
+        let Some(start) = text.find('{') else { return false; };
+        let Some(end) = text.rfind('}').filter(|&end| end > start) else { return false; };
+        let Ok(value) = serde_json::from_str::<Value>(&text[start..=end]) else { return false; };
+        value.get("same").is_some_and(Value::is_boolean)
+            || ["answer", "anwser", "content"].iter().any(|key| {
+                value.get(key).and_then(Value::as_str).is_some_and(|inner| inspect(inner, depth + 1))
+            })
+    }
+    inspect(text, 0)
+}
+
 pub fn validate_answer(answer: &str) -> Result<(), String> {
     if answer.split("###").all(|slot| slot.trim().is_empty()) { return Err("模型答案为空，不保存题目".into()); }
+    if is_same_question_result(answer) { return Err("同题判断结果不能作为答案保存".into()); }
     if let Some(error) = failure_message(answer) { return Err(format!("模型调用失败，不保存题目：{}", error)); }
     Ok(())
 }
@@ -85,7 +103,22 @@ mod tests {
             let text = case["input"].as_str().unwrap();
             let fails = case["fails"].as_bool().unwrap();
             assert_eq!(failure_message(text).is_some(), fails, "{}", text);
-            assert_eq!(validate_answer(text).is_err(), fails, "{}", text);
+            let answer_invalid = case["answerInvalid"].as_bool().unwrap_or(fails);
+            assert_eq!(validate_answer(text).is_err(), answer_invalid, "{}", text);
+        }
+    }
+    #[test]
+    fn same_question_protocol_is_never_a_judgement_answer() {
+        for verdict in [
+            r#"{"same":false}"#,
+            r#"{"same": true, "matched_id": 42}"#,
+            "```json\n{\"same\":false}\n```",
+            r#"{"answer":"{\"same\":false}"}"#,
+        ] {
+            assert!(validate_answer(verdict).is_err(), "{verdict}");
+        }
+        for answer in ["对", "错", "true", "false", "正确", "错误", r#"{"answer":"false"}"#] {
+            assert!(validate_answer(answer).is_ok(), "{answer}");
         }
     }
     #[test]

@@ -38,6 +38,7 @@ let app: App
 let pinned = true
 const quote = vi.fn()
 const ask = vi.fn()
+const openModel = vi.fn()
 const pointer = (target: Element) => {
   const event = new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })
   target.dispatchEvent(event)
@@ -57,7 +58,7 @@ beforeEach(async () => {
   pinned = true
   root = document.createElement('div'); document.body.append(root)
   app = createApp({ render: () => h(AgentChatThread, {
-    showFeatureCards: false, fileManagerLabel: '文件', onQuote: quote, onAsk: ask,
+    showFeatureCards: false, fileManagerLabel: '文件', onQuote: quote, onAsk: ask, onOpenModel: openModel,
     'onUpdate:pinned': (value: boolean) => { pinned = value },
   }) })
   app.mount(root)
@@ -235,6 +236,37 @@ it('keeps a separate receipt error between tool groups', async () => {
   expect(panel.textContent).not.toContain('重试操作')
 })
 
+it('offers setup actions for saved model configuration errors without changing the conversation', async () => {
+  const errors = ['请先在模型设置的 agent 里选择一个模型', '当前平台还没有填写 API Key']
+  state.chat.value = { messages: errors.map((error, index) => ({
+    id: String(index), role: 'assistant', content: '', status: 'failed', steps: [], error,
+  })) }
+  await nextTick()
+  const [model, key] = thread().querySelectorAll('.setup-notice')
+  expect(thread().querySelector('.chat-error, .model-response-hint')).toBeNull()
+  expect(model.textContent).toContain('选择模型')
+  expect(key.textContent).toContain('API Key')
+  model.querySelector('button')!.click()
+  key.querySelector<HTMLButtonElement>('.switch-model')!.click()
+  expect(openModel).toHaveBeenCalledTimes(2)
+  const navigate = vi.fn(), settings = vi.fn()
+  window.addEventListener('navigate-tab', navigate, { once: true })
+  window.addEventListener('open-model-settings', settings, { once: true })
+  key.querySelector<HTMLButtonElement>('.setup-action')!.click()
+  expect(navigate.mock.calls[0][0].detail).toBe('settings')
+  expect(settings.mock.calls[0][0].detail).toBe('agent')
+  expect(state.chat.value.messages.map((row: { error: string }) => row.error)).toEqual(errors)
+})
+
+it('keeps API key failures from a provider distinct from missing local configuration', async () => {
+  const error = 'HTTP 401: invalid API key'
+  state.chat.value = { messages: [{ id: 'refused', role: 'assistant', content: '', status: 'failed', steps: [], error }] }
+  await nextTick()
+  expect(thread().querySelector('.setup-notice')).toBeNull()
+  expect(thread().querySelector('.chat-error')?.textContent).toBe(error)
+  expect(thread().querySelector('.model-response-hint')?.textContent).toContain('API Key 无效')
+})
+
 it('shows only the active model request after collapsed tool calls', async () => {
   state.chat.value = { messages: [{
     id: 'reply', role: 'assistant', content: '', status: 'streaming', waiting: true,
@@ -284,6 +316,8 @@ it('shows collapsible reasoning with elapsed time and supports older messages wi
 
 it('folds completed progress above the final reply and keeps saved questions visible', async () => {
   const run = newRun('finished', 1000)
+  Object.assign(run.usage, { modelMs: 9050, requests: 3, toolMs: 5177, tools: 3, userWaitMs: 1200,
+    videoWaitMs: 173000, inputTokens: 19500, reportedInputTokens: 16550, reportedRequests: 2 })
   transitionRun(run, 'running', 2000)
   const progress = '我先核对资料。'
   const answer = '资料已核对，题目已保存。'
@@ -312,6 +346,7 @@ it('folds completed progress above the final reply and keeps saved questions vis
   expect(toggle.textContent?.trim()).toBe('用时 3分钟 10秒')
   expect(panel.hasAttribute('inert')).toBe(true)
   expect(thread().textContent).not.toContain(progress)
+  expect(thread().textContent).not.toContain('模型请求')
   expect(thread().textContent).toContain(answer)
   expect(root.querySelector('.write-head')).not.toBeNull()
 
@@ -319,6 +354,12 @@ it('folds completed progress above the final reply and keeps saved questions vis
   await nextTick()
   expect(panel.hasAttribute('inert')).toBe(false)
   expect(panel.textContent).toContain(progress)
+  expect(panel.textContent).toContain('模型请求 3 次，9.1 秒')
+  expect(panel.textContent).toContain('工具执行 3 次，5.2 秒')
+  expect(panel.textContent).toContain('等待确认 1.2 秒')
+  expect(panel.textContent).toContain('等待视频 2 分 53 秒')
+  expect(panel.textContent).toContain('2/3 次请求返回输入用量，合计 16,550 token')
+  expect(panel.textContent).not.toContain('19,500')
   expect(panel.textContent).toContain('2 次调用')
   expect(panel.textContent).not.toContain(answer)
   toggle.click()
@@ -341,6 +382,7 @@ it('only uses recorded timing and preserves unmarked historical replies', async 
   await nextTick()
   expect([...root.querySelectorAll('.task-elapsed')].map(label => label.textContent)).toEqual(['用时 4秒'])
   expect(root.querySelector('button.task-elapsed')).toBeNull()
+  expect(root.querySelector('.task-breakdown')).toBeNull()
   expect(thread().textContent).toContain('历史答复')
   expect(thread().textContent).toContain('等待帮助')
 })

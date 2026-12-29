@@ -1,9 +1,12 @@
 import { enqueueTurn, nextQueuedTurn, type PendingTurn } from './turnInbox'
 import { grantAttachments } from './attachmentGrants'
-import { recoveryPrompt, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
+import { recoveryPrompt, startTurnRun, turnAttachments, turnRecovery, turnSystemContext } from './turnContext'
 import { estimateTextTokens } from '../model/contextBudget'
-import { recoveryMode, requestsLogin } from './taskGoals'
-import { newRun, classifyFailure, transitionRun } from './core/run'
+import { modelHasVision } from '../model/configTypes'
+import { visualObservationHint } from './visualObservation'
+import { recoveryMode, requestsLogin, taskGoalText } from './taskGoals'
+import { asksAboutPage } from './openingObservation'
+import { classifyFailure, transitionRun } from './core/run'
 /** 一轮对话：组 prompt、跑模型、写回消息。会话状态在 chatStore.ts。 */
 import { databaseService } from '../app/database'
 import { isBrowserHome, peekAppBrowserUrl } from '../browser/appBrowser'
@@ -14,6 +17,8 @@ import { getActiveAgentProfile } from './agentProfiles'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { browserChapterContext } from './websiteRuntime/observations'
 import { formatBrowserLiveContext } from './browserLoop'
+import { sitePopupHint } from './websiteRuntime/popupReturn'
+import { homeworkListHint } from './websiteRuntime/homeworkListHint'
 import { rememberBrowserTaskIntent } from './browserTask'
 import { bindAllWatchAgents, flushAllWatchAfterTurn } from '../platform'
 import {
@@ -49,7 +54,7 @@ import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
 import { isFileAttachment, isImageAttachment } from './folderTokens'
 import { buildModelHistory } from './modelHistory'
-import { additionalTopics, promptTopics } from './promptScope'
+import { additionalTopics, turnPromptScope } from './promptScope'
 import { browserWorkflowForTurn, topicInstructions, siteToolWorkflowInstructions } from './prompts'
 import { redactObject, redactText } from '../security/secretRedaction'
 import { redactNative } from '../security/secureStore'
@@ -57,7 +62,7 @@ import { runAgentTurnLoop } from './subagent/runtime'
 import { assembleAgentTools, availableAgentTools } from './tools'
 import { useSettings } from '../app/settings'
 import { claimBrowserForNewMessage } from '../browser/control'
-import { experienceHostForPage, installedLoginEntry, websiteRepositoryHosts } from './websiteRepository'
+import { experienceHostForPage, installedBrowseEntry, installedLoginEntry, uninstalledBrowseTarget, websiteRepositoryHosts } from './websiteRepository'
 
 const matchSubjectInText = <T extends { id: number; name: string }>(text: string, subjects: T[]) => {
   const raw = String(text || '')
@@ -143,7 +148,7 @@ export const sendChatMessage = async (
   const assistantId = options?.assistantId || `assistant-${crypto.randomUUID()}`
   const assistantMessage: AgentChatMessage = {
     id: assistantId,
-    run: { ...newRun(assistantId, Date.now(), checkpoint), usedBrowser: false, goalMessageId: recovery?.goalMessageId || userMessage.id },
+    run: startTurnRun(assistantId, userMessage.id, priorTask),
     todos: recoveryMessage?.todos?.map(todo => ({ ...todo })),
     role: 'assistant',
     content: '',
@@ -207,7 +212,7 @@ export const sendChatMessage = async (
     })
     if (options?.kind !== 'watch') {
       await prepareTurn(abort.signal, () => attachStudyFromUserText(sessionId, content, abort.signal))
-      rememberBrowserTaskIntent(sessionId, content)
+      rememberBrowserTaskIntent(sessionId, content, priorTask.goalHistory)
       streamSubjectId = Number(String(content).match(/subject_id\s*=\s*(\d+)/)?.[1] || liveSession(sessionId)?.studySubjectId)
     }
     await prepareTurn(abort.signal, () => claimBrowserForNewMessage({
@@ -222,9 +227,9 @@ export const sendChatMessage = async (
     const browserId = String(sessions.value.find((item) => item.id === sessionId)?.browserId || '').trim()
     const isBrowserChat = Boolean(browserId)
     const profile = getActiveAgentProfile()
-    const skillCatalog = getEnabledSkillCatalog()
     const promptBody = modelText()
-    const topics = promptTopics(promptBody, current, attachments, recovery?.goalMessageId)
+    const taskText = recovery ? taskGoalText(current.messages, assistantId) || promptBody : promptBody
+    const { topics, catalog } = turnPromptScope(taskText, current, attachments, getEnabledSkillCatalog(), peekAppBrowserUrl(browserId))
     const overlay = String(profile.systemOverlay || '').trim()
     const [studyPrefix, browserPrefix] = await prepareTurn(abort.signal, () => Promise.all([
       studyStatePrefix(sessionId), isBrowserChat ? browserStatePrefix(sessionId) : Promise.resolve(''),
@@ -234,8 +239,8 @@ export const sendChatMessage = async (
     const { modelConfigManager } = await import('../model/config')
     await prepareTurn(abort.signal, () => modelConfigManager.ready)
     const turnSystemPrompt = turnSystemContext({
-      topics, catalog: skillCatalog, overlay, platforms: modelConfigManager.getSettings().platforms,
-      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, current.messages, compacted.kept),
+      topics, catalog, overlay, platforms: modelConfigManager.getSettings().platforms,
+      summary: contextSummaryPrompt(compacted.summary), recovery: recoveryPrompt(priorTask, compacted.kept),
       environment: envBlock,
     })
     const modelPrompt = `【消息ID：${userMessage.id}】\n${modelUserContent(promptBody, turnAttachments(current, attachments))}`
@@ -255,21 +260,33 @@ export const sendChatMessage = async (
     await prepareTurn(abort.signal, () => Promise.all([
       experienceHostForPage(currentUrl).catch(() => ''),
     ]))
-    const loginEntry = !checkpoint && requestsLogin(promptBody) && (!currentUrl || isBrowserHome(currentUrl))
-      ? await prepareTurn(abort.signal, () => installedLoginEntry(promptBody).catch(() => undefined)) : undefined
+    const entry = !checkpoint && !options?.kind && (!currentUrl || isBrowserHome(currentUrl))
+      ? await prepareTurn(abort.signal, async () => requestsLogin(promptBody)
+        ? installedLoginEntry(promptBody).catch(() => undefined)
+        : installedBrowseEntry(content).catch(() => undefined)) : undefined
+    const shortcutHost = !entry && !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
+      ? await prepareTurn(abort.signal, () => uninstalledBrowseTarget(content).catch(() => undefined)) : undefined
+    const entryAvailable = () => Boolean(entry && isBrowserHome(peekAppBrowserUrl(liveBrowserId())))
     const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
     const loop = await runAgentTurnLoop({
       sessionId,
       assistantId,
       abort,
       modelPrompt,
-      taskText: promptBody,
+      taskText,
       browserPrefixTokens: estimateTextTokens(browserPrefix),
       userContent,
       history,
       systemPrompt: turnSystemPrompt,
       tools: currentTools(),
       deferTools: true,
+      hasWebsiteEntry: entry && !attachments?.length ? entryAvailable : undefined,
+      openingPage: browserId && currentUrl && !checkpoint && !changedGoal && !options?.kind && !options?.steer &&
+        !quizOptionQuotes?.length && asksAboutPage({
+          url: currentUrl, text: content, hasAttachments: !!attachments?.length || !!current.attachments?.length,
+          hasPriorContext: !!history.length || !!compacted.summary || !!overlay,
+        })
+        ? { id: browserId, url: currentUrl } : undefined,
       liveTools: currentTools,
       liveContext: async () => {
         const current = sessions.value.find(item => item.id === sessionId)
@@ -277,15 +294,25 @@ export const sendChatMessage = async (
         const assistant = current?.messages.find(message => message.id === assistantId)
         const steps = assistant?.steps || []
         const extra = topicInstructions(additionalTopics(topics, steps, !!id))
-        if (loginEntry && !steps.some(step => step.name.startsWith('browser_')) && (!id || isBrowserHome(peekAppBrowserUrl(id)))) {
-          return [extra, '【已安装网站的登录入口】' + loginEntry.url + '。直接用 browser_navigate 打开。到站后用实时目录中的 ' + loginEntry.tool + '，它会核对登录状态及处理安全填写。无需预加载、重复安装或提前读文件。'].filter(Boolean).join('\n')
+        if (shortcutHost && !steps.length && isBrowserHome(peekAppBrowserUrl(id))) {
+          return [extra, '目标站点是 ' + shortcutHost + '，尚未加载站点工具。先用 browser_home_shortcuts(action=list) 获取对应入口，按域名核对后打开。到站后查看实时工具，无需读取其他网站的 Skill。'].filter(Boolean).join('\n')
+        }
+        if (entry && entryAvailable() && !steps.some(step => step.name.startsWith('browser_'))) {
+          const hint = 'tool' in entry
+            ? '【已安装网站的登录入口】' + entry.url + '。直接用 browser_navigate 打开。到站后用实时目录中的 ' + entry.tool + '，它会核对登录状态及处理安全填写。无需预加载、重复安装或提前读文件。'
+            : '【已安装网站的浏览入口】' + entry.url + '。第一步直接用 browser_navigate 打开。到站后按用户目标直接调用实时目录里的站点工具。无需提前读文件、加载工具、安装或搜索。'
+          return [extra, hint].filter(Boolean).join('\n')
         }
         if (!id) return extra
         const url = peekAppBrowserUrl(id) || ''
-        const workflow = browserWorkflowForTurn(currentTools(), steps)
+        const available = currentTools()
+        const workflow = browserWorkflowForTurn(available, steps, { url, text: taskText, hasAttachments: Boolean(attachments?.length) })
         const preferSiteTools = workflow === siteToolWorkflowInstructions
         const refs = preferSiteTools ? null : await loadLiveExploreRefs(id, url)
-        return [extra, workflow, formatBrowserLiveContext({
+        const visualHint = assistant && !preferSiteTools && available.some(t => t.function.name === 'browser_screenshot') &&
+          modelHasVision(modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.())
+          ? visualObservationHint(id, url, taskText, assistant) : ''
+        return [extra, workflow, visualHint, homeworkListHint(steps, url), sitePopupHint(current, peekAppBrowserUrl), formatBrowserLiveContext({
           url,
           sessionId,
           todos: assistant?.todos ?? current?.todos ?? [],

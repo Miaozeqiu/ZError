@@ -1,10 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { readBrowserPage } from '../appBrowser'
-import { asObject, evalBrowserView, evalBrowserViewInFrame, evalBrowserViewMainIdle, waitMs } from '../eval'
+import { browserCapabilities } from '../capabilities'
+import { asObject, evalBrowserView, evalBrowserViewInFrame, evalBrowserViewMainIdle, isEvalActBusy, waitMs } from '../eval'
 import { callProtocol } from '../protocol'
 import { probeOnBrowser } from './act'
 import {
   abandonPageSnap,
+  ACCESS_DENIED_HINT,
+  ACTION_SNAPSHOT_HINT,
   actionSnapBudgetMs,
   beginPageSnap,
   cachedPageSnap,
@@ -19,6 +22,7 @@ const lastFocus = new Map<string, string>()
 
 const WAIT_POLL_MS = 150
 const WAIT_TIMEOUT_MS = 8000
+const MAX_ACTION_READ_MS = 4000
 const RESPONSE_LOOKBACK_MS = 8000
 
 const watched = new Set<string>()
@@ -81,26 +85,98 @@ const pageUrl = async (id: string) => {
   return String(state?.url || '')
 }
 
-const pageReady = async (id: string) => {
-  const raw = await evalBrowserView(id, `(function(){ return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '' }; })()`).catch(() => null)
-  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string }
+// Include this small read in the existing navigation probe. Never dispatch
+// another click, and don't wait for unrelated background network activity.
+const visibleBusy = (marker?: string) => `(function(){
+  function shown(el) {
+    if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    var style = getComputedStyle(el);
+    return style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity || 1) > 0 &&
+      (!el.checkVisibility || el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}));
+  }
+  var marker = ${JSON.stringify(marker || '')};
+  if (marker) {
+    var texts = document.createTreeWalker(document.body || document.documentElement, 4);
+    var node, budget = 3000;
+    while (budget-- > 0 && (node = texts.nextNode())) {
+      if (node.data.length > 120 || node.data.trim().replace(/\\s+/g, ' ') !== marker) continue;
+      var parent = node.parentElement;
+      if (parent && !parent.closest('button,a,textarea,select,script,style,[contenteditable]') &&
+          shown(parent) && parent.getBoundingClientRect().width > 1) return true;
+    }
+  }
+  return Array.prototype.some.call(document.querySelectorAll('[aria-busy="true"]'), function(el) {
+    var box = el.getBoundingClientRect();
+    if (box.width <= 1 || !shown(el)) return false;
+    if (box.height > 1) return true;
+    // An expanded panel may have no height until its first response.
+    // Only follow the focused control's explicit, current relationship.
+    var owner = document.activeElement;
+    if (!el.id || !owner || owner.getAttribute('aria-expanded') !== 'true' ||
+        !(owner.getAttribute('aria-controls') || '').split(/\\s+/).includes(el.id) ||
+        document.getElementById(el.id) !== el || !shown(owner)) return false;
+    var button = owner.getBoundingClientRect();
+    return button.width > 1 && button.height > 1;
+  });
+})()`
+
+const pageReady = async (id: string, checkBusy = false, marker?: string, afterScroll = false) => {
+  const raw = await evalBrowserView(id, `(function(){
+    var busy = ${checkBusy ? visibleBusy(marker) : 'false'};
+    return { ready: document.readyState === 'complete' || document.readyState === 'interactive', url: location.href || '', busy: busy,
+      needsPaint: (busy || ${afterScroll}) && document.visibilityState === 'hidden' &&
+        !document.querySelector('input[type="password"], video, audio, [autocomplete="one-time-code"]') };
+  })()`).catch(() => null)
+  if (raw && typeof raw === 'object') return raw as { ready?: boolean; url?: string; busy?: boolean; needsPaint?: boolean }
   return { ready: false, url: '' }
 }
 
 export const waitForNavigation = async (
   id: string,
-  input: { from?: string; expect?: string; timeout?: number; reload?: boolean },
+  input: { from?: string; expect?: string; timeout?: number; reload?: boolean; settleBusy?: boolean | 'pending'; marker?: string; afterScroll?: boolean; signal?: AbortSignal; currentBrowser?: () => string },
 ) => {
   const timeout = Math.min(20000, Math.max(400, input.timeout ?? WAIT_TIMEOUT_MS))
   const started = Date.now()
   const from = String(input.from || '').split('#')[0]
   const expect = String(input.expect || '').trim()
-  let url = await pageUrl(id)
+  let url = input.settleBusy === 'pending' ? from : await pageUrl(id)
   let sawUnready = false
-  while (Date.now() - started < timeout) {
-    const ready = await pageReady(id)
+  let waitingForContent = input.settleBusy === 'pending'
+  let triedPaint = false
+  const busyLimit = Math.max(timeout, 6000)
+  while (Date.now() - started < (waitingForContent ? busyLimit : timeout)) {
+    input.signal?.throwIfAborted()
+    if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
+    const ready = await pageReady(id, Boolean(input.settleBusy), input.marker, input.afterScroll)
+    input.signal?.throwIfAborted()
+    if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
     url = ready.url || await pageUrl(id)
     const bare = url.split('#')[0]
+    // A new route may already be interactive while its list is loading.
+    // Only a fresh snapshot can confirm the contents, never the URL change.
+    // A hidden WebView2 may defer both the very first paint and scroll
+    // events. A changed scrollTop does not imply the list listener ran.
+    // Lease one render for the same URL; never dispatch a synthetic event.
+    const scrollPaint = input.afterScroll && ready.url === input.from
+    if (!triedPaint && ready.ready && ready.needsPaint && ready.url && /^https?:\/\//i.test(ready.url) &&
+      (scrollPaint || (input.settleBusy && ready.busy && Date.now() - started >= 300))) {
+      triedPaint = true
+      const { renderPending } = await browserCapabilities()
+      input.signal?.throwIfAborted()
+      if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
+      if (renderPending) {
+        await callProtocol(id, 'render_pending', { url: ready.url }).catch(() => null)
+        continue
+      }
+    }
+    if (input.settleBusy && ready.busy === true) {
+      waitingForContent = true
+      await waitMs(Date.now() - started < 2400 ? 300 : 600)
+      continue
+    }
+    if (waitingForContent && ready.ready && ready.busy === false) {
+      return { ok: true, url, busyCleared: bare === from }
+    }
     if (ready.ready === false) sawUnready = true
     const settled = ready.ready !== false && (sawUnready || Date.now() - started > 280)
     if (!settled) {
@@ -112,6 +188,7 @@ export const waitForNavigation = async (
     if (!expect && from && bare && bare !== from) return { ok: true, url }
     await waitMs(WAIT_POLL_MS)
   }
+  if (input.currentBrowser && input.currentBrowser() !== id) return { ok: false, url }
   url = await pageUrl(id)
   return { ok: Boolean(url), url, reason: 'timeout' as const }
 }
@@ -307,21 +384,27 @@ export const attachActionSnapshot = async <T extends ActResult>(
   result: T,
   frame?: string,
   includeFrames = false,
+  canSettle?: () => boolean,
 ): Promise<T> => {
   const id = String(browserId || '').trim()
   if (!id) return result
   const gen = beginPageSnap(id)
   const prev = cachedPageSnap(id)
-  let timer = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const broad = result.requiresRefresh || includeFrames
-    const page = await Promise.race([
-      readBrowserPage(id, { frame: result.requiresRefresh ? undefined : frame,
-        acted: !broad, maxFrames: broad ? 8 : 2, gen }),
-      new Promise<null>((resolve) => {
-        timer = window.setTimeout(() => resolve(null), broad ? 4000 : actionSnapBudgetMs())
-      }),
-    ])
+    const read = readBrowserPage(id, { frame: result.requiresRefresh ? undefined : frame,
+      acted: !broad, maxFrames: broad ? 8 : 2, gen })
+    const within = (ms: number) => Promise.race([read, new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), ms)
+    })])
+    const budget = broad ? MAX_ACTION_READ_MS : actionSnapBudgetMs()
+    let page = await within(budget)
+    // An evaluate may still hold the tab's queue. Keep this generation
+    // alive instead of discarding it and queueing a read behind itself.
+    if (!page && budget < MAX_ACTION_READ_MS && canSettle?.() && isEvalActBusy(id)) {
+      page = await within(MAX_ACTION_READ_MS - budget)
+    }
     if (!page) {
       abandonPageSnap(id, gen)
       const changedPage = result.url && prev?.url && result.url !== prev.url
@@ -342,16 +425,23 @@ export const attachActionSnapshot = async <T extends ActResult>(
         hint: [result.hint, `动作后的页面读取失败：${page.error}。不能据此认定页面为空或操作已完成。`].filter(Boolean).join(' ') }
     }
     const clip = clipSnapshot(page.snapshot || '')
+    const busy = 'busy' in page && page.busy === true
+    const denied = 'httpStatus' in page && page.httpStatus === 403
     return {
       ...result,
+      ...(denied ? { httpStatus: 403 } : {}),
+      ...(busy ? { busy: true } : {}),
       url: String(page.url || result.url || ''),
       ...(page.title ? { title: page.title } : {}),
       ...(clip.text ? { snapshot: clip.text } : {}),
       ...(clip.truncated ? { snapshotTruncated: true } : {}),
       hint: [
         result.hint,
-        clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
-        clip.text ? '点下一动作用本次 snapshot 里的 ref。' : '',
+        denied ? ACCESS_DENIED_HINT : '',
+        clip.completeDates && !busy && !denied && !page.snapshot?.includes('部分正文已省略')
+          ? `原快照中带标题和截止日期的 ${clip.completeDates} 行均已保留。仅查询这些字段时按原文回答，不必滚动或重读。其他分页和未加载内容未知。`
+          : clip.truncated ? '快照已截到约 80 行，其余用 browser_find。' : '',
+        busy ? '页面仍在加载，等待内容就绪后只读核对，不要重复点击。' : '',
       ].filter(Boolean).join(' ') || result.hint,
     }
   } catch {
@@ -365,7 +455,7 @@ export const attachActionSnapshot = async <T extends ActResult>(
       hint: [result.hint, '页面读取失败，缓存仅供参考；先 get_page 更新后再使用 ref。'].filter(Boolean).join(' '),
     }
   } finally {
-    if (timer) window.clearTimeout(timer)
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
@@ -378,13 +468,47 @@ const readFocus = async (id: string) => {
   return typeof raw === 'string' ? raw : ''
 }
 
+// Plain live messages are common on pages without ARIA. Consider only a
+// newly appeared short, standalone status, never prose, links or user input.
+function newLoadingText(before: string, after: string) {
+  const old = new Set(before.split('\n'))
+  const loading = /^(?:(?:正在)?(?:查询|加载|读取|获取|刷新)(?:数据|内容|列表|结果)?中?(?:[，, ]*请稍[候后等])?|请稍[候等]|(?:loading|fetching|please wait)(?: (?:data|results))?)[.…。 ]*$/i
+  for (const line of after.split('\n')) {
+    const text = line.match(/^- (?:text|status) "([^"\\]{2,48})"$/)?.[1]
+    if (text && !old.has(line) && loading.test(text) && /正在|中|请稍|[.…。]|loading|fetching|please wait/i.test(text)) return text
+  }
+}
+
+// Some pages disable "more" during a fetch without setting aria-busy.
+// The only difference must be the host's marker on a single button line.
+function onlyButtonDisabled(before: string, after: string) {
+  if (!before || after.length !== before.length + ' [disabled]'.length) return false
+  const lines = before.split('\n')
+  let count = 0
+  const next = after.split('\n')
+  return lines.length === next.length && next.every((line, i) => {
+    if (line === lines[i]) return true
+    if (++count > 1 || !/^\s*- button /.test(line)) return false
+    return line.replace(/(\[ref=e\d+\]) \[disabled\]/, '$1') === lines[i]
+  })
+}
+
 export const observeAfterClick = async (
   id: string,
   result: ActResult,
   fromUrl: string,
   frame?: string,
+  signal?: AbortSignal,
+  currentBrowser?: () => string,
 ): Promise<ActResult> => {
-  const beforeSnap = cachedPageSnap(id)?.snapshot || ''
+  // A hidden opener may stop servicing DOM probes on WebView2. Its focus
+  // and snapshot cannot provide evidence for the newly selected tab.
+  const switched = () => currentBrowser && currentBrowser() !== id
+  signal?.throwIfAborted()
+  if (switched()) return result
+  const previous = cachedPageSnap(id)
+  const beforeSnap = previous?.snapshot || ''
+  let busyCleared = false
   let base: ActResult
   if (!result.ok) {
     base = {
@@ -397,11 +521,15 @@ export const observeAfterClick = async (
     const beforeFocus = lastFocus.get(id)
     const timeout = /passport2|\/login/i.test(from) ? 3500 : 900
     try {
-      const nav = await waitForNavigation(id, { from, timeout })
+      const nav = await waitForNavigation(id, { from, timeout, settleBusy: !previous?.busy, signal, currentBrowser })
+      signal?.throwIfAborted()
+      if (switched()) return result
+      busyCleared = nav.busyCleared === true
       const url = String(nav.url || from)
       const navigated = Boolean(url && from && url.split('#')[0] !== from)
       if (navigated) noteCourseNavigation(id, from, url)
       const focus = await readFocus(id)
+      if (switched()) return result
       if (focus) lastFocus.set(id, focus)
       base = {
         ok: true,
@@ -412,6 +540,7 @@ export const observeAfterClick = async (
         hint: navigated ? `已跳到 ${url}` : undefined,
       }
     } catch {
+      signal?.throwIfAborted()
       base = {
         ok: true,
         text: result.text,
@@ -420,8 +549,61 @@ export const observeAfterClick = async (
       }
     }
   }
-  const seen = await attachActionSnapshot(id, base, frame)
+  signal?.throwIfAborted()
+  if (switched()) return result
+  const samePage = () => Boolean(result.ok && result.dispatched !== false && !result.requiresRefresh && !frame
+    && !base.navigated && base.url === fromUrl && previous && previous.url === fromUrl
+    && !previous.sensitive && !previous.protectedSnapshot && !previous.captcha && !previous.httpStatus
+    && previous === cachedPageSnap(id) && !signal?.aborted && !switched())
+  let seen = await attachActionSnapshot(id, base, frame, false, samePage)
+  signal?.throwIfAborted()
+  if (switched()) return result
+  // The click already ran. On a slow renderer, get one fresh observation
+  // before the next action can replace this view. Never repeat the click.
+  if (seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh && !seen.navigated && seen.url === fromUrl && samePage()) {
+    seen = await attachActionSnapshot(id, base)
+    signal?.throwIfAborted()
+    if (switched()) return result
+  }
   if (result.ok) {
+    const pending = !result.requiresRefresh && !previous?.busy && previous?.url === fromUrl &&
+      !seen.navigated && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh &&
+      seen.url === fromUrl && !seen.httpStatus && newLoadingText(beforeSnap, String(seen.snapshot || ''))
+    if (pending) {
+      const atMarker = cachedPageSnap(id)
+      if (atMarker?.url === fromUrl && !atMarker.sensitive && !atMarker.captcha && !atMarker.protectedSnapshot) {
+        const nav = await waitForNavigation(id, { from: fromUrl, settleBusy: 'pending', marker: pending, signal, currentBrowser })
+        signal?.throwIfAborted()
+        if (switched()) return result
+        if (cachedPageSnap(id) !== atMarker) return { ...base, snapshotStale: true, requiresRefresh: true }
+        seen = await attachActionSnapshot(id, base, frame)
+        signal?.throwIfAborted()
+        if (switched()) return result
+        if (seen.url === fromUrl && newLoadingText(beforeSnap, String(seen.snapshot || ''))) {
+          seen.busy = true
+          seen.hint = '内容仍在加载，稍后只读核对，不要重复操作。'
+        } else if (nav.busyCleared && !nav.reason && seen.url === fromUrl) busyCleared = true
+      }
+    }
+    const transition = (page: ActResult) => !page.navigated && !page.busy && !page.snapshotStale &&
+      !page.snapshotError && !page.snapshotTruncated && !page.requiresRefresh && page.url === fromUrl &&
+      onlyButtonDisabled(beforeSnap, String(page.snapshot || ''))
+    if (!result.requiresRefresh && !previous?.busy && previous?.url === fromUrl && transition(seen)) {
+      signal?.throwIfAborted()
+      const current = cachedPageSnap(id)
+      if (current?.url === fromUrl && (current === previous || current.snapshot === seen.snapshot)) {
+        // One extra read only. A permanent disabled state must not block the turn.
+        await waitMs(600)
+        signal?.throwIfAborted()
+        if (switched()) return result
+        if (cachedPageSnap(id) === current) {
+          seen = await attachActionSnapshot(id, base, frame)
+          if (switched()) return result
+          signal?.throwIfAborted()
+        }
+      }
+    }
+    if (seen.snapshotStale) seen.hint = [seen.hint, '操作结果仍需核对。先用 browser_get_page 读取当前内容，不要重复点击。'].filter(Boolean).join(' ')
     const landed = String(seen.url || '').split('#')[0]
     const from = String(fromUrl || '').split('#')[0]
     if (landed && from && landed !== from && !seen.navigated) {
@@ -433,6 +615,14 @@ export const observeAfterClick = async (
     const frameScope = (text: string) => (text.match(/^- iframe .*$/gm) || []).sort().join('\n')
     const comparable = frameScope(before) === frameScope(after)
     seen.domChanged = Boolean(seen.navigated) || (!seen.snapshotStale && comparable && snapshotContentChanged(before, after))
+    if (after.trim() && !seen.busy && !seen.snapshotStale && !seen.snapshotError && !seen.requiresRefresh) {
+      // Describe what changed, independently of whether the user's goal is met.
+      if (busyCleared && !seen.navigated && landed && landed === from) seen.busyCleared = true
+      const state = transition(seen) ? '仅观察到按钮禁用，结果尚未确认。等待后只读核对，不要重复点击。'
+        : seen.busyCleared ? '同页加载标记已消失。' : seen.domChanged && !seen.navigated ? '同页内容已变化。' : ''
+      const use = seen.snapshotTruncated || seen.httpStatus === 403 ? '' : ACTION_SNAPSHOT_HINT
+      seen.hint = [seen.hint, state, use].filter(Boolean).join(' ') || undefined
+    }
   }
   return seen
 }

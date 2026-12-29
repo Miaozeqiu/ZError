@@ -2,12 +2,19 @@ import { cliAttachment, grantAttachments } from '../agent/attachmentGrants'
 import { cliToolCatalog } from './catalog'
 import { watch } from 'vue'
 import { createRunController } from '../agent/core/controller'
+import { browserMutation } from '../agent/core/run'
+import { LiveOperationProof } from '../agent/core/operationEvidence'
+import { readOperationDocument } from '../agent/operationDocument'
+import { browserControlRevision } from '../browser/control'
+import type { AgentChatSession } from '../agent/chatTypes'
 import { cliRunCheckpoint } from './run'
 import { validateToolCall } from '../agent/core/tools'
 import { executeChatTool } from '../agent/executeChatTool'
 import { createHostToolRunner } from '../agent/hostToolRunner'
 import { createBrowserControlGate } from '../agent/browserControlGate'
+import { capturePopupNavigation } from '../agent/websiteRuntime/popupReturn'
 import { isWebsiteHostCommand, isWebsiteRuntimeToolName } from '../agent/websiteRuntime/protocol'
+import { hostCommandCatalog } from '../agent/websiteRuntime/hostTools'
 import { ensureAgentBrowser, bindChatBrowser, browserIdsForChat, retainCliBrowser } from '../agent/agentBrowser'
 import { listAppBrowsers, peekAppBrowserUrl } from '../browser/appBrowser'
 import { pendingAgentApproval } from '../agent/agentApproval'
@@ -20,9 +27,14 @@ import { requiredText } from './values'
 import { describeActivity } from '../agent/activity'
 import { redactObject } from '../security/secretRedaction'
 
+// A restored conversation with the same ID must take a new observation.
+const cliProofs = new WeakMap<AgentChatSession, LiveOperationProof>()
 const pageReads = new Set(['document.list', 'document.query', 'document.frames', 'document.value', 'document.compare', 'media.read', 'browser.wait'])
-async function isCliPageRead(call: { name: string; arguments: string }, browserId: string) {
+async function canDeferCliCheckpoint(call: { name: string; arguments: string }, browserId: string, hasFile: boolean) {
   if (!browserId || !listAppBrowsers().some(tab => tab.id === browserId)) return false
+  // The controller persists this same message with a pending operation and
+  // awaits its acknowledgement before dispatch. No empty preamble is needed.
+  if (!hasFile && browserMutation(call.name)) return true
   if (call.name === 'browser_get_page') return true
   if (call.name === 'browser_workflows') return JSON.parse(call.arguments).action === 'list'
   if (!isWebsiteRuntimeToolName(call.name)) return false
@@ -67,10 +79,16 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
   const message = () => session()?.messages.find(item => item.id === assistantId)
   const activityArgs = JSON.parse(message()?.steps[0]?.arguments || '{}')
   const gate = createBrowserControlGate(sessionId, abort.signal)
+  const commandTools = hostCommandCatalog(() => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : ''))
+  const owner = session()!
+  const liveProof = cliProofs.get(owner) ?? new LiveOperationProof()
+  cliProofs.set(owner, liveProof)
   const run = createRunController({
-    run: message()!.run!, signal: abort.signal, browserId,
+    run: message()!.run!, signal: abort.signal, browserId, liveProof, readOperationDocument,
+    browserReadScope: id => ({ revision: browserControlRevision(sessionId), url: peekAppBrowserUrl(id) }),
+    popupNavigation: (opener, ref) => capturePopupNavigation(session(), opener, ref, peekAppBrowserUrl),
     changed: run => store.patchMessage(sessionId, assistantId, { run }), checkpoint: store.flushChatCheckpoint,
-    validateTool: async tool => validateToolCall(await cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : ''), tool),
+    validateTool: async tool => validateToolCall(await commandTools(tool.name), tool),
     prepareBrowser: () => ensureAgentBrowser(sessionId), browserTabs: () => browserIdsForChat(session()),
     selectBrowser: async id => {
       if (!session() || !browserIdsForChat(session()).includes(id) || !listAppBrowsers().some(tab => tab.id === id)) return false
@@ -90,7 +108,7 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
       return executeChatTool({ call: tool, ctx })
     }))
   }
-  const host = createHostToolRunner({ executeTool: execute, liveTools: () => cliToolCatalog(browserId() ? peekAppBrowserUrl(browserId()) : '') }, call.id)
+  const host = createHostToolRunner({ executeTool: execute, liveTools: commandTools }, call.id)
   let savedFinal = false
   try {
     // 复用浏览器接管、策略、运行包授权、操作回执和持久检查点校验。
@@ -102,9 +120,8 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
       call.arguments = JSON.stringify({ ...JSON.parse(call.arguments), file_id: attachment.fileId })
     }
     await gate.liveContext()
-    // Existing-tab reads need only the acknowledged result snapshot. The controller
-    // always checkpoints each actual browser mutation, including nested package calls.
-    if (!await isCliPageRead(call, browserId())) await store.flushChatCheckpoint()
+    // Keep the initial checkpoint for new tabs, file actions and other tools.
+    if (!await canDeferCliCheckpoint(call, browserId(), Boolean(attachment))) await store.flushChatCheckpoint()
     const result = await redactNative(await execute(call))
     if (call.name.startsWith('browser_')) retainCliBrowser(browserId())
     let error = ''

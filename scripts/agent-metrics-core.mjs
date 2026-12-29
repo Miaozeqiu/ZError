@@ -1,8 +1,27 @@
 /** 从对话事件里数 eval、语法错，以及挂上监控之后又问了几轮。 */
 
+import { validationHint } from './agent-web/diagnostics.mjs'
+
+// Tool availability depends on the active page and installed repositories.
+// A model request, website text or stale static list is not a failure receipt.
+export function browserToolSignal(row) {
+  if (row?.type !== 'tool_end' || !/^browser_[a-z0-9_]{1,120}$/.test(row.name)) return
+  let result = row.result
+  if (typeof result === 'string') {
+    try { result = JSON.parse(result) } catch { result = null }
+  }
+  const unavailable = validationHint(row.result) === 'unavailable' ||
+    (typeof row.error === 'string' && validationHint('Error: ' + row.error) === 'unavailable')
+  const failed = Boolean(unavailable || row.status === 'failed' || row.error || result?.ok === false ||
+    result?.error || result?.denied || (row.name.startsWith('browser_site_') && result?.result?.ok === false))
+  const outcome = !failed && row.name === 'browser_finish' && result?.ok === true && result?.finished === true &&
+    ['done', 'blocked'].includes(result.status) ? result.status : undefined
+  return { name: row.name, failed, unavailable, outcome }
+}
+
 const toolNames = (row) => {
   const calls = row.toolCalls || row.tool_calls || []
-  return calls.map((call) => String(call?.name || call?.function?.name || '')).filter(Boolean)
+  return (Array.isArray(calls) ? calls : []).map((call) => String(call?.name || call?.function?.name || '')).filter(Boolean)
 }
 
 export const createAgentMetrics = () => ({
@@ -14,8 +33,8 @@ export const createAgentMetrics = () => ({
   sessions: new Map(),
 })
 
-export const noteAgentRow = (metrics, row) => {
-  const id = String(row.sessionId || row.session || 'session')
+export const noteAgentRow = (metrics, row, source = 'session') => {
+  const id = String(row.sessionId || row.session || source)
   const bucket = metrics.sessions.get(id) || { watching: false, watchRounds: 0 }
   if (row.kind === 'model_request') {
     if (bucket.watching) bucket.watchRounds += 1
@@ -65,9 +84,11 @@ export const countAgentSignals = (rows) => {
 
 export const gradeCourseRun = (signals) => {
   const problems = []
+  if (signals.missingToolCalls > 0) problems.push('有当前不可用的工具调用')
   if (signals.evalCalls > 2) problems.push('eval 超过 2 次')
   if (signals.syntaxErrors) problems.push('有 SyntaxError')
-  if (!signals.usedCoursePlan) problems.push('没有 course_plan')
+  // A site package or a direct page read can supply the course list.
+  // Keep usedCoursePlan as a diagnostic only, not a required tool sequence.
   if (signals.maxWatchRounds > 3) problems.push('看视频期间轮次超过 3')
   return { ok: problems.length === 0, problems }
 }

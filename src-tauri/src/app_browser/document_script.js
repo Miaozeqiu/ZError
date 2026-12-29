@@ -33,6 +33,24 @@
   const matches = Array.from(candidates).slice(0, 101);
   const visible = node => node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
   const privateNode = node => node.type === 'password' || node.hasAttribute('data-zerror-private') || node.closest('[data-zerror-private]');
+  // A rich editor may be unreadable by the stricter plain-field API below.
+  // Expose at most one bit, never the draft, markup or a child selector.
+  // The absence of this flag is deliberately different from "empty".
+  const editorEmpty = node => {
+    if (args.allowFlags !== true || !(node instanceof HTMLIFrameElement) || !visible(node) || privateNode(node) ||
+        node.hasAttribute('srcdoc') || node.hasAttribute('sandbox') ||
+        !['', 'about:blank'].includes((node.getAttribute('src') || '').trim())) return;
+    const doc = node.contentDocument, body = doc?.body;
+    const secret = 'input[type=password],[data-zerror-private]';
+    const hidden = '[hidden],[inert],[aria-hidden="true"],[aria-readonly="true"],[aria-disabled="true"],[contenteditable="false"]';
+    if (!body || doc.readyState !== 'complete' || !['about:blank', expected.url].includes(doc.URL) ||
+        !body.isContentEditable || !visible(body) || node.closest(hidden) || body.closest(hidden) ||
+        document.querySelector(secret) || doc.querySelector(secret) || body.querySelector(hidden) ||
+        body.querySelector('form,input,textarea,select,button,iframe,object,embed,script,style')) return;
+    if (body.textContent.trim() || body.querySelector('img,video,audio,canvas,svg,math')) return false;
+    const block = body.childNodes.length === 1 && body.firstElementChild?.matches('p,div') ? body.firstElementChild : body;
+    if (visible(block) && (!block.childNodes.length || (block.childNodes.length === 1 && block.firstChild.nodeName === 'BR'))) return true;
+  };
   // Stable, bounded locators let packages address repeated rows without receiving page scripts.
   const locator = node => {
     let current = node, parts = [];
@@ -50,7 +68,11 @@
     const extra = args.allowFlags === true ? (args.attributes || []).filter(name => /^[a-z_][a-z0-9_-]{0,63}$/.test(name) && !['value','style','srcdoc','password','content','nonce'].includes(name)) : [];
     const offset = args.offset || 0;
     const textLimit = args.textLimit || 2048;
-    return { ok: true, nodes: Array.from(candidates).slice(offset, offset + args.limit).map((node, index) => ({
+    // A menu can be visible before its deferred scripts have attached handlers.
+    // Do not wait for images or media once DOMContentLoaded has finished.
+    const navigation = document.readyState === 'interactive' && window.performance?.getEntriesByType?.('navigation')?.[0];
+    const loading = document.readyState === 'loading' || navigation?.domContentLoadedEventEnd === 0;
+    return { ok: true, ...(loading && { loading: true }), nodes: Array.from(candidates).slice(offset, offset + args.limit).map((node, index) => ({
       fontFamily: privateNode(node) ? '' : String(getComputedStyle(node).fontFamily || '').slice(0, 256), textTruncated: String(node.textContent || '').length > textLimit,
       index: offset + index + 1, selector: locator(node), tag: node.tagName.toLowerCase(),
       text: privateNode(node) || node instanceof HTMLTextAreaElement ? '' : String(node.textContent || '').slice(0, textLimit),
@@ -58,13 +80,18 @@
       selected: Boolean(node.selected), scroll: { top: node.scrollTop || 0, max: Math.max(0, node.scrollHeight - node.clientHeight), viewport: node.clientHeight || 0, pdfPageHint: pdfLocation(node)?.page },
       choice: ['radio','checkbox'].includes(node.type) && /^[A-Z]$/.test(node.value) ? node.value : '',
       hasValue: 'value' in node && Boolean(node.value),
+      editorEmpty: editorEmpty(node),
       // A boolean flag is sufficient for hidden feature switches, never disclose their value.
       valueIsTrue: args.allowFlags === true && !privateNode(node) && node.type === 'hidden' && /^(?:1|true)$/i.test(node.value),
+      // Batch zero checks for hidden counters under the same guard as compare.
+      valueIsZero: args.allowFlags === true && !privateNode(node) && node.type === 'hidden' && /^\d+$/.test(node.value)
+        ? node.value === '0' : undefined,
       attributes: Object.fromEntries([...new Set(['id', 'class', 'type', 'name', 'role', 'href', 'src', 'alt', 'title', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'placeholder', ...(!privateNode(node) ? extra : [])])].map(key => [key, String(node.getAttribute(key) || '').slice(0, 2048)])),
     })), total: candidates.length, truncated: candidates.length > offset + args.limit };
   }
   if (action === 'media_sources') {
     if (document.querySelector('input[type=password], [data-zerror-private]')) return { ok: false, reason: 'private_page' };
+    const host = String(args.host || location.hostname).toLowerCase();
     const observed = new Set();
     for (const node of matches) {
       const video = node instanceof HTMLVideoElement;
@@ -73,7 +100,8 @@
       for (const value of values) {
         if (!value || !/^https?:\/\//i.test(value)) continue;
         const source = new URL(value, document.baseURI);
-        if (source.hostname === 's2.cldisk.com' && (video || value !== node.currentSrc || source.protocol !== 'https:')) continue;
+        const external = source.hostname !== host && !source.hostname.endsWith('.' + host);
+        if (external && (video || value !== node.currentSrc || source.protocol !== 'https:')) continue;
         source.protocol = 'https:';
         source.hash = '';
         observed.add(source.href);
@@ -85,6 +113,41 @@
   const node = args.nth ? matches[args.nth - 1] : matches.length === 1 ? matches[0] : null;
   if (!node || !node.isConnected || node.ownerDocument !== document || (['click','fill','select'].includes(action) && (node.disabled || node.readOnly))
     || ((action === 'click' || action === 'fill' || action === 'image') && !visible(node))) return { ok: false, reason: 'not_found', dispatched: false };
+  // Treat a single inherited text editor as a field of its authorized owner.
+  // Never expose a blank frame as a document or accept selectors inside it.
+  if (node instanceof HTMLIFrameElement && ['value', 'compare', 'fill'].includes(action)) {
+    const refused = { ok: false, reason: 'unavailable_editor', dispatched: false };
+    const doc = node.contentDocument, body = doc?.body;
+    const privateFields = 'input[type=password],[data-zerror-private]';
+    const field = () => {
+      if (!body || !visible(node) || privateNode(node) || node.hasAttribute('sandbox') || node.hasAttribute('srcdoc') ||
+          document.querySelector(privateFields) || node.contentDocument !== doc || doc.URL !== 'about:blank' ||
+          doc.body !== body || !body.isContentEditable || !visible(body) || doc.querySelector(privateFields) ||
+          body.closest('[aria-readonly="true"],[aria-disabled="true"]')) return null;
+      const block = body.childNodes.length === 1 && body.firstElementChild?.matches('p,div') ? body.firstElementChild : body;
+      if (!visible(block) || block.closest('[hidden],[inert],[aria-hidden="true"],[aria-readonly="true"],[aria-disabled="true"],[contenteditable="false"]') || (block.childElementCount &&
+          !(block.childNodes.length === 1 && block.firstChild.nodeName === 'BR'))) return null;
+      return block;
+    };
+    const block = field();
+    if (!block) return refused;
+    const read = () => body.classList.contains('view') ? block.textContent.replace(/\u200b$/, '') : block.textContent;
+    const value = read();
+    if (action === 'value') return { ok: true, value: value.slice(0, 8192), truncated: value.length > 8192 };
+    if (action === 'compare') return { ok: true, matches: value === args.text };
+    if (args.allowFlags !== true || value || !args.text || /[\r\n]/.test(args.text)) return refused;
+    const view = doc.defaultView;
+    const input = name => new view.InputEvent(name, {
+      inputType: 'insertText', data: args.text, bubbles: true, cancelable: name === 'beforeinput',
+    });
+    body.focus();
+    if (field() !== block || read() || !body.dispatchEvent(input('beforeinput')) || field() !== block || read()) return refused;
+    block.textContent = args.text;
+    body.dispatchEvent(input('input'));
+    body.dispatchEvent(new view.Event('change', { bubbles: true }));
+    body.blur();
+    return { ok: true, dispatched: true, filled: field() === block && read() === args.text };
+  }
   /*
 MIT License
 

@@ -151,20 +151,20 @@ fn unpack(directory: &Path, archive_file: fs::File) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn transcribe(
-    directory: &Path,
-    sample_rate: i32,
-    samples: &[f32],
-) -> Result<String, String> {
-    let engine = recognizer(directory, "auto")?;
-    let text = decode(&engine, sample_rate, samples);
-    if text.is_empty() {
-        return Err("没有听清语音，请重新录音".into());
-    }
-    Ok(text)
+pub(super) fn dictation_recognizer(directory: &Path) -> Result<OfflineRecognizer, String> {
+    // Use SenseVoice's own punctuation and number formatting for editable drafts.
+    build_recognizer(directory, "auto", true)
 }
 
 pub(super) fn recognizer(directory: &Path, language: &str) -> Result<OfflineRecognizer, String> {
+    build_recognizer(directory, language, false)
+}
+
+fn build_recognizer(
+    directory: &Path,
+    language: &str,
+    use_itn: bool,
+) -> Result<OfflineRecognizer, String> {
     let path = |file| {
         directory
             .join(file)
@@ -177,7 +177,7 @@ pub(super) fn recognizer(directory: &Path, language: &str) -> Result<OfflineReco
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
         model: Some(path(MODEL_FILES[0].0)?),
         language: Some(language.into()),
-        use_itn: false,
+        use_itn,
     };
     config.model_config.provider = Some("cpu".into());
     config.model_config.num_threads = 4;
@@ -212,7 +212,8 @@ mod tests {
         let wave_path = std::env::var("ZERROR_SPEECH_TEST_WAV").unwrap();
         let expected = std::env::var("ZERROR_SPEECH_TEST_TEXT").unwrap();
         let wave = sherpa_onnx::Wave::read(&wave_path).unwrap();
-        let result = transcribe(&model, wave.sample_rate(), wave.samples()).unwrap();
+        let engine = recognizer(&model, "auto").unwrap();
+        let result = decode(&engine, wave.sample_rate(), wave.samples());
         assert!(result.contains(&expected), "{result}");
     }
 }

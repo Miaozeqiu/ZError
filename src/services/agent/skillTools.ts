@@ -42,7 +42,7 @@ export const WRITE_AGENT_SKILL_FILE_TOOL = {
   type: 'function' as const,
   function: {
     name: 'write_agent_skill_file',
-    description: '按读取结果的 write_scope 保存网站经验。local_experience 只写本站本地笔记，来源正文、参考文件和图谱只读。website_files 可写应用内站点的完整文件，图谱用 browser_site_graph。本站 SKILL.md 须先读取，ok=true 且非 unchanged 才算实际更新。',
+    description: '用户要求记录网站经验时按 write_scope 写入。网页表单保存不用此工具。local_experience 只写本站本地笔记，来源正文、参考文件和图谱只读。website_files 可写应用内站点的完整文件，图谱用 browser_site_graph。本站 SKILL.md 须先读取，ok=true 且非 unchanged 才算实际更新。',
     parameters: {
       type: 'object',
       properties: {

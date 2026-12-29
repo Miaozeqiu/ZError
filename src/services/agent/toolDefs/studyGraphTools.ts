@@ -189,7 +189,7 @@ export const STUDY_GRAPH_TOOLS = [
     type: 'function',
     function: {
       name: 'get_knowledge_graph',
-      description: '查看某科目当前的知识图谱。节点含 forgetting_stage（0–6 复习点）和上次复习时间。章的熟练度由子节点汇总，不要用题目那种掌握度 0–3 理解图谱。',
+      description: '查看某科目当前的知识图谱，省略科目时优先使用当前挂载科目。用简称查询后核对返回的科目 ID 和完整名称。节点含 forgetting_stage（0–6 复习点）和上次复习时间。章的熟练度由子节点汇总。',
       parameters: {
         type: 'object',
         properties: {
@@ -219,7 +219,7 @@ export const STUDY_GRAPH_TOOLS = [
           },
           outline: {
             type: 'string',
-            description: '教材目录式大纲。例如：\\n劳动需求\\n  短期劳动需求\\n  长期劳动需求\\n劳动供给\\n  收入与闲暇\\n  劳动参与率',
+            description: '按实际目录逐行填写节点名，子节点比父节点多缩进两个空格。',
           },
           nodes: {
             type: 'array',
@@ -256,7 +256,7 @@ export const STUDY_GRAPH_TOOLS = [
     type: 'function',
     function: {
       name: 'patch_knowledge_graph',
-      description: '往知识图谱里添加或修改节点。生成图谱时用这个分批添加，一次 3–8 个。先加章名，再给每章加 2–4 个节名（parent_key 填章的 key 或中文名）。节点名用教材目录口吻，不要定理/论文名。不要用手写 mastery 表示遗忘进度，学完/复习后调用 evaluate_study_progress。可多次调用，每批不同。不要一次塞整张图。',
+      description: '按用户指定的范围增删改知识图谱节点，使用已核对的 subject_id 或完整科目名。以用户材料和已有结构为准，可只改一个节点。较大目录可分批，先父后子，parent_key 填父节点的 key 或实际名称。学习进度由 evaluate_study_progress 评估。',
       parameters: {
         type: 'object',
         properties: {
@@ -297,13 +297,13 @@ export const STUDY_GRAPH_TOOLS = [
     type: 'function',
     function: {
       name: 'focus_knowledge_graph',
-      description: '在右侧知识图谱里聚焦某个章或节，镜头会移到该节点及其子节点。讲解、点名某一章/节，或用户说「看某某」「讲这一块」时必须调用。node_name 用图谱里的中文名。',
+      description: '在右侧知识图谱里聚焦某个章或节，镜头会移到该节点及其子节点。讲解、点名某一章/节，或用户说「看某某」「讲这一块」时必须调用。node_name 用图谱里的实际名称。',
       parameters: {
         type: 'object',
         properties: {
           subject_id: { type: 'integer' },
           subject_name: { type: 'string' },
-          node_name: { type: 'string', description: '图谱节点的章名或节名，例如「劳动需求」' },
+          node_name: { type: 'string', description: '图谱中已有的节点名称' },
           node_id: { type: 'integer' },
         },
         required: ['node_name'],

@@ -9,6 +9,18 @@ import {
 describe('failGate', () => {
   afterEach(() => clearFailGate())
 
+  it('批量勾选按目标和状态区分，改变 JSON 字段顺序不能绕过拦截', () => {
+    const tool = 'browser_set_checked'
+    const batch = { items: [{ ref: 'e1', checked: true }, { selector: '.answer', nth: 2, checked: true }] }
+    noteFailAttempt('s', tool, batch, false)
+    noteFailAttempt('s', tool, batch, false)
+    const blocked = (items: unknown[]) => shouldBlockRepeatFail('s', tool, { items }).block
+    expect(blocked([{ checked: true, ref: 'e1' }, { checked: true, nth: 2, selector: '.answer' }])).toBe(true)
+    expect(blocked([{ ref: 'e2', checked: true }, batch.items[1]])).toBe(false)
+    expect(blocked([{ ref: 'e1', checked: false }, batch.items[1]])).toBe(false)
+    expect(blocked([batch.items[0], { selector: '.answer', nth: 3, checked: true }])).toBe(false)
+  })
+
   it('同一 mid 第三次拒绝', () => {
     const args = { mid: '3891435464871617160757972', label: '视频2' }
     expect(shouldBlockRepeatFail('s1', 'browser_study_play', args).block).toBe(false)

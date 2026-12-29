@@ -6,17 +6,24 @@ import { BROWSER_PRIMITIVE_TOOLS } from './toolDefs/browserPrimitiveTools'
 import { WEB_SEARCH_TOOLS } from './toolDefs/webSearchTools'
 import { CHAT_TOOLS } from './toolDefs/chatTools'
 import { campusWriteDenial } from './campusPolicy'
+import { getSearchProvider, type SearchSettings } from '../searchProviders'
 
 export { CHAT_TOOLS } from './toolDefs/chatTools'
 export { BROWSER_PRIMITIVE_TOOLS } from './toolDefs/browserPrimitiveTools'
 export type { BrowserToolRole } from './subagent/tools'
 
 /** 工具表与当前设置一致，关闭的能力不让模型继续尝试。 */
-export const availableAgentTools = <T extends Array<{ function: { name: string } }>>(tools: T, search: { enabled: boolean }) => (
-  tools.filter(({ function: { name } }) =>
-    (search.enabled || name !== 'web_search') && !campusWriteDenial(name),
+export const availableAgentTools = <T extends Array<{ function: { name: string } }>>(
+  tools: T, search: Pick<SearchSettings, 'enabled'> & Partial<SearchSettings>,
+) => {
+  const provider = getSearchProvider(search.provider)
+  // Exa supports keyless access. DeepSeek resolves its shared model key
+  // separately. Other providers require their own configured key.
+  const searchable = search.enabled && (provider.id === 'exa' || provider.id === 'deepseek' || Boolean(search[provider.key]?.trim()))
+  return tools.filter(({ function: { name } }) =>
+    (searchable || name !== 'web_search') && !campusWriteDenial(name),
   )
-)
+}
 
 export const assembleBrowserTools = (input?: {
   url?: string

@@ -2,13 +2,15 @@
 import { computed, ref, shallowReactive } from 'vue'
 import {
   browserHomeUrl, createAppBrowser, listAppBrowsers,
-  listenBrowserOpened, listenBrowserState, openBrowserView, patchAppBrowser,
+  listenBrowserOpened, listenBrowserCloseRequested, listenBrowserState, openBrowserView, patchAppBrowser,
   closeBrowserView, removeAppBrowser, setBrowserZoom, setSelectedBrowserId, type AppBrowser,
 } from '../browser/appBrowser'
 import { activeChat, chatStoreReady, createChat, isChatBusy, liveSession, newChatDraft, patchSession, sessions } from './chatStore'
 import { listenBrowserControl, registerBrowserControl } from '../browser/control'
+import { awaitingBrowserVerification } from '../browser/engine/verificationHandoff'
 import { agentWatchBusy } from '../platform/panelAccess'
 import { packageWaitFor } from './websiteRuntime/submissionWait'
+import { rememberSitePopup } from './websiteRuntime/popupReturn'
 
 export const agentBrowserTabs = ref<AppBrowser[]>(listAppBrowsers())
 export const agentBrowserExpanded = ref(false)
@@ -18,6 +20,9 @@ export const requestAgentBrowserReveal = (sessionId: string) => {
 }
 const opening = shallowReactive(new Map<string, Promise<void>>())
 const closing = shallowReactive(new Map<string, Promise<boolean>>())
+// Relationship belongs to the live native popup only. A restored tab is a
+// regular view, even if the saved page was originally opened by script.
+const popupOwners = new Map<string, { sessionId: string; openerId: string }>()
 // A CLI workflow spans distinct tool calls. Keep the same live DOM between
 // a click and its verification even when the browser pane is dismissed.
 const cliIdleTimers = shallowReactive(new Map<string, ReturnType<typeof setTimeout>>())
@@ -71,6 +76,7 @@ const closeAgentBrowserWhen = (id: string, shouldClose: () => boolean) => {
     await opening.get(id)?.catch(() => undefined)
     if (!shouldClose()) return false
     await closeBrowserView(id)
+    popupOwners.delete(id)
     clearTimeout(cliIdleTimers.get(id))
     cliIdleTimers.delete(id)
     opening.delete(id)
@@ -87,12 +93,13 @@ export const closeAgentBrowser = async (id: string) => {
   }
 }
 
-export const discardChatBrowser = async (sessionId: string, id: string) => {
+export const discardChatBrowser = async (sessionId: string, id: string, openerId?: string) => {
   if (!browserIdsForChat(liveSession(sessionId)).includes(id)) throw new Error('该标签不属于当前对话')
   await closeAgentBrowser(id)
   patchSession(sessionId, current => {
     const ids = browserIdsForChat(current).filter(item => item !== id)
-    return { ...current, browserIds: ids, browserId: current.browserId === id ? ids.at(-1) : current.browserId }
+    const next = openerId && ids.includes(openerId) ? openerId : ids.at(-1)
+    return { ...current, browserIds: ids, browserId: current.browserId === id ? next : current.browserId }
   })
   if (!sessions.value.some(session => browserIdsForChat(session).includes(id))) removeAppBrowser(id)
   setSelectedBrowserId(activeChat.value?.browserId || '')
@@ -105,7 +112,8 @@ export const suspendAgentBrowsers = (workspaceDismissed: () => boolean) => {
   const shouldClose = () => workspaceDismissed() && !agentBrowserHasTasks.value
   if (!shouldClose()) return
   for (const id of opening.keys()) {
-    void closeAgentBrowserWhen(id, shouldClose).catch(error => console.error('[agent browser suspend]', error))
+    const idle = () => shouldClose() && !awaitingBrowserVerification(id)
+    if (idle()) void closeAgentBrowserWhen(id, idle).catch(error => console.error('[agent browser suspend]', error))
   }
 }
 
@@ -151,7 +159,7 @@ const openChatBrowserView = async (sessionId: string, tab: AppBrowser) => {
       await registerBrowserControl(tab.id, sessionId)
       await openBrowserView(tab.id, tab.url, { x: 0, y: 0, width: 960, height: 540 }, true)
       if (tab.zoom !== 1) await setBrowserZoom(tab.id, tab.zoom).catch(() => undefined)
-    })().catch(error => { opening.delete(tab.id); throw error })
+    })().catch(error => { opening.delete(tab.id); popupOwners.delete(tab.id); throw error })
     opening.set(tab.id, flight)
   }
   await flight
@@ -196,12 +204,22 @@ export const startAgentBrowserWorkspace = () => {
       refreshAgentBrowsers()
     }))
     unlisteners.push(await listenBrowserControl())
+    unlisteners.push(await listenBrowserCloseRequested(({ id, openerId }) => {
+      const owner = popupOwners.get(id)
+      if (!owner || owner.openerId !== openerId || closing.has(id) || !opening.has(id)) return
+      if (!browserIdsForChat(liveSession(owner.sessionId)).includes(id)) return
+      void discardChatBrowser(owner.sessionId, id, openerId).catch(error => console.error('[agent browser popup close]', error))
+    }))
     unlisteners.push(await listenBrowserOpened(state => {
       if (state.openerId && closing.has(state.openerId)) return
       const owner = state.openerId
         ? [...sessions.value, newChatDraft.value].find(session => session && !session.parentId && browserIdsForChat(session).includes(state.openerId!))
         : activeChat.value
       if (!owner) return
+      if (state.openerId) {
+        if (!state.id || state.id === state.openerId || listAppBrowsers().some(tab => tab.id === state.id)) return
+        popupOwners.set(state.id, { sessionId: owner.id, openerId: state.openerId })
+      }
       // WebView2 等待新视图创建后才返回点击回执。先建视图，原工具退出后再切换，
       // 避免误撤销已发出的点击；用户手动切换、关闭或取消仍立即生效。
       const wait = state.openerId && packageWaitFor(state.openerId)
@@ -212,12 +230,18 @@ export const startAgentBrowserWorkspace = () => {
         wait.selectPopup ??= () => {
           const current = liveSession(owner.id)
           if (current && current.browserId === state.openerId && browserIdsForChat(current).includes(tab.id)
-            && !closing.has(tab.id) && opening.has(tab.id)) bindChatBrowser(owner.id, tab.id)
+            && !closing.has(tab.id) && opening.has(tab.id)) {
+            bindChatBrowser(owner.id, tab.id)
+            rememberSitePopup(current, state.openerId, listAppBrowsers().find(row => row.id === state.openerId)?.url)
+          }
         }
         void openChatBrowserView(owner.id, tab).catch(error => console.error('[agent browser popup]', error))
         return
       }
+      const source = state.openerId && owner.browserId === state.openerId
+        ? listAppBrowsers().find(row => row.id === state.openerId)?.url : undefined
       createChatBrowserTab(owner.id, { id: state.id, url: state.url, title: state.title })
+      if (source) rememberSitePopup(owner, state.openerId, source)
       void ensureAgentBrowser(owner.id).catch(error => console.error('[agent browser popup]', error))
     }))
   })().catch(error => {

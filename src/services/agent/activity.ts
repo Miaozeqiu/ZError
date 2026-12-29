@@ -6,7 +6,22 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
   name = canonicalSkillToolName(name)
   if (name.startsWith('browser_site_') && name.includes('__') && status === 'done' && extra?.result) {
     const outcome = extra.result
+    if (outcome.status === 'wrong_assignment') return { label: '未确认目标作业，已停止' }
+    if (outcome.status === 'homework_loading') return { label: '作业尚未加载完整' }
     if (outcome.noProgress === true) return { label: '网站操作尚未取得进展' }
+    if (outcome.status === 'logged_in' && outcome.loggedIn === true) return { label: '已确认登录' }
+    if (outcome.status === 'homework_open') return { label: '当前标签是作业页' }
+    if (outcome.status === 'questions' && Array.isArray(outcome.questions)) return { label: `读取了 ${outcome.questions.length} 道题` }
+    if (outcome.status === 'draft_requested') return { label: '已请求暂存，网站尚未确认' }
+    if (outcome.status === 'draft_saved') return { label: '网站已确认暂存' }
+    if (outcome.status === 'draft_unconfirmed') return { label: '暂存结果尚未确认' }
+    if (outcome.status === 'answers_reviewed' && Array.isArray(outcome.items)) {
+      const verified = outcome.items.filter((item: { status?: string }) => item?.status === 'verified').length
+      const skipped = outcome.items.filter((item: { status?: string }) => item?.status === 'existing_answer').length
+      const pending = outcome.items.length - verified - skipped
+      const parts = [verified && `回读一致 ${verified} 题`, skipped && `保留已有答案 ${skipped} 题`, pending && `待核对 ${pending} 题`]
+      return { label: parts.filter(Boolean).join('，') || '本批没有可核对的题目' }
+    }
     if (outcome.status === 'listed' && Array.isArray(outcome.items)) return { label: `读取了 ${outcome.items.length} 个列表条目` }
     if (outcome.status === 'opened' && outcome.items?.length === 1) return { label: '已核对并打开所选条目' }
   }
@@ -94,7 +109,7 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
           ? `填写了，框里已有内容`
           : args?.selector ? `填写了 ${args.selector}` : '填写了输入框',
     ],
-    browser_scroll: ['正在滚动', '滚动失败', '滚动了页面'],
+    browser_scroll: ['正在滚动', '滚动失败', extra?.scrolled === false ? '滚动目标没有移动' : '滚动了页面'],
     browser_eval: ['正在执行脚本', '执行脚本失败', '在网页上执行了脚本'],
     browser_screenshot: ['正在截图', '截图失败', '拍了当前页'],
     browser_decode_chaoxing_font: ['正在读取混淆文字', '读取混淆文字失败', '读取了混淆文字'],

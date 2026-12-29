@@ -21,6 +21,22 @@ export const getRequestOptionsFromLog = (requestId: string): string => {
   }
 }
 
+// 判重和正式答题共用 HTTP 接口，只有正式答题更新日志和最终结果状态。
+export const postModelResponse = async (requestId: string, content: string, isSuccess: boolean, reasoningContent?: string) => {
+  const response = await fetch(`${serverUrl.value}/api/model/response`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      request_id: requestId,
+      content,
+      reasoning_content: reasoningContent || undefined,
+      is_success: isSuccess
+    })
+  })
+  if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+  return response.json()
+}
+
 export const sendModelResponseToBackend = async (requestId: string, content: string, isSuccess: boolean = true, reasoningContent = '') => {
   isSuccess = isSuccess && !!content.trim() && !getModelResponseFailure(content)
   const existingState = finalModelResponseState.get(requestId)
@@ -43,25 +59,7 @@ export const sendModelResponseToBackend = async (requestId: string, content: str
   clearRequestHeartbeat(requestId)
 
   try {
-    const response = await fetch(`${serverUrl.value}/api/model/response`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        request_id: requestId,
-        content: normalizedContent,
-        reasoning_content: reasoningContent || undefined,
-        is_success: isSuccess
-      })
-    })
-
-
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
-    }
-
-    const acknowledgement = await response.json()
+    const acknowledgement = await postModelResponse(requestId, normalizedContent, isSuccess, reasoningContent)
     if (acknowledgement.is_success === false) isSuccess = false
     finalModelResponseState.set(requestId, isSuccess ? 'success' : 'error')
     if (isSuccess && normalizedContent !== content) {

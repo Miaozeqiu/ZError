@@ -1,6 +1,7 @@
 import type { AgentDocument } from './attachmentGrants'
 import { invoke } from '@tauri-apps/api/core'
 import { MAX_AGENT_ATTACHMENT_BYTES } from './attachmentFiles'
+import { numberedWordStart, parseNumberedWord } from './numberedWord'
 import { parseDifficulty, parseImportance, parseMastery } from '../../utils/question/questionMetrics'
 
 export interface ExtractedQuestion {
@@ -246,13 +247,26 @@ const fillPdfPages = async (cache: FileCache, start: number, end: number) => {
   }
 }
 
-export const inspectLocalFile = async (source: AgentDocument) => {
+export const inspectLocalFile = async (
+  source: AgentDocument,
+  preview?: (questions: ExtractedQuestion[]) => Promise<object | undefined>,
+) => {
   const cache = await ensureFileCache(source)
   if (!cache.total) {
     throw new Error('文件里没有可读的文本')
   }
+  // Only load beyond the preview when whole numbered records were recognized.
+  // Fetch one extra record to distinguish an exact boundary from a partial file.
+  let ready: object | undefined
+  if (preview && cache.kind === 'doc' && numberedWordStart(cache.paragraphs!) >= 0) {
+    if (cache.truncated) await extendLoadedRange(cache, 20_000)
+    if (!cache.truncated) {
+      const questions = parseNumberedWord(cache.paragraphs!)
+      if (questions) ready = await preview(questions)
+    }
+  }
   const batch = MAX_RANGE[cache.kind]
-  const warning = cache.fileSize && cache.fileSize > FILE_SIZE_WARN
+  const warning = !ready && cache.fileSize && cache.fileSize > FILE_SIZE_WARN
     ? `文件较大（${formatFileSize(cache.fileSize)}），请严格分段读取，每批保存。`
     : cache.truncated
       ? `当前已预读 ${cache.total} ${cache.unit}，这是数量下限；按 nextStart 继续会自动加载后续内容。`
@@ -267,7 +281,10 @@ export const inspectLocalFile = async (source: AgentDocument) => {
     suggestedBatch: batch,
     estimatedBatches: Math.ceil(cache.total / batch),
     warning,
-    hint: `由 Agent 自行选择：read_range 分段识题并每批保存最多 20 道；或先看样本，再 run_file_script 编写脚本/复用模板，核对后 save_questions(result_id)。每段最多 ${batch} ${cache.unit}。默认本地题库，目标按上下文和目录结构自行选择或创建。`,
+    ready_import: ready,
+    hint: ready
+      ? '已在本机按连续题号核对全文，样本和题数见 ready_import。若用户要求导入整份本地题库，核对后直接 save_questions(result_id, folder_id) 一次保存全部题目，不必重复解析。'
+      : `由 Agent 自行选择：read_range 分段识题并每批保存最多 20 道；或先看样本，再 run_file_script 编写脚本/复用模板，核对后 save_questions(result_id)。每段最多 ${batch} ${cache.unit}。默认本地题库，目标按上下文和目录结构自行选择或创建。`,
   }
 }
 

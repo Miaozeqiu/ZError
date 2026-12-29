@@ -7,6 +7,8 @@ mod migration;
 pub use migration::*;
 mod credentials;
 pub use credentials::*;
+mod documents;
+use documents::Documents;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
@@ -40,10 +42,13 @@ const SEARCH_API_KEYS: [(&str, &str, &str); 5] = [
 ];
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Vault {
+    // Only this process may reuse a previously redacted, committed chat row.
+    #[serde(skip)]
+    chat_revision: Option<String>,
     #[serde(default)]
     legacy_imported: BTreeSet<String>,
     #[serde(default)]
-    documents: BTreeMap<String, Value>,
+    documents: Documents,
     #[serde(default)]
     secrets: BTreeMap<String, Secret>,
     #[serde(default)]
@@ -88,6 +93,10 @@ fn root() -> PathBuf {
 
 #[cfg(not(test))]
 fn root() -> PathBuf {
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(path) = crate::dev_profile::root() {
+        return path;
+    }
     #[cfg(windows)]
     let home = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -291,8 +300,9 @@ fn read_vault<T>(f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T, Strin
 }
 
 fn save_vault(next: &Vault) -> Result<(), String> {
-    let plain = Zeroizing::new(serde_json::to_vec(next).map_err(|_| "凭据序列化失败")?);
-    let encrypted = with_key(|key| seal(key, "vault", &plain))?;
+    let mut plain = Zeroizing::new(Vec::new());
+    serde_json::to_writer(&mut *plain, next).map_err(|_| "凭据序列化失败")?;
+    let encrypted = with_key(|key| seal_owned(key, "vault", plain))?;
     atomic_write(&vault_path(), encrypted.as_bytes())
 }
 
@@ -300,10 +310,53 @@ fn write_vault<T>(f: impl FnOnce(&mut Vault) -> Result<T, String>) -> Result<T, 
     // 凭据变更全程独占，脱敏和授权检查不能在变更期间读取旧凭据。
     let mut cache = vault_cache()?.write();
     let mut next = cache.as_ref().unwrap().clone();
+    // A credential or migration change requires a fresh scan of every chat.
+    next.chat_revision = None;
     let result = f(&mut next)?;
     save_vault(&next)?;
     *cache = Some(next);
     Ok(result)
+}
+
+// ZE 每轮请求后可能刷新账号用量。只允许这一项计数变化保留已脱敏的
+// 会话版本，登录、退出、换号或字段结构变化均走完整的凭据更新。
+fn usage_refresh(previous: &Value, current: &Value) -> bool {
+    let Some(count) = current.pointer("/user/api_call_count").and_then(Value::as_u64) else {
+        return false;
+    };
+    if !previous["token"].as_str().is_some_and(|s| !s.is_empty())
+        || previous["user"]["id"].as_u64().is_none()
+        || previous["user"]["api_call_count"].as_u64().is_none()
+    {
+        return false;
+    }
+    let mut expected = previous.clone();
+    expected["user"]["api_call_count"] = Value::from(count);
+    expected == *current
+}
+
+fn write_auth_document(
+    store: &RwLock<Option<Vault>>,
+    mut value: Value,
+    save: impl FnOnce(&Vault) -> Result<(), String>,
+) -> Result<Value, String> {
+    // 从比较到发布都在同一把写锁内，避免将旧会话的判断用于另一账号。
+    let mut cache = store.write();
+    let previous = cache.as_ref().unwrap();
+    let current = previous.documents.get("auth");
+    if current == Some(&value) {
+        return Ok(value);
+    }
+    let mut next = previous.clone();
+    if !current.is_some_and(|old| usage_refresh(old, &value)) {
+        next.chat_revision = None;
+        protect_document(&mut next, "auth", &mut value)?;
+        scrub_stored_chats(&mut next);
+    }
+    next.documents.insert("auth".into(), value.clone());
+    save(&next)?;
+    *cache = Some(next);
+    Ok(value)
 }
 
 // 只有不会修改凭据的文档可走这里。加密和原子替换期间，查询仍能读取上次提交的快照。
@@ -315,23 +368,47 @@ fn write_progress(
     ack_only: bool,
     save: impl FnOnce(&Vault) -> Result<(), String>,
 ) -> Result<Value, String> {
+    // Readers of chats also take the image lock first.
+    let images = (name == "agent_chats").then(chat_images::begin_write);
     let cache = store.upgradable_read();
     // 不复制即将被替换的旧文档。只有需要读回脱敏值的调用方才生成返回副本。
     let previous = cache.as_ref().unwrap();
     let mut next = Vault {
+        chat_revision: previous.chat_revision.clone(),
         legacy_imported: previous.legacy_imported.clone(),
-        documents: previous.documents.iter().filter(|(key, _)| key.as_str() != name)
-            .map(|(key, doc)| (key.clone(), doc.clone())).collect(),
+        documents: previous.documents.without(name),
         secrets: previous.secrets.clone(),
         retired: previous.retired.clone(),
         aliases: previous.aliases.clone(),
     };
-    protect_document(&mut next, name, &mut value)?;
-    let reply = if ack_only { Value::Null } else { value.clone() };
-    next.documents.insert(name.into(), value);
-    save(&next)?;
-    *RwLockUpgradableReadGuard::upgrade(cache) = Some(next);
-    Ok(reply)
+    let chat_sources = if images.is_some() {
+        let sources = chat_images::prepare(previous, &mut next, &mut value, ack_only)?;
+        ack_only.then_some(sources)
+    } else {
+        protect_document(&mut next, name, &mut value)?;
+        None
+    };
+    let publish = |document: Value| {
+        let reply = match (ack_only, name) {
+            (false, _) => document.clone(),
+            (true, "agent_chats") => json!({ "chatRevision": next.chat_revision }),
+            _ => Value::Null,
+        };
+        if let Some(sources) = chat_sources.as_deref() {
+            let previous = cache.as_ref().unwrap();
+            next.documents
+                .insert_chats(document, &previous.documents, sources)?;
+        } else {
+            next.documents.insert(name.into(), document);
+        }
+        save(&next)?;
+        *RwLockUpgradableReadGuard::upgrade(cache) = Some(next);
+        Ok(reply)
+    };
+    match images {
+        Some(writer) => writer.write(value, publish),
+        None => publish(value),
+    }
 }
 
 fn token(id: &str) -> String {
@@ -869,6 +946,14 @@ fn read_document_inner(name: &str, legacy: Option<Value>) -> Result<Value, Strin
     let cached = read_vault(|v| {
         let importing = legacy.as_ref().is_some_and(|data| !data.is_null())
             && !v.legacy_imported.contains(name);
+        // 没有待导入内容的空文档是一次纯读取。模型设置还可能从旧密钥生成。
+        if !importing
+            && name != "model_settings"
+            && !v.documents.contains_key(name)
+            && legacy_paths(name).is_empty()
+        {
+            return Ok(Some(Value::Null));
+        }
         Ok(v.documents.get(name).filter(|stored| {
             !importing && (name != "model_settings" || stored[DEEPSEEK_KEY_FIELD].is_string())
         }).cloned())
@@ -937,22 +1022,20 @@ fn write_document(name: &str, value: Value, ack_only: bool) -> Result<Value, Str
     if !valid_document(name) {
         return Err("无效的存储名称".into());
     }
-    let save = |mut value: Value| match name {
-        "website_workflows" | "website_repositories" | "website_package_state" | "agent_chats" => {
+    let mut value = value;
+    let data = match name {
+        "auth" => write_auth_document(vault_cache()?, value, save_vault),
+        "website_workflows" | "website_repositories" | "website_package_state"
+        | "agent_chats" | "agent_imports" => {
             write_progress(vault_cache()?, name, value, ack_only, save_vault)
         }
         _ => write_vault(|vault| {
             protect_document(vault, name, &mut value)?;
-            if name != "agent_imports" { scrub_stored_chats(vault); }
+            scrub_stored_chats(vault);
             vault.documents.insert(name.into(), value.clone());
             Ok(value)
         }),
-    };
-    let data = if name == "agent_chats" {
-        chat_images::write(value, save)?
-    } else {
-        save(value)?
-    };
+    }?;
     retire_legacy(name)?;
     Ok(data)
 }
@@ -1036,6 +1119,19 @@ mod tests {
         assert!(!redactor.text(shared).contains("first.example"));
     }
     use super::*;
+    #[test]
+    fn owned_progress_snapshots_use_the_existing_vault_format() {
+        let key = [7; 32];
+        for plain in [Vec::new(), "章节进度".repeat(100_000).into_bytes()] {
+            let snapshot = Zeroizing::new(plain.clone());
+            let encoded = seal_owned(&key, "vault", snapshot).unwrap();
+            let envelope = STANDARD.decode(encoded.strip_prefix(PREFIX).unwrap()).unwrap();
+            assert_eq!(envelope.len(), 12 + plain.len() + 16);
+            assert_eq!(open(&key, "vault", &encoded).unwrap().as_slice(), plain.as_slice());
+            assert!(open(&key, "agent_chats", &encoded).is_err());
+        }
+    }
+
     #[test]
     fn encryption_is_authenticated_and_bound_to_document() {
         let key = [7; 32];
@@ -1146,6 +1242,47 @@ mod credential_tests {
     }
 
     #[test]
+    fn account_usage_keeps_delta_valid_but_identity_changes_require_fresh_protection() {
+        let auth = json!({"token":"one","user":{"id":1,"api_token":"key","api_call_count":4}});
+        let mut refreshed = auth.clone();
+        refreshed["user"]["api_call_count"] = json!(5);
+        let store = RwLock::new(Some(Vault::default()));
+        write_auth_document(&store, auth.clone(), |_| Ok(())).unwrap();
+        let chats = json!([{"id":"a","content":"first"}]);
+        let first = write_progress(&store, "agent_chats", chats.clone(), true, |_| Ok(())).unwrap();
+        write_auth_document(&store, auth.clone(), |_| panic!("identical login")).unwrap();
+        assert!(write_auth_document(&store, refreshed.clone(), |_| Err("disk full".into())).is_err());
+        assert_eq!(store.read().as_ref().unwrap().documents["auth"], auth);
+        write_auth_document(&store, refreshed.clone(), |next| {
+            assert_eq!(next.documents["auth"], refreshed);
+            assert_eq!(serde_json::to_value(next).unwrap()["documents"]["agent_chats"], chats);
+            Ok(())
+        }).unwrap();
+        let patch = json!({"chatBase": first["chatRevision"], "rows":[0]});
+        let second = write_progress(&store, "agent_chats", patch, true, |_| Ok(())).unwrap();
+        for pointer in ["/token", "/user/id", "/user/api_token"] {
+            let mut changed = refreshed.clone();
+            *changed.pointer_mut(pointer).unwrap() = json!("different");
+            assert!(!usage_refresh(&refreshed, &changed));
+        }
+        for invalid in [json!(-1), json!("5"), json!(null), json!(0.5)] {
+            let mut changed = refreshed.clone();
+            changed["user"]["api_call_count"] = invalid;
+            assert!(!usage_refresh(&refreshed, &changed));
+        }
+        let mut extra = refreshed.clone();
+        extra["user"]["new_field"] = json!(true);
+        assert!(!usage_refresh(&refreshed, &extra));
+        assert!(!usage_refresh(&json!({}), &refreshed));
+        assert!(!usage_refresh(&json!({"user":{"api_call_count":1}}),
+            &json!({"user":{"api_call_count":2}})));
+        write_auth_document(&store, json!({}), |_| Ok(())).unwrap();
+        let stale = json!({"chatBase":second["chatRevision"],"rows":[0]});
+        assert_eq!(write_progress(&store, "agent_chats", stale, true, |_| panic!("stale write"))
+            .unwrap_err(), "CHAT_SNAPSHOT_STALE");
+    }
+
+    #[test]
     fn durable_migration_is_encrypted_and_imports_late_browser_storage_only_once() {
         let directory = root();
         std::fs::create_dir_all(&directory).unwrap();
@@ -1206,6 +1343,8 @@ mod credential_tests {
         assert_eq!(document_read("website_repositories", None).unwrap(), repository);
         // 冷启动读取和命中缓存都不应重写密文（每次加密会产生新随机数）。
         assert_eq!(document_read("website_repositories", None).unwrap(), repository);
+        assert!(document_read("agent_imports", None).unwrap().is_null());
+        assert!(document_read("website_workflows", Some(Value::Null)).unwrap().is_null());
         assert_eq!(std::fs::read_to_string(vault_path()).unwrap(), encrypted_repository);
         document_write(
             "agent_chats",

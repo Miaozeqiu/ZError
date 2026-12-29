@@ -277,6 +277,7 @@
 }
 
 .composer-input {
+  position: relative;
   flex: none;
   width: 100%;
   min-width: 0;
@@ -285,7 +286,7 @@
   max-height: 110px;
   border: none;
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 6px;
   font-size: 14px;
   font-weight: 450;
   line-height: 22px;
@@ -305,10 +306,17 @@
 }
 
 .composer-input.is-empty::before {
+  /* Keep the placeholder out of the editable line, even when Chromium leaves a <br> after deletion. */
   content: attr(data-placeholder);
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: color-mix(in srgb, var(--text-primary, #2d3748) 38%, transparent);
   pointer-events: none;
-  padding-left: 6px;
+  user-select: none;
 }
 
 .composer-toolbar {
@@ -323,6 +331,43 @@
   font-size: 12px;
   line-height: 1.4;
 }
+
+.speech-indicator, .speech-levels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.speech-levels {
+  width: 62px;
+  height: 18px;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.speech-levels i {
+  width: 2px;
+  border-radius: 2px;
+  background: #d43f49;
+}
+.speech-elapsed { font-variant-numeric: tabular-nums; }
+.speech-discard {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 3px 6px;
+}
+.speech-discard:hover { color: var(--text-primary); }
+.speech-preview {
+  max-height: 3em;
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.composer-speech { touch-action: none; user-select: none; }
 
 .composer-add,
 .composer-speech {

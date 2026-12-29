@@ -1,0 +1,123 @@
+[
+  {
+    "source_ids": [
+      1193
+    ],
+    "image_count": 4,
+    "request": {
+      "type": "single",
+      "title": "设A、B为两个互不相容的事件 ,则下述结论成立的是( )",
+      "options": "https://images.example.com/star3/origin/9b4c7d45198f319dca4afd97bfda4e52.png\nhttps://images.example.com/star3/origin/4efc708fa5e9d567bafb38f824c5d6c2.png\nhttps://images.example.com/star3/origin/942c645555925f22dee1e11e6a02da22.png\nhttps://images.example.com/star3/origin/b5418c96f384ef85778d2cb3b8e09ae1.png",
+      "suggestion_title": "设A、B为两个互不相容的事件 ,则下述结论成立的是( )",
+      "suggestion_options": "[图片1]\n[图片2]\n[图片3]\n[图片4]"
+    },
+    "answers": {
+      "[图片4]": "https://images.example.com/star3/origin/b5418c96f384ef85778d2cb3b8e09ae1.png"
+    }
+  },
+  {
+    "source_ids": [
+      1197,
+      1208,
+      1219
+    ],
+    "image_count": 5,
+    "request": {
+      "type": "single",
+      "title": "设X服从 https://images.example.com/star3/origin/e5bd076a60eb96927270c52c5c5d6fe3.png )上的均匀分布，则关于t的方程 https://images.example.com/star3/origin/a6968c5f5af4f825eb56c25d36be95fe.png 有实根的概率是( ).",
+      "options": "https://images.example.com/star3/origin/3707beaf136a96e2296c9dac63ebff69.png\nhttps://images.example.com/star3/origin/a7e7d81980b823ac9e7d064afe8a90c4.png\nhttps://images.example.com/star3/origin/213e177d4fdabc87f4c7edd7b6dad19c.png\n1",
+      "suggestion_title": "设X服从 [图片1] )上的均匀分布，则关于t的方程 [图片2] 有实根的概率是( ).",
+      "suggestion_options": "[图片3]\n[图片4]\n[图片5]\n1"
+    },
+    "answers": {
+      "[图片3]": "https://images.example.com/star3/origin/3707beaf136a96e2296c9dac63ebff69.png",
+      "[图片5]": "https://images.example.com/star3/origin/213e177d4fdabc87f4c7edd7b6dad19c.png"
+    }
+  },
+  {
+    "source_ids": [
+      1198,
+      1207,
+      1220
+    ],
+    "image_count": 9,
+    "request": {
+      "type": "single",
+      "title": "设连续型随机变量X的概率密度函数为 https://images.example.com/star3/origin/64d82bb2a33a48c19783dca229032c99.png 且 https://images.example.com/star3/origin/9b953c6fcd5bbd5883b7e0ca0697e218.png ， https://images.example.com/star3/origin/c9c2291b8c361f8f45d90ba434c5d309.png 是X的分布函数，则对任意的实数 https://images.example.com/star3/origin/5677b114b0ec97dfb425679ac9b292b2.png ,有( ).",
+      "options": "https://images.example.com/star3/origin/07893b5b7c42bb5bb3cea4166667a6cb.png\nhttps://images.example.com/star3/origin/142efc1606c4bdca538c9dadcbd16537.png\nhttps://images.example.com/star3/origin/e979e747ba729c6894d8dbc14423a7da.png = https://images.example.com/star3/origin/659f5dddaceb9e173e8ff57b4ee3ad05.png\nhttps://images.example.com/star3/origin/e979e747ba729c6894d8dbc14423a7da.png = https://images.example.com/star3/origin/ce066a72f1be8e819e9fd2b81ea97aa7.png 1",
+      "suggestion_title": "设连续型随机变量X的概率密度函数为 [图片1] 且 [图片2] ， [图片3] 是X的分布函数，则对任意的实数 [图片4] ,有( ).",
+      "suggestion_options": "[图片5]\n[图片6]\n[图片7] = [图片8]\n[图片7] = [图片9] 1"
+    },
+    "answers": {
+      "[图片6]": "https://images.example.com/star3/origin/142efc1606c4bdca538c9dadcbd16537.png"
+    }
+  },
+  {
+    "source_ids": [
+      1200,
+      1210,
+      1224
+    ],
+    "image_count": 5,
+    "request": {
+      "type": "single",
+      "title": "已知连续型随机变量X的分布函数为 https://images.example.com/star3/origin/fce3d25016e44918994535c8e9e63162.png ，则当 https://images.example.com/star3/origin/3f6f812b9b29a5d44889f766f94e1690.png 时，X的概率密度函数 https://images.example.com/star3/origin/aeb586d5deba90d94a6cc56df9d3a99c.png 为( ).",
+      "options": "0\nhttps://images.example.com/star3/origin/4894574faee4ceca97d46d81b09a40ea.png\n1\nhttps://images.example.com/star3/origin/21940b9ac796d9da21fd8a3152fdc56d.png",
+      "suggestion_title": "已知连续型随机变量X的分布函数为 [图片1] ，则当 [图片2] 时，X的概率密度函数 [图片3] 为( ).",
+      "suggestion_options": "0\n[图片4]\n1\n[图片5]"
+    },
+    "answers": {
+      "[图片4]": "https://images.example.com/star3/origin/4894574faee4ceca97d46d81b09a40ea.png"
+    }
+  },
+  {
+    "source_ids": [
+      1202,
+      1211,
+      1223
+    ],
+    "image_count": 8,
+    "request": {
+      "type": "single",
+      "title": "设X服从区间 https://images.example.com/star3/origin/31b66648230d978abee963efb5c749e2.png 上的均匀分布，事件 https://images.example.com/star3/origin/5ae13e88f6b9d63c1d38a3b7a294f34c.png ,则( ).",
+      "options": "https://images.example.com/star3/origin/5d930c72288fe3a818fc4c0ea79b2cc4.png\nhttps://images.example.com/star3/origin/219814656b0eb1f79774f0bfa6b2cdcc.png https://images.example.com/star3/origin/418b2113a845bc5b097166f4b7fb1629.png\nhttps://images.example.com/star3/origin/b614fa2eaf6a353f87c58da77a0eaefc.png\nhttps://images.example.com/star3/origin/9e69355c64f1300188e11e410c06f95c.png = https://images.example.com/star3/origin/fe3c889b082c345b5b5f8f370236949a.png",
+      "suggestion_title": "设X服从区间 [图片1] 上的均匀分布，事件 [图片2] ,则( ).",
+      "suggestion_options": "[图片3]\n[图片4] [图片5]\n[图片6]\n[图片7] = [图片8]"
+    },
+    "answers": {
+      "[图片7]  =  [图片8]": "https://images.example.com/star3/origin/9e69355c64f1300188e11e410c06f95c.png  =  https://images.example.com/star3/origin/fe3c889b082c345b5b5f8f370236949a.png"
+    }
+  },
+  {
+    "source_ids": [
+      1203
+    ],
+    "image_count": 3,
+    "request": {
+      "type": "single",
+      "title": "设随机变量X与Y，则下列结论必然成立的有( )。",
+      "options": "https://images.example.com/star3/origin/b5f1e69eea75e88cb65298ba4f803393.png\nhttps://images.example.com/star3/origin/9d000eb3e4050a89c50f4f643fb310dc.png\n当 https://images.example.com/star3/origin/e1548789df3d3100097d2eeda3fa9f66.png 时，随机变量X与Y相互独立\n随机变量X与Y不相关时，X与Y相互独立",
+      "suggestion_title": "设随机变量X与Y，则下列结论必然成立的有( )。",
+      "suggestion_options": "[图片1]\n[图片2]\n当 [图片3] 时，随机变量X与Y相互独立\n随机变量X与Y不相关时，X与Y相互独立"
+    },
+    "answers": {
+      "[图片2]": "https://images.example.com/star3/origin/9d000eb3e4050a89c50f4f643fb310dc.png"
+    }
+  },
+  {
+    "source_ids": [
+      1204
+    ],
+    "image_count": 4,
+    "request": {
+      "type": "single",
+      "title": "设随机变量X在区间 https://images.example.com/star3/origin/5e4b808b0468f22faa2b86bb8e89d6f0.png 上服从均匀分布，随机变量Y= https://images.example.com/star3/origin/169e8a06261133549b4015085b55a6e9.png ，则方差D(Y)=( )。",
+      "options": "https://images.example.com/star3/origin/c8a8a8671b71fe4bcca10c95ccc8b1f0.png\nhttps://images.example.com/star3/origin/055764f6ae008402b49d1df108bac567.png\n0\n1",
+      "suggestion_title": "设随机变量X在区间 [图片1] 上服从均匀分布，随机变量Y= [图片2] ，则方差D(Y)=( )。",
+      "suggestion_options": "[图片3]\n[图片4]\n0\n1"
+    },
+    "answers": {
+      "[图片4]": "https://images.example.com/star3/origin/055764f6ae008402b49d1df108bac567.png"
+    }
+  }
+]

@@ -18,6 +18,7 @@ vi.mock('../../src/services/browser/control', () => ({ listenBrowserControl: asy
 vi.mock('../../src/services/browser/appBrowser', () => ({
   listAppBrowsers: () => [{ id: 'same-browser', title: '已有课程', url: 'https://example.com/video' }],
   listenBrowserState: async () => () => {}, listenBrowserOpened: async () => () => {},
+  listenBrowserCloseRequested: async () => () => {},
   browserHomeUrl: () => '', createAppBrowser: vi.fn(), openBrowserView: vi.fn(), patchAppBrowser: vi.fn(),
   closeBrowserView: vi.fn(), removeAppBrowser: vi.fn(), setSelectedBrowserId: vi.fn(),
 }))

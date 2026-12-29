@@ -4,6 +4,17 @@ const path = 'sites/menhu.haou.edu.cn/SKILL.md'
 const args = { skill_id: 'chaoxing', path: 'sites/authserver.open.ha.cn/SKILL.md' }
 const target = { id: 'site-learn', path }
 describe('website learning activity labels', () => {
+  it('separates field readback, retained values and a confirmed draft', () => {
+    const activity = (status: string, data = {}) =>
+      describeActivity('browser_site_academy__auto_answer', {}, 'done', { result: { status, ...data } }).label
+    expect(activity('questions', { questions: [{}, {}], total: 20 })).toBe('读取了 2 道题')
+    expect(activity('answers_reviewed', { items: ['verified', 'existing_answer', 'partial_answer', 'unconfirmed'].map(status => ({ status })) }))
+      .toBe('回读一致 1 题，保留已有答案 1 题，待核对 2 题')
+    expect(activity('draft_requested')).toContain('请求暂存')
+    expect(activity('draft_saved')).toBe('网站已确认暂存')
+    expect(activity('draft_unconfirmed')).toBe('暂存结果尚未确认')
+    expect(activity('wrong_assignment', { noProgress: true })).toContain('未确认目标作业')
+  })
   it('shows the canonical target and an expected first-time absence without a failure label', () => {
     const activity = describeActivity('browser_read_agent_skill_file', args, 'done', { ...target, ok: true, exists: false })
     expect(activity).toEqual({ target: 'site-learn', label: `本站尚无经验记录，可创建 ${path}` })

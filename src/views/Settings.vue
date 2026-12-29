@@ -7,7 +7,7 @@
       <!-- 右侧设置内容 -->
       <div class="settings-content workspace-panel">
         <Transition name="page-switch">
-          <div v-if="activeCategory === 'general'" key="general" class="settings-section settings-card-stagger">
+          <div v-if="activeCategory === 'general'" key="general" class="settings-section">
             <div class="settings-inner-wrapper general-scroll-wrap">
               <div
                 ref="generalScrollContent"
@@ -45,7 +45,7 @@
             </div>
           </div>
 
-          <div v-else-if="activeCategory === 'search'" key="search" class="settings-section settings-card-stagger">
+          <div v-else-if="activeCategory === 'search'" key="search" class="settings-section">
             <div class="settings-inner-wrapper">
               <div class="settings-content-wrapper">
                 <SearchSettings />
@@ -53,7 +53,7 @@
             </div>
           </div>
 
-          <div v-else-if="activeCategory === 'about'" key="about" class="settings-section settings-card-stagger">
+          <div v-else-if="activeCategory === 'about'" key="about" class="settings-section">
             <div class="settings-inner-wrapper about-scroll-wrap">
               <div class="settings-content-wrapper about-scroll-content" ref="aboutScrollContent" @scroll="onAboutScroll">
                 <AboutApp />
@@ -340,46 +340,24 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   margin: 0;
 }
 
-/* 常规、搜索和关于页面的卡片，以及 Agent 页的区块，各自在内容区域内浮入。 */
-.settings-card-stagger.page-switch-enter-from,
-.agent-settings-layout.page-switch-enter-from {
-  opacity: 1;
-  transform: none;
+.page-switch-enter-active,
+.page-switch-leave-active {
+  transition: opacity 120ms ease-out;
 }
 
-.settings-card-stagger.page-switch-enter-active {
-  transition-duration: 620ms;
+.page-switch-leave-active {
+  pointer-events: none;
 }
 
-.settings-card-stagger.page-switch-enter-active :deep(.network-group),
-.agent-settings-layout :deep(.agent-settings-overview > section),
-.agent-settings-layout :deep(.agent-website-detail) {
-  animation: settings-stagger-in 420ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards;
-}
-
-.settings-card-stagger.page-switch-enter-active :deep(.network-group:nth-child(2)),
-.agent-settings-layout :deep(.agent-settings-overview > section:nth-child(2)) { animation-delay: 70ms; }
-.settings-card-stagger.page-switch-enter-active :deep(.network-group:nth-child(3)) { animation-delay: 140ms; }
-.settings-card-stagger.page-switch-enter-active :deep(.network-group:nth-child(4)) { animation-delay: 210ms; }
-.settings-card-stagger.page-switch-enter-active :deep(.network-group:nth-child(5)) { animation-delay: 280ms; }
-.settings-card-stagger.page-switch-enter-active :deep(.network-group:nth-child(6)) { animation-delay: 350ms; }
-
-@keyframes settings-stagger-in {
-  from {
-    opacity: 0;
-    transform: translateY(16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.page-switch-enter-from,
+.page-switch-leave-to {
+  opacity: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-card-stagger.page-switch-enter-active :deep(.network-group),
-  .agent-settings-layout :deep(.agent-settings-overview > section),
-  .agent-settings-layout :deep(.agent-website-detail) {
-    animation: none;
+  .page-switch-enter-active,
+  .page-switch-leave-active {
+    transition: none;
   }
 }
 

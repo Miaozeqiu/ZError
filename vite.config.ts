@@ -224,8 +224,13 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**", "**/logs/**"],
+      // Windows uses some of the same JS for snapshots (?raw) and native
+      // input (include_str!). Invalidating only the Rust half leaves stale refs.
+      ignored: [
+        /(?:^|[\\/])src-tauri[\\/](?!src(?:[\\/]|$))/,
+        /(?:^|[\\/])src-tauri[\\/]src[\\/].*\.rs$/,
+        "**/logs/**",
+      ],
     },
   },
 }));

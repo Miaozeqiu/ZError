@@ -28,6 +28,8 @@ type ImportResult = {
   subjectId?: number
   questionIds: number[]
   directKey?: string
+  // Extra native batches share one user-visible result and one resume cursor.
+  extraBatches?: string[]
   startedAt?: number
   running: boolean
   completed: boolean
@@ -108,6 +110,8 @@ export function compactQuestionImport(item: ImportResult) {
   item.bytes = (item.source?.code.length || 0) * 2
 }
 
+class ImportCapacityError extends Error {}
+
 function reserveImportSlot(sessionId: string, bytes: number, batch: boolean) {
   const now = Date.now()
   const receipts: string[] = []
@@ -129,8 +133,8 @@ function reserveImportSlot(sessionId: string, bytes: number, batch: boolean) {
     }
   }
   // 仅回收最旧的已完成记录，不能挤掉正在保存或可续传的部分结果。
-  if (active >= 32 || inSession >= 8) throw new Error('待导入结果过多，请先保存已有结果或清理该对话')
-  if (activeBytes + bytes > MAX_BYTES) throw new Error('待导入结果过大，请先保存已有结果或分段处理')
+  if (active >= 32 || inSession >= 8) throw new ImportCapacityError('待导入结果过多，请先保存已有结果或清理该对话')
+  if (activeBytes + bytes > MAX_BYTES) throw new ImportCapacityError('待导入结果过大，请先保存已有结果或分段处理')
   for (const id of receipts) {
     if (results.size - active <= MAX_RECEIPTS && activeBytes + receiptBytes + bytes <= MAX_BYTES) break
     receiptBytes -= results.get(id)!.bytes
@@ -140,7 +144,7 @@ function reserveImportSlot(sessionId: string, bytes: number, batch: boolean) {
 
 function stageImport(sessionId: string, questions: ExtractedQuestion[], source?: ImportTemplateSource, batchOriginals?: Set<ExtractedQuestion>) {
   const bytes = (JSON.stringify(questions).length + (source?.code.length || 0)) * 2
-  if (bytes > 4_000_000) throw new Error('解析结果过大，请分段处理')
+  if (bytes > 4_000_000) throw new ImportCapacityError('解析结果过大，请分段处理')
   reserveImportSlot(sessionId, bytes, Boolean(batchOriginals))
   const staged: ImportResult = {
     id: crypto.randomUUID(), sessionId, questions, total: questions.length,
@@ -149,6 +153,42 @@ function stageImport(sessionId: string, questions: ExtractedQuestion[], source?:
   }
   results.set(staged.id, staged)
   return staged
+}
+
+const NATIVE_BATCH_SIZE = 5000
+
+export function importRowAt(item: ImportResult, index: number) {
+  const segment = Math.floor(index / NATIVE_BATCH_SIZE)
+  const batch = segment === 0 ? item.id : item.extraBatches?.[segment - 1]
+  if (!batch || index < 0 || index >= item.total) throw new Error('导入批次行号无效')
+  return { batch, position: index % NATIVE_BATCH_SIZE }
+}
+
+// Only for complete, locally parsed numbered exports. Script and model output
+// keep their existing limits. Persist segment IDs before the first SQLite write.
+export function stageNumberedWord(sessionId: string, goal: string, fileId: string, questions: ExtractedQuestion[]) {
+  const key = JSON.stringify(['numbered-word', goal, fileId])
+  let staged = existingQuestionBatch(sessionId, key)
+  if (!staged) {
+    const validated = validateImportQuestions(questions, 20_000)
+    try {
+      staged = stageImport(sessionId, validated)
+    } catch (error) {
+      // Automatic previews are optional. Never block reading the attachment.
+      if (error instanceof ImportCapacityError) return
+      throw error
+    }
+    staged.directKey = key
+    staged.extraBatches = Array.from({ length: Math.ceil(staged.total / NATIVE_BATCH_SIZE) - 1 }, () => crypto.randomUUID())
+  }
+  return {
+    result_id: staged.id, count: staged.total, missing_answers: staged.missingAnswers,
+    total_saved: staged.completed ? staged.total : staged.questionIds.length,
+    preview: questions.slice(0, 2).map(q => ({
+      question: q.question.slice(0, 240), options: q.options?.slice(0, 360), answer: q.answer, question_type: q.question_type,
+    })),
+    fields: '题干、选项、原文答案及可确定的题型。保留图片链接，解析不写入答案。空答案不推断。',
+  }
 }
 
 export function stageQuestionBatch(sessionId: string, questions: ExtractedQuestion[], material: string) {

@@ -10,7 +10,11 @@ import {
   WRITE_AGENT_SKILL_FILE_TOOL,
 } from '../skillTools'
 
-const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '协议勾选必填，宿主确认。' }
+const agreementEffect = { type: 'string', enum: ['accept_terms'], description: '仅用于明确标为同意协议的控件。自动登录、记住密码不是协议，未要求时不勾选。' }
+const clickEffect = {
+  type: 'string', enum: ['interact', 'draft', 'submit', 'accept_terms'],
+  description: '普通交互 interact。仅保存可继续编辑的内容用 draft。最终提交、发布或可能不可撤销的操作用 submit。勾选协议必填 accept_terms。宿主独立核验。',
+}
 const target = {
   ref: { type: 'string' },
   selector: { type: 'string' },
@@ -47,10 +51,10 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       url: { type: 'string' },
     }, required: ['action'], additionalProperties: false,
   } } },
-  { type: 'function', function: { name: 'browser_request_credentials', description: 'HTTPS 登录页取本站凭据引用，用户取消即停。',
+  { type: 'function', function: { name: 'browser_request_credentials', description: 'HTTPS 登录页先选对登录方式，再取凭据引用。自动识别可见的内嵌登录框，优先用返回的 form 引用填写和点击。用户取消即停。',
     parameters: { type: 'object', properties: { replace_rejected: { type: 'boolean', description: '凭据被拒或需重填时启用' } }, additionalProperties: false },
   } },
-  { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
+  { type: 'function', function: { name: 'browser_select_tab', description: '切换到当前对话拥有的已有标签，不新建或导航。browser_run_status 返回 tabs ID；切换后用 selectedPage 或重新读取页面，不复用旧 ref。', parameters: { type: 'object', properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
   { type: 'function', function: { name: 'browser_open_tab', description: '在当前对话新建标签，打开指定 HTTP(S) 地址并切换过去。', parameters: { type: 'object', additionalProperties: false, properties: { url: { type: 'string' } }, required: ['url'] } } },
   { type: 'function', function: { name: 'browser_close_tab', description: '关闭当前对话中的一个标签。用 browser_run_status 查标签 ID。', parameters: { type: 'object', additionalProperties: false, properties: { browser_id: { type: 'string' } }, required: ['browser_id'] } } },
   { type: 'function', function: { name: 'browser_upload', description: '请用户在系统选择器中选一个文件，交给当前网页的文件输入框。', parameters: { type: 'object', additionalProperties: false, properties: target } } },
@@ -62,7 +66,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
   }, required: ['action'] } } },
   { type: 'function', function: { name: 'browser_run_status', description: '查看当前运行状态、预算、故障码和不含敏感正文的诊断轨迹。', parameters: { type: 'object', properties: {} } } },
   { type: 'function', function: { name: 'browser_verify_operation', description: '网页操作结果不确定时，先用 browser_select_tab 切回操作回执中的 browserId，读取新页面或截图后登记结果。新标签、旧快照和点击成功都不能代替原标签的回执。', parameters: {
-    type: 'object', properties: { operation_id: { type: 'string' }, observation_id: { type: 'string' }, outcome: { type: 'string', enum: ['completed', 'not_completed'] }, evidence: { type: 'string', description: '新页面中证明已完成或未完成的具体状态；不写账号密码。' } }, required: ['operation_id', 'observation_id', 'outcome', 'evidence'],
+    type: 'object', properties: { operation_id: { type: 'string' }, observation_id: { type: 'string' }, outcome: { type: 'string', enum: ['completed', 'not_completed'] }, evidence: { type: 'string', description: '直接摘录新页面的结果原文或网站字段，保留否定词与完整回执号。not_completed 必须有明确失败或未完成状态，超时、空列表和编号均不足。截图请描述可见结果。不得引用账号、密码、输入值或按钮。' } }, required: ['operation_id', 'observation_id', 'outcome', 'evidence'],
   } } },
   {
     type: 'function',
@@ -158,7 +162,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_get_page',
-      description: '读取快照和 ref。frame 可填 iframe id/mid/src 子串。',
+      description: '读取当前页面及可用子框的快照与 ref。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -166,12 +170,15 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_find',
-      description: '查快照文字与 ref。',
+      description: '查本页含摘要外长表，返回命中行数和末项。同一行多控件时看 rowCount 和 lastRow。翻页用 nextOffset。',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string' },
           regex: { type: 'boolean' },
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 24 },
+          context: { type: 'integer', minimum: 0, maximum: 3 },
         },
         required: ['query'],
       },
@@ -217,7 +224,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_click',
-      description: '点击最新 ref（不用 nth）、可见文字或已核实 CSS。nth 从 1，CSS 含隐藏项。另核对结果。',
+      description: '点击最新 ref（不用 nth）、可见文字或已核实 CSS。nth 从 1，CSS 含隐藏项。先用返回的新快照核对，同页也可生效。结果不明勿重放写操作。',
       parameters: {
         type: 'object',
         properties: {
@@ -228,7 +235,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
           frame: { type: 'string' },
           button: { type: 'string', enum: ['left', 'right'] },
           click_count: { type: 'integer', enum: [1, 2] },
-          effect: { ...agreementEffect, enum: ['interact', 'draft', 'submit', 'accept_terms'] },
+          effect: clickEffect,
         },
       },
     },
@@ -244,6 +251,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
           text: { type: 'string', description: '按钮或链接上的文字，尽量短且精确' },
           nth: { type: 'integer', description: '第几个匹配，从 1 开始。' },
           frame: { type: 'string', description: 'iframe 的 id / mid / src 子串。' },
+          effect: clickEffect,
         },
         required: ['text'],
       },
@@ -264,7 +272,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
       } },
     },
   },
-  { type: 'function', function: { name: 'browser_select_option', description: '设置原生下拉框。单选用 value，多选用 values，接受选项的完整名称或值。', parameters: { type: 'object', additionalProperties: false, properties: {
+  { type: 'function', function: { name: 'browser_select_option', description: '设置原生下拉框。单选 value，多选 values，接受完整名称或值。若控件和选项已列出，直接用 ref。多个独立的查询筛选框可在同一轮分别选择，核对结果后再查询。联动框逐步选择。', parameters: { type: 'object', additionalProperties: false, properties: {
     ...target, value: { type: 'string' }, values: { type: 'array', maxItems: 50, items: { type: 'string' } },
   } } } },
   { type: 'function', function: { name: 'browser_drag', description: '把一个元素拖到同一文档的另一个元素。排序或滑块用 pointer，原生 HTML 拖放区用 html。', parameters: { type: 'object', additionalProperties: false, properties: { from_ref: { type: 'string' }, to_ref: { type: 'string' }, mode: { type: 'string', enum: ['html', 'pointer'] } }, required: ['from_ref', 'to_ref'] } } },
@@ -302,10 +310,14 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_scroll',
-      description: '按像素滚动页面或容器，默认下移 600。',
+      description: '默认翻动整个页面，内层列表加 region。用 amount 移动像素，或用 edge=start/end 到顶/底。默认下移 600px。',
       parameters: {
         type: 'object',
-        properties: { ...target, amount: { type: 'integer' }, horizontal: { type: 'integer' } },
+        properties: {
+          ...target, amount: { type: 'integer' }, horizontal: { type: 'integer' },
+          region: { type: 'string' },
+          edge: { type: 'string', enum: ['start', 'end'] },
+        },
       },
     },
   },
@@ -332,7 +344,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_screenshot',
-      description: '拍摄当前页可视区域，保留已有 ref，不自动更新快照。用于布局、遮挡或验证码识图；题干与选项优先用快照/只读结构提取。验证码同时附原图（若有）。',
+      description: '拍摄当前页可视区域，保留已有 ref。用于布局、遮挡、验证码识图。站点工具已标明题目需视觉核对时直接截图，不重复提取文字。验证码同时附原图（若有）。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -464,7 +476,7 @@ export const BROWSER_PRIMITIVE_TOOLS = [
     type: 'function',
     function: {
       name: 'browser_finish',
-      description: '常规目标核实后直接回复。附证据用 done，需用户处理用 blocked，等视频事件用 watching，唤醒后继续原任务。summary 简述实际结果。',
+      description: '核实用户要求的结果已交付才用 done。还需用户选择或提供必要材料时用 blocked，说明已做和仍缺的内容。仅需对话草稿时交付草稿即可。等视频事件用 watching。summary 写实际结果。',
       parameters: {
         type: 'object',
         properties: {

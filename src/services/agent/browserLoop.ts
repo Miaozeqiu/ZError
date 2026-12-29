@@ -92,8 +92,8 @@ const PAGE_KIND_ZH: Record<BrowserPageKind, string> = {
 }
 
 const INTENT_ZH: Record<BrowserTaskIntent, string> = {
-  play: '刷课',
-  homework: '写作业',
+  play: '视频或章节',
+  homework: '作业或测验',
   unknown: '',
 }
 
@@ -213,16 +213,22 @@ const SLIM_REF_ROLES = new Set([
 
 /** 旁白用：只要可点/可填的，截短名字，别整页 dump。 */
 export const formatSlimRefs = (refs: PageRef[] | undefined | null, limit = 20) => {
-  const rows = (refs || [])
+  const controls = (refs || [])
     .filter((item) => !item.disabled && SLIM_REF_ROLES.has(String(item.role || '').toLowerCase()))
-    .slice(0, Math.max(1, limit))
+  const rows = controls.slice(0, Math.max(1, limit))
   if (!rows.length) return ''
   return `【页面控件】${rows.map((item) => {
     const role = String(item.role || 'item')
     const name = String(item.name || '').replace(/\s+/g, ' ').trim().slice(0, 28)
     const value = item.value ? `=${String(item.value).slice(0, 12)}` : ''
-    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}`
-  }).join(' ')}。更多用 browser_find。`
+    const context = item.context ? `(${String(item.context).replace(/\s+/g, ' ').trim().slice(0, 54)})` : ''
+    const expanded = item.expanded == null ? '' : item.expanded ? '[已展开]' : '[已折叠]'
+    const select = item.nativeSelect
+    const choices = select && select.options.length <= 8 && !select.truncated && select.options.join('、').length <= 72
+      ? select.options.join('、') : ''
+    const menu = select ? `[下拉${select.multiple ? '多选' : '单选'} browser_select_option${choices ? ' ' + choices : ''}]` : ''
+    return `${item.id}:${role}${name ? `「${name}」` : ''}${value}${menu}${expanded}${context}${item.opensTab ? '[新标签]' : ''}`
+  }).join(' ')}。${controls.length > rows.length ? '其余控件按需用 browser_find。' : ''}`
 }
 
 /** 有卡也带上缓存里的瘦 ref。卡是捷径，不把可点项藏起来。 */
@@ -254,7 +260,7 @@ export const formatBrowserLiveContext = (input: {
   )
   const goal = [
     INTENT_ZH[snap.intent] || '',
-    snap.focus ? `课=${snap.focus}` : '',
+    snap.focus ? `对象=${snap.focus}` : '',
   ].filter(Boolean).join(' · ')
   const eventZh = input.panel?.event
     ? (PANEL_EVENT_ZH[input.panel.event] || input.panel.event)

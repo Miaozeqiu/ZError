@@ -1,4 +1,5 @@
-export type BrowserLocatorBy = 'css' | 'text' | 'role' | 'label'
+// Shadow bindings are generated only by the WebView2 snapshot, never selectors.
+export type BrowserLocatorBy = 'css' | 'text' | 'role' | 'label' | 'shadow'
 
 export type BrowserLocator = {
   by: BrowserLocatorBy
@@ -17,6 +18,8 @@ export type BrowserLocator = {
   role?: string
   /** 这一颗节点。有它时直接点它，不再按名字重新找。 */
   backend?: number
+  /** Host-bound login widget. Never resolve by label or CSS. */
+  login?: import('./loginFrame').LoginTarget
 }
 
 export const normalizeLocator = (locator: BrowserLocator): BrowserLocator => {
@@ -36,6 +39,7 @@ export const normalizeLocator = (locator: BrowserLocator): BrowserLocator => {
     loaderId: locator.loaderId || undefined,
     role: String(locator.role || '').trim() || undefined,
     backend: Number(locator.backend) > 0 ? Number(locator.backend) : undefined,
+    ...(locator.login ? { login: locator.login } : {}),
   }
 }
 
@@ -73,6 +77,8 @@ export type ActCandidate = {
 
 export type ActResult = {
   ok: boolean
+  /** True once a native action may have changed the page, even when verification fails. */
+  dispatched?: boolean
   error?: string
   reason?: ActReason
   text?: string
@@ -85,7 +91,11 @@ export type ActResult = {
   length?: number
   url?: string
   navigated?: boolean
+  httpStatus?: 403
   domChanged?: boolean
+  busy?: boolean
+  /** 同页点击后观测到加载标记出现并消失。不能证明业务操作成功。 */
+  busyCleared?: boolean
   focusChanged?: boolean
   hint?: string
   input?: 'native' | 'dom_events'

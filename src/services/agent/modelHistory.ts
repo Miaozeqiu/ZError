@@ -207,9 +207,14 @@ export const buildModelHistory = (
       return
     }
     const recent = index >= recentStart
-    out.push(...assistantTurnToHistory(message, recent
+    const replay = assistantTurnToHistory(message, recent
       ? { args: TOOL_ARGS_KEEP, result: TOOL_RESULT_KEEP }
-      : { args: TOOL_ARGS_OLD, result: TOOL_RESULT_OLD }))
+      : { args: TOOL_ARGS_OLD, result: TOOL_RESULT_OLD })
+    // A stop before the first token must still separate the old request
+    // from its correction. Do not invent a tool outcome or edit the transcript.
+    if (!replay.length && message.run?.status === 'interrupted' && out.at(-1)?.role === 'user') {
+      out.push({ role: 'assistant', content: '【宿主记录】本轮已中断，未给出答复。后续按用户最新指定的范围继续。' })
+    } else out.push(...replay)
   })
   flushDirect()
   return skipHistoryImages ? projectHistoryImages(out, 0) : out

@@ -1,5 +1,6 @@
 import { requestAgentApproval } from './agentApproval'
 import { getAgentPolicy } from './agentPolicy'
+import { submissionTitle } from './submissionTitle'
 import { isReadOnlyBrowserScript } from './core/scriptEffect'
 import { browserDocuments, type BrowserDocument } from '../browser/documents'
 import { callProtocol } from '../browser/protocol'
@@ -7,8 +8,10 @@ import { cssSelectorFromArgs, listCachedPageRefs, looksLikeCssSelector } from '.
 import { isHomeworkDoUrl } from '../browser/abstractions'
 import { packageWaitFor } from './websiteRuntime/submissionWait'
 import { websitePrimaryHost } from './websiteIdentity'
+import { EXCLUDED_CLICK_HINT, excludedControls, type ClickExclusion } from './clickExclusion'
 
 type Interaction = {
+  excluded?: ClickExclusion
   name: string
   args: Record<string, unknown>
   browserId: string
@@ -134,6 +137,8 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   const policy = getAgentPolicy()
   if (name === 'browser_eval') {
     const code = String(args.script || '')
+    if (input.excluded && (input.excluded('') || excludedControls(input.excluded, listCachedPageRefs(browserId)).blocked)
+      && !isReadOnlyBrowserScript(code)) return refused(EXCLUDED_CLICK_HINT)
     if (
       (policy.submit !== 'allow' || policy.permissionMode === 'strict') &&
       !isReadOnlyBrowserScript(code) &&
@@ -151,8 +156,19 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   const wait = packageWaitFor(browserId)
   const target = await inspectTarget(input)
   wait?.signal.throwIfAborted()
+  if ((click || check) && args.effect === 'accept_terms' &&
+      /^(?:下次自动登录|自动登录|记住密码|记住我|保持登录(?:状态)?|remember me|stay signed in|keep me signed in)$/i.test(target.label.trim())) {
+    return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid',
+      error: '这是可选登录偏好，不是协议。不要替用户开启。若页面只有协议文字和链接，请直接填写账号密码并登录。' })
+  }
   const agreement = (click || check) && (args.effect === 'accept_terms' || isAgreementControl(target))
-  const submission = args.effect === 'submit' || needsSubmissionConfirmation(target, homeworkPage(url), url)
+  const submissionEvidence = { declared: args.effect === 'submit', target: needsSubmissionConfirmation(target, homeworkPage(url), url) }
+  const submission = submissionEvidence.declared || submissionEvidence.target
+  const excluded = input.excluded
+  if (excluded && (excluded(target.label) || (submission && excluded('提交'))
+    || ((press || !target.label) && excludedControls(excluded, listCachedPageRefs(browserId)).only))) {
+    return refused(EXCLUDED_CLICK_HINT)
+  }
   if (draftOnly) {
     if (!target.identity) return refused('批量填写目标已变化，请重新读取页面')
     if (agreement || submission) return refused('请单独核对并执行提交或协议确认')
@@ -165,7 +181,7 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
   } else {
     if (check || (policy.submit === 'allow' && policy.permissionMode !== 'strict')) return
     if (!submission) return
-    if (policy.permissionMode === 'strict') return refused('严格模式禁止直接提交作业')
+    if (policy.permissionMode === 'strict') return refused('严格模式禁止本次提交操作')
   }
   if (!signal || !sessionId) return refused('此操作需要在对话中确认')
   const before = await scopeIdentity(input)
@@ -181,8 +197,9 @@ export async function checkSubmission(input: Interaction, draftOnly = false): Pr
     const approved = await requestAgentApproval({
       sessionId,
       kind: agreement ? 'agreement' : 'submit',
+      submissionEvidence,
       signal: abort.signal,
-      title: agreement ? '同意勾选登录协议？' : '确认提交作业？',
+      title: agreement ? '同意勾选登录协议？' : submissionTitle(target.label),
       detail: agreement ? [websitePrimaryHost(url), target.label.replace(/\s+/g, ' ').slice(0, 180)].join(' · ') : [
         websitePrimaryHost(url),
         target.label.slice(0, 80) || '未能判明的按钮',

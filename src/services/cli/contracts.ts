@@ -63,7 +63,7 @@ export const CLI_METHODS = {
   'websites.remove': command('移除网站及其本地配置、账号与经验；默认必需仓库受保护', { host: text, confirm: { type: 'boolean', enum: [true] } }, ['host', 'confirm']),
   'tools.list': command('工具目录与参数；网站工具按网址加载', { url: text }),
   'tools.run': command('直接执行工具，删除目录或科目须传对应 ID 和顶层 confirm=true，返回任务 ID', { name: text, args: { type: 'object' }, sessionId: text, file: text, confirm: {type:'boolean', enum:[true]} }, ['name', 'args']),
-  'tools.result': command('读取完整工具结果；大于 2 MiB 时返回明确错误', { id: text, messageId: text }, ['id']),
+  'tools.result': command('读取工具结果。指定 messageId 和 stepId 可核对当前标签已保存的站点只读回执。大于 2 MiB 时返回明确错误', { id: text, messageId: text, stepId: text }, ['id']),
 } as const
 
 type InferSchema<S> = S extends { anyOf: readonly (infer V)[] } ? InferSchema<V>

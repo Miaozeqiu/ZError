@@ -2,6 +2,9 @@ import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './
 import { isFileAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
 import { LOAD_AGENT_TOOLS } from './toolDiscovery'
+import type { SkillCatalogEntry } from './agentSkills'
+import { isReadOnlyReviewGoal } from './taskGoals'
+import { plainWebPage } from './plainWebPage'
 
 export type PromptTopic = 'file' | 'study' | 'quiz' | 'campus' | 'navigation' | 'provider' | 'history'
 
@@ -11,7 +14,10 @@ export function promptTopics(text: string, session?: AgentChatSession | null,
   const goal = goalId && session?.messages.find(item => item.role === 'user' && item.id === goalId)
   const task = goal ? [goal.modelContent || goal.content, text].join('\n') : text
   const topics = new Set<PromptTopic>()
-  if (session?.messages.some(message => message.role === 'assistant' && message.status !== 'streaming')) topics.add('history')
+  // A stop before the first token leaves a marker in the transcript but
+  // nothing to retrieve. Do not send the model looking for a missing reply.
+  if (session?.messages.some(message => message.role === 'assistant' && message.status !== 'streaming'
+    && (message.status === 'done' || message.content?.trim() || message.steps?.length || message.transcript?.length))) topics.add('history')
   if (attachments.some(isFileAttachment) || /导入|入库|附件|文档|文件解析|import\b|\.pdf\b|\.docx?\b/i.test(task)) topics.add('file')
   if (session?.studySubjectId || /知识点|图谱|科目|题库|目录|文件夹|subject_id|folder_id|knowledge[ _-]graph/i.test(task)) topics.add('study')
   if (/出题|出.{0,6}道题|练习|做题|刷题|错题|讲评|下一题|再来一题|订正|测验|选择题|判断题|quiz/i.test(task)) topics.add('quiz')
@@ -19,6 +25,21 @@ export function promptTopics(text: string, session?: AgentChatSession | null,
   if (session?.browserId || /网页|网站|浏览器|官网|登录|网址|刷课|https?:|browser_|browse|login/i.test(task)) topics.add('navigation')
   if (/api[ _-]?(?:key|token)|密钥|令牌|provider_id|access[ _-]?token|\bsk-[\w-]+/i.test(task)) topics.add('provider')
   return topics
+}
+
+// The word "homework" on a normal page does not establish which service
+// owns it. Keep the registry available without advertising unrelated sites.
+export function turnPromptScope(text: string, session: AgentChatSession | null | undefined,
+  attachments: AgentChatAttachment[] | undefined, catalog: SkillCatalogEntry[], url: string) {
+  const topics = promptTopics(text, session, attachments)
+  if (session?.browserId && plainWebPage({ url, text, hasAttachments: !!attachments?.length })
+    && isReadOnlyReviewGoal(text) && !topics.has('file') && !topics.has('study') && !/校园|campus/i.test(text)
+    && !catalog.some(item => (item.name && text.includes(item.name)) || (item.id && text.includes(item.id)))) {
+    topics.delete('campus')
+    topics.delete('quiz')
+    return { topics, catalog: [] }
+  }
+  return { topics, catalog }
 }
 
 // Follow newly discovered capabilities within a turn, including a browser opened

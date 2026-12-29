@@ -1,6 +1,6 @@
 /** Buffer UI commands until their workspace first mounts; never own background tasks. */
 const routes: Record<string, string[]> = {
-  'open-model-settings': ['settings'],
+  'open-model-settings': ['settings', 'model-settings'],
   'open-ocs-config': ['home'],
   'prefill-agent-composer': ['agent'],
   'open-study-graph': ['study', 'agent'],

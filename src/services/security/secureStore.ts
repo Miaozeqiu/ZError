@@ -28,6 +28,57 @@ const report = (error: unknown, name: string, preserveCause = false) => {
   refreshError()
   return error instanceof Error ? error : new Error(secureStorageState.error)
 }
+// 只保留已成功提交的会话指纹，不缓存明文。原生端给出版本后才发增量，
+// 旧版原生端不返回版本，继续走原来的整份写入。
+let chatBase: { revision: string; rows: Map<string, number> } | undefined
+const chatFingerprints = async (serialized: string[]) => {
+  if (!globalThis.crypto?.subtle || !serialized.every(row => row.startsWith('{'))) return
+  // 比较实际送往原生端的完整内容，不能依赖 updatedAt，工具进度可能原地变化。
+  const encoder = new TextEncoder()
+  return Promise.all(serialized.map(async row => {
+    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(row))
+    return String.fromCharCode(...new Uint8Array(digest))
+  }))
+}
+const writeChatSnapshot = async (serialized: string[], images?: Record<string, string>) => {
+  const send = (value: unknown) => invokeDocument<{ chatRevision?: string } | null>(
+    'secure_document_write', 'agent_chats', { value, ackOnly: true },
+  )
+  const full = () => {
+    const sessions = serialized.map(row => JSON.parse(row))
+    return send(images ? { sessions, images } : sessions)
+  }
+  // 指纹仅用于复用，WebView 不支持时仍由原生端完整脱敏和加密。
+  const keys = await chatFingerprints(serialized).catch(() => undefined)
+  if (!keys) {
+    chatBase = undefined
+    await full()
+    return
+  }
+  const seen = new Set<number>()
+  const indices = keys.map(key => {
+    const index = chatBase?.rows.get(key)
+    if (index == null || seen.has(index)) return
+    seen.add(index)
+    return index
+  })
+  let receipt
+  if (chatBase && seen.size) {
+    const rows = indices.map((index, i) => index ?? JSON.parse(serialized[i]))
+    try {
+      receipt = await send({ chatBase: chatBase.revision, rows, ...(images && { images }) })
+    } catch (error) {
+      // 凭据变化使上次脱敏失效。原生端在处理任何附件或写盘前拒绝旧版本。
+      if (String(error) !== 'CHAT_SNAPSHOT_STALE') throw error
+      chatBase = undefined
+      receipt = await full()
+    }
+  } else receipt = await full()
+  chatBase = receipt?.chatRevision
+    ? { revision: receipt.chatRevision, rows: new Map(keys.map((key, i) => [key, i])) }
+    : undefined
+}
+
 // 读写会话都使用新版 IPC 名称。热更新遇到旧版原生端时，即使只有图片引用也禁止覆盖。
 const invokeDocument = async <T>(command: 'secure_document_read' | 'secure_document_write', name: string, args: Record<string, unknown>) => {
   const nativeName = name === 'agent_chats' ? 'agent_chats_with_images' : name
@@ -76,14 +127,21 @@ export function writeSecureDocument<T>(name: string, value: T, chatImages?: Reco
 export function writeSecureDocument<T>(name: 'agent_chats' | 'website_workflows', value: T, options: { ackOnly: true }, chatImages?: Record<string, string>): Promise<void>
 export function writeSecureDocument<T>(name: string, value: T, arg?: Record<string, string> | { ackOnly: true }, chatImages?: Record<string, string>): Promise<T | void> {
   const ackOnly = arg?.ackOnly === true
-  const snapshot = clone(value)
+  // 入队前同步固定每条会话。相同的字节直接用于指纹，增量命中时无需
+  // 将整份历史反序列化再序列化。队列外仍然只保留成功保存的指纹。
+  const serialized = name === 'agent_chats' && ackOnly && isNativeSecureStore() && Array.isArray(value)
+    ? Array.from(value, row => JSON.stringify(row) ?? 'null') : undefined
+  const snapshot = serialized ? undefined : clone(value)
   const newImages = ackOnly ? chatImages : arg as Record<string, string> | undefined
   const images = newImages && { ...newImages }
   const pending = (queues.get(name) || Promise.resolve()).catch(() => undefined).then(async () => {
     try {
       if (unread.has(name)) throw new Error('原存储尚未成功读取，已阻止覆盖。请解锁后重新加载。')
       let saved: T | undefined
-      if (isNativeSecureStore()) {
+      if (serialized) {
+        await writeChatSnapshot(serialized, images)
+      } else if (isNativeSecureStore()) {
+        if (name === 'agent_chats') chatBase = undefined
         const payload = name === 'agent_chats' && images ? { sessions: snapshot, images } : snapshot
         saved = await invokeDocument<T>('secure_document_write', name, { value: payload, ...(ackOnly ? { ackOnly } : {}) })
       } else {

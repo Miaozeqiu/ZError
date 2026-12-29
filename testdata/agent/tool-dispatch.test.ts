@@ -32,7 +32,6 @@ const mockCtx = (name: string) => {
     graphUrlOf: async (_id: string, url: string) => url,
     graphNodeId: () => '',
     isShellNode: () => false,
-    notePageProbe: () => 0,
     readBrowserPage: async () => ({
       url: 'https://example.com/page',
       snapshot: '- button "打开" [ref=e1]',
@@ -61,6 +60,12 @@ const mockCtx = (name: string) => {
 
 
 describe('浏览器工具都能分发', () => {
+  it('快照工具的使用说明只推荐已声明的参数', () => {
+    const def = BROWSER_PRIMITIVE_TOOLS.find(t => t.function.name === 'browser_get_page')!.function
+    expect(def.parameters.properties).toEqual({})
+    expect(def.description).not.toMatch(/frame 可填/)
+  })
+
   it('导航交给浏览器后立即通知工作区，失败时不通知', async () => {
     const url = 'https://example.com/next'
     const navigate = vi.fn().mockResolvedValue(undefined)
@@ -101,6 +106,40 @@ describe('浏览器工具都能分发', () => {
     expect(getBrowserState).toHaveBeenCalledTimes(2)
     expect(evalBrowserView).not.toHaveBeenCalled()
     expect(liveHref).not.toHaveBeenCalled()
+  })
+
+  it('原生导航慢于八秒时只等真实回执，既不重发也不采信预填网址', async () => {
+    const from = 'http://localhost:1420/browser-home.html'
+    const url = 'https://i.chaoxing.com/'
+    const landed = 'https://i.chaoxing.com/base'
+    let elapsed = 0
+    const navigateBrowserView = vi.fn(), syncPeekedUrl = vi.fn()
+    const ctx = Object.assign(mockCtx('browser_navigate'), {
+      args: { url }, nativeNavigation: true, currentUrl: async () => from,
+      getBrowserState: async () => ({ url: elapsed >= 10_000 ? landed : from }),
+      wait: async (ms: number) => { elapsed += ms }, navigateBrowserView, syncPeekedUrl,
+      peekAppBrowserUrl: () => url, pageHostMatches: (value: string) => value === landed || value === url,
+    })
+    expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: true, url: landed })
+    expect(elapsed).toBeLessThan(11_000)
+    expect(navigateBrowserView).toHaveBeenCalledOnce()
+    expect(syncPeekedUrl).toHaveBeenCalledExactlyOnceWith('b1', landed)
+  })
+
+  it('原生导航一直没有跳转时在上限内停止，不将目标地址记为已到达', async () => {
+    const from = 'http://localhost:1420/browser-home.html'
+    const url = 'https://i.chaoxing.com/'
+    let elapsed = 0
+    const navigateBrowserView = vi.fn(), syncPeekedUrl = vi.fn()
+    const ctx = Object.assign(mockCtx('browser_navigate'), {
+      args: { url }, nativeNavigation: true, currentUrl: async () => from,
+      getBrowserState: async () => ({ url: from }), wait: async (ms: number) => { elapsed += ms },
+      navigateBrowserView, syncPeekedUrl, peekAppBrowserUrl: () => url, pageHostMatches: (value: string) => value === url,
+    })
+    expect(JSON.parse(await dispatchBrowserTool(ctx))).toMatchObject({ ok: false, url: from })
+    expect(elapsed).toBe(20_000)
+    expect(navigateBrowserView).toHaveBeenCalledOnce()
+    expect(syncPeekedUrl).not.toHaveBeenCalled()
   })
 
   it('注册过的 browser_* 不会回未知工具', async () => {

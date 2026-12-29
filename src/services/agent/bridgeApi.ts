@@ -322,7 +322,7 @@ export const runBridgeAction = async (cmd: BridgeCmd) => {
       ...(diagnostic ? {
         loginFormVisible: Boolean(session && activeChatId.value === session.id
           && document.querySelector('.chat-thread .assistant-turn form[aria-label="网站登录"] input[type="password"]')?.getClientRects().length),
-        contextBudget: resolveContextBudget(selectedModel, agentOutputLimit('')),
+        contextBudget: resolveContextBudget(selectedModel, agentOutputLimit('', selectedModel?.enableThinking)),
         run: last?.run,
         lastStatus: last?.status, taskOutcome: last?.taskOutcome, stopReason: last?.stopReason, waitingForEvent: hasAgentWait(session?.id || ''),
         lastError: args.details === true ? redactText(clip(last?.error || '', 1600)) : undefined,

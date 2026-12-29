@@ -1,6 +1,6 @@
 [package]
 name = "zerror"
-version = "2.3.3"
+version = "2.3.4"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -40,7 +40,7 @@ tauri-plugin-fs = "2.0"
 tauri-plugin-dialog = "2.0"
 tauri-plugin-clipboard-manager = "2.0"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["full"] }
 warp = "0.3"
 futures = "0.3"
@@ -59,6 +59,8 @@ base64 = "0.22"
 urlencoding = "2.1"
 url = "2.5"
 calamine = "0.22"
+cfb = "0.7.3"
+html5ever = "0.29"
 zip = "0.6"
 quick-xml = "0.31"
 jieba-rs = "0.8.1"
@@ -67,6 +69,9 @@ bzip2 = "0.4"
 cpal = "0.15.3"
 psl = "2"
 sherpa-onnx = "=1.13.8"
+# Reuse the ONNX runtime linked by sherpa-onnx-sys for the optional voice classifier.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-17"] }
+ort-sys = { version = "=2.0.0-rc.12", default-features = false, features = ["disable-linking"] }
 symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "wav", "pcm", "isomp4", "aac"] }
 tar = "0.4"
 tempfile = "3"
@@ -79,6 +84,8 @@ javascriptcore-rs = { version = "=1.1.2", features = ["v2_28"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
+# CapturePreview 的 IStream 必须与 webview2-com 所用的 windows 类型一致。
+windows-webview = { package = "windows", version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "0.61"
 runas = "1.0"
 windows = { version = "0.56", features = ["Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com", "Security_Credentials_UI", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WinRT", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Registry"] }
@@ -103,3 +110,11 @@ tauri-plugin-updater = "2.0"
 # 上游 https://github.com/tauri-apps/wry/issues/1763 尚未修复，这里用本地打过补丁的 wry。
 [patch.crates-io]
 wry = { path = "vendor/wry" }
+
+# tauri dev 的每个网页写操作都会保存检查点。只优化处理长工具
+# 回执和存储编码的依赖，保留宿主调试信息、脱敏与同步落盘。
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package."base64@0.22"]
+opt-level = 3

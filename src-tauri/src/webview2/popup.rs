@@ -3,9 +3,10 @@
 //! window.open keeps its WindowProxy, form body and opener/referrer semantics.
 use crate::app_browser::{emit_opened, new_browser_id, popup_should_drop};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
-use tauri::{webview::WebviewBuilder, AppHandle, WebviewUrl, Wry};
+use tauri::{webview::WebviewBuilder, AppHandle, Emitter, WebviewUrl, Wry};
 use webview2_com::{
     take_pwstr, Microsoft::Web::WebView2::Win32::*, NewWindowRequestedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows_core::PWSTR;
 
@@ -80,10 +81,11 @@ pub(crate) fn install(
     core: &ICoreWebView2,
     environment: ICoreWebView2Environment,
 ) -> windows_core::Result<()> {
-    let app = app.clone();
+    let popup_app = app.clone();
     let opener = id.to_owned();
     unsafe {
         let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+            let app = &popup_app;
             let Some(request) = args else {
                 return Ok(());
             };
@@ -103,7 +105,7 @@ pub(crate) fn install(
                 request,
             };
             PENDING.with(|pending| pending.borrow_mut().insert(tab.clone(), popup));
-            emit_opened(&app, &tab, url, Some(&opener));
+            emit_opened(app, &tab, url, Some(&opener));
             // The owner may have closed before the frontend received the event.
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
@@ -114,6 +116,20 @@ pub(crate) fn install(
         }));
         core.add_NewWindowRequested(&handler, &mut 0)?;
         if let Some(popup) = take(id) {
+            // A script-created popup can request window.close() immediately.
+            // Only its native view can request its own removal. Let the tab
+            // owner close it outside the WebView2 callback.
+            let app = app.clone();
+            let tab = id.to_owned();
+            let opener = popup.opener.clone();
+            let close = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = app.emit(
+                    "app-browser-close-requested",
+                    serde_json::json!({ "id": tab, "openerId": opener }),
+                );
+                Ok(())
+            }));
+            core.add_WindowCloseRequested(&close, &mut 0)?;
             popup.request.SetNewWindow(core)?;
         }
     }

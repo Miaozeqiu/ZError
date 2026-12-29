@@ -30,18 +30,17 @@ const clipName = (text: string, max = 18) => {
 
 const compact = (value: string) => value.replace(/\s+/g, '').toLowerCase()
 
-const matchNode = (nodes: StudyGraphNodeRow[], name: string) => {
-  const raw = String(name || '').trim()
-  if (!raw) return null
-  const exact = nodes.find((item) => item.name === raw || item.node_key === raw)
-  if (exact) return exact
-  const needle = compact(raw)
-  const fuzzy = nodes.filter((item) => {
-    const hay = compact(item.name)
-    return hay === needle || hay.includes(needle) || needle.includes(hay)
-  })
-  if (fuzzy.length === 1) return fuzzy[0]
-  return fuzzy.find((item) => item.name.startsWith(raw) || raw.startsWith(item.name)) || null
+const matchesName = (node: StudyGraphNodeRow, name: string) => node.name === name || node.node_key === name
+
+// Keep ambiguity distinct from absence. Only absence can authorize creation.
+const matchingNodes = (nodes: StudyGraphNodeRow[], name: string) => {
+  if (!name) return []
+  const exact = nodes.filter(node => matchesName(node, name))
+  if (exact.length) return exact
+  const needle = compact(name)
+  const normalized = nodes.filter(node => compact(node.name) === needle)
+  if (normalized.length) return normalized
+  return nodes.filter(node => compact(node.name).includes(needle))
 }
 
 const hintName = (item: QuestionKnowledgeHint) =>
@@ -85,34 +84,32 @@ const ensurePendingBucket = async (
   subjectId: number,
 ) => {
   const graph = await loadGraph(cache, subjectId)
-  const existing = graph.nodes.find((item) => item.name === PENDING_BUCKET && !item.parent_id)
-  if (existing) return existing
+  const buckets = (nodes: StudyGraphNodeRow[]) => nodes.filter(item => item.name === PENDING_BUCKET && !item.parent_id)
+  const existing = buckets(graph.nodes)
+  if (existing.length) return existing.length === 1 ? existing[0] : null
   const next = await databaseService.patchStudyGraph(subjectId, {
     add: [{ name: PENDING_BUCKET, summary: '导入或出题时尚未归入章节的知识点' }],
   })
   cache.set(subjectId, next)
-  return next.nodes.find((item) => item.name === PENDING_BUCKET && !item.parent_id) || null
+  const created = buckets(next.nodes)
+  return created.length === 1 ? created[0] : null
 }
 
 const createKnowledgeNode = async (
   cache: Map<number, StudyGraphPayload>,
   subjectId: number,
   name: string,
-  parent?: StudyGraphNodeRow | null,
+  parent: StudyGraphNodeRow,
 ) => {
   const next = await databaseService.patchStudyGraph(subjectId, {
     add: [{
       name,
-      parent_key: parent?.node_key,
-      summary: parent ? '' : '由题目自动生成',
+      parent_key: parent.node_key,
     }],
   })
   cache.set(subjectId, next)
-  const created = next.nodes.find((item) => (
-    item.name === name
-    && (parent ? item.parent_id === parent.id : true)
-  ))
-  return created || matchNode(next.nodes, name)
+  const created = next.nodes.filter(item => item.name === name && item.parent_id === parent.id)
+  return created.length === 1 ? created[0] : null
 }
 
 export const associateQuestionsToKnowledge = async (
@@ -140,34 +137,33 @@ export const associateQuestionsToKnowledge = async (
     }
     let node: StudyGraphNodeRow | null = null
     let subjectId = Number(item.subject_id) > 0 ? Number(item.subject_id) : fallbackSubject
-    const name = hintName(item)
-
-    if (Number(item.node_id) > 0) {
+    const parentName = item.parent_name?.trim()
+    if (item.node_id != null) {
+      // An explicit ID is never a request to generate a replacement node.
       if (!subjectId) subjectId = await findSubjectForNode(cache, Number(item.node_id))
       if (subjectId) {
-        const graph = await loadGraph(cache, subjectId)
-        node = graph.nodes.find((row) => row.id === Number(item.node_id)) || null
+        const { nodes } = await loadGraph(cache, subjectId)
+        const name = item.node_name?.trim()
+        node = nodes.find(row => row.id === Number(item.node_id) && (!name || matchesName(row, name))
+          && (!parentName || nodes.some(parent => parent.id === row.parent_id && matchesName(parent, parentName)))) || null
       }
-    }
-
-    if (!node && name && subjectId) {
-      const graph = await loadGraph(cache, subjectId)
-      node = matchNode(graph.nodes, name)
-    }
-
-    if (!node && createMissing && subjectId) {
-      const graph = await loadGraph(cache, subjectId)
-      const parent = item.parent_name ? matchNode(graph.nodes, item.parent_name) : null
-      const leafName = name || clipName(item.question || '')
-      if (parent && leafName) {
-        node = await createKnowledgeNode(cache, subjectId, leafName, parent)
-        if (node) created += 1
-      } else if (name) {
-        const bucket = await ensurePendingBucket(cache, subjectId)
-        node = await createKnowledgeNode(cache, subjectId, name, bucket)
-        if (node) created += 1
-      } else {
-        node = await ensurePendingBucket(cache, subjectId)
+    } else if (subjectId) {
+      const { nodes } = await loadGraph(cache, subjectId)
+      const parents = matchingNodes(nodes, parentName || '')
+      if (parentName && parents.length !== 1) {
+        skipped += 1
+        continue
+      }
+      const parent = parents[0]
+      const name = hintName(item)
+      const candidates = matchingNodes(parent ? nodes.filter(row => row.parent_id === parent.id) : nodes, name)
+      if (candidates.length === 1) node = candidates[0]
+      if (!candidates.length && createMissing) {
+        const target = parent || await ensurePendingBucket(cache, subjectId)
+        if (target && (parent || name)) {
+          node = await createKnowledgeNode(cache, subjectId, name || clipName(item.question || ''), target)
+          if (node) created += 1
+        } else node = target
       }
     }
 

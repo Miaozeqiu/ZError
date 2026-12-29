@@ -4,6 +4,7 @@ const native = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
   opened: undefined as undefined | ((event: { payload: any }) => void),
+  closeRequested: undefined as undefined | ((event: { payload: { id: string; openerId: string } }) => void),
   state: undefined as undefined | ((event: { payload: { id: string; url: string; title: string | null } }) => void),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
@@ -30,6 +31,7 @@ vi.mock('../../src/services/browser/appBrowser', () => {
     listenBrowserLoad: async () => () => undefined,
     listenBrowserState: (handler: any) => native.listen('app-browser-state', (event: any) => handler(event.payload)),
     listenBrowserOpened: (handler: any) => native.listen('app-browser-opened', (event: any) => handler(event.payload)),
+    listenBrowserCloseRequested: (handler: any) => native.listen('app-browser-close-requested', (event: any) => handler(event.payload)),
   }
 })
 
@@ -58,6 +60,7 @@ describe('统一 Agent 浏览器工作区', () => {
     native.invoke.mockReset().mockResolvedValue(undefined)
     native.listen.mockImplementation(async (name, handler) => {
       if (name === 'app-browser-opened') native.opened = handler
+      if (name === 'app-browser-close-requested') native.closeRequested = handler
       if (name === 'app-browser-state') native.state = handler
       return () => undefined
     })
@@ -117,6 +120,62 @@ describe('统一 Agent 浏览器工作区', () => {
     expect(native.invoke).toHaveBeenCalledWith('browser_open', expect.objectContaining({ id, hidden: true }))
     await ensureAgentBrowser(chat.id)
     expect(native.invoke.mock.calls.filter(call => call[0] === 'browser_open')).toHaveLength(1)
+  })
+
+  it('隐藏面板时为待验证的登录页保留原生实例，普通标签照常挂起，重复读取不延长保留期', async () => {
+    const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
+    const { beginPageSnap, rememberPageSnap } = await import('../../src/services/browser/engine/pageSnap')
+    const { awaitingBrowserVerification, clearBrowserVerification } = await import('../../src/services/browser/engine/verificationHandoff')
+    const chat = createChat()
+    const id = await ensureAgentBrowser(chat.id)
+    const other = await ensureAgentBrowser(createChat().id)
+    const page = { url: 'https://example.org/', title: '', snapshot: '验证', refs: [], captcha: true, protectedSnapshot: true }
+    vi.useFakeTimers()
+    try {
+      const old = beginPageSnap(id)
+      const current = beginPageSnap(id)
+      expect(rememberPageSnap(id, page, old)).toBe(false)
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      rememberPageSnap(id, page, current)
+      rememberPageSnap(other, { ...page, protectedSnapshot: false })
+      expect(awaitingBrowserVerification(id)).toBe(true)
+      expect(awaitingBrowserVerification(other)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(other)
+      expect(closeBrowserView).not.toHaveBeenCalledWith(id)
+      await vi.advanceTimersByTimeAsync(299_000)
+      rememberPageSnap(id, page)
+      expect(await ensureAgentBrowser(chat.id)).toBe(id)
+      expect(native.invoke.mock.calls.filter(c => c[0] === 'browser_open' && c[1]?.id === id)).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(id)
+    } finally { clearBrowserVerification(id); vi.useRealTimers() }
+  })
+
+  it('挂起已排队时仍可保留刚发现的验证页面，新的非加载页面才解除保留', async () => {
+    const { closeBrowserView } = await import('../../src/services/browser/appBrowser')
+    const { rememberPageSnap } = await import('../../src/services/browser/engine/pageSnap')
+    const { awaitingBrowserVerification, clearBrowserVerification } = await import('../../src/services/browser/engine/verificationHandoff')
+    const id = await ensureAgentBrowser(createChat().id)
+    const page = { url: 'https://example.org/', title: '', snapshot: '登录', refs: [], captcha: true, protectedSnapshot: true }
+    vi.useFakeTimers()
+    try {
+      suspendAgentBrowsers(() => true)
+      rememberPageSnap(id, page)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).not.toHaveBeenCalledWith(id)
+      rememberPageSnap(id, { ...page, captcha: false, busy: true })
+      expect(awaitingBrowserVerification(id)).toBe(true)
+      rememberPageSnap(id, { ...page, captcha: false })
+      expect(awaitingBrowserVerification(id)).toBe(false)
+      suspendAgentBrowsers(() => true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(closeBrowserView).toHaveBeenCalledWith(id)
+    } finally { clearBrowserVerification(id); vi.useRealTimers() }
   })
 
   it('隐藏面板时连续 CLI 回合保留当前网页，空闲后恢复自动挂起', async () => {
@@ -219,17 +278,28 @@ describe('统一 Agent 浏览器工作区', () => {
     const openerId = await ensureAgentBrowser(owner.id)
     const front = createChat()
     await startAgentBrowserWorkspace()
+    const source = 'https://example.com/list?private=hidden'
+    native.state?.({ payload: { id: openerId, url: source, title: '列表' } })
     native.opened?.({ payload: { id: 'popup-background', url: 'https://example.com/popup', openerId } })
     await Promise.resolve()
     expect(activeChat.value?.id).toBe(front.id)
     expect(sessions.value.find(chat => chat.id === owner.id)?.browserId).toBe('popup-background')
     expect(browserIdsForChat(sessions.value.find(chat => chat.id === owner.id))).toEqual([openerId, 'popup-background'])
+    const { sitePopupHint } = await import('../../src/services/agent/websiteRuntime/popupReturn')
+    const peek = (id: string) => id === openerId ? source : 'https://example.com/popup'
+    const hint = sitePopupHint(sessions.value.find(chat => chat.id === owner.id), peek)
+    expect(hint).toContain(JSON.stringify({ browser_id: openerId }))
+    expect(hint).not.toContain('hidden')
+    expect(sitePopupHint(activeChat.value!, peek)).toBe('')
   })
 
   it.each(['finish', 'manual', 'abort'])('网站点击先创建弹窗再按实际操作状态切换 %s', async mode => {
+    const { sitePopupHint } = await import('../../src/services/agent/websiteRuntime/popupReturn')
     const owner = createChat()
     const openerId = await ensureAgentBrowser(owner.id)
     await startAgentBrowserWorkspace()
+    const original = 'https://example.com/list?private=hidden'
+    native.state?.({ payload: { id:openerId, url:original, title:'list' } })
     const control = new AbortController()
     const clear = registerPackageWait(openerId, { signal: control.signal, clickPending: true, pause: vi.fn(), resume: vi.fn() })
     const id = 'site-popup-' + mode
@@ -241,6 +311,42 @@ describe('统一 Agent 浏览器工作区', () => {
     if (mode === 'abort') control.abort()
     clear()
     expect(activeChat.value?.browserId).toBe(mode === 'finish' ? id : mode === 'manual' ? 'manual-tab' : openerId)
+    const session = activeChat.value!
+    const peek = (tab: string) => tab === openerId ? original : 'https://example.com/course'
+    const hint = sitePopupHint(session, peek)
+    if (mode === 'finish') {
+      expect(hint).toContain(JSON.stringify({ browser_id:openerId }))
+      expect(hint).not.toContain('hidden')
+      expect(sitePopupHint({ ...session }, peek)).toBe('')
+      expect(sitePopupHint(session, () => 'https://example.com/other')).toBe('')
+      expect(sitePopupHint(session, tab => tab === id ? 'https://external.example' : peek(tab))).toBe('')
+      session.browserIds = [id]
+      expect(sitePopupHint(session, peek)).toBe('')
+    } else expect(hint).toBe('')
+  })
+
+  it.each(['active', 'background', 'pending'])('弹窗自行关闭仅移除子标签，保留手动选择和原对话 %s', async mode => {
+    const owner = createChat()
+    const openerId = await ensureAgentBrowser(owner.id)
+    const id = 'closing-' + mode
+    bindChatBrowser(owner.id, 'another')
+    bindChatBrowser(owner.id, openerId)
+    const clear = mode === 'pending' ? registerPackageWait(openerId, {
+      signal: new AbortController().signal, clickPending: true, pause: vi.fn(), resume: vi.fn(),
+    }) : undefined
+    native.opened?.({ payload: { id, openerId, url: 'https://example.org/popup' } })
+    await vi.waitFor(() => expect(native.invoke).toHaveBeenCalledWith('browser_open', expect.objectContaining({ id })))
+    if (mode === 'background') bindChatBrowser(owner.id, 'another')
+    native.closeRequested?.({ payload: { id: openerId, openerId: id } })
+    native.closeRequested?.({ payload: { id, openerId: 'another' } })
+    await Promise.resolve()
+    expect(browserIdsForChat(activeChat.value)).toEqual([openerId, 'another', id])
+    native.closeRequested?.({ payload: { id, openerId } })
+    native.closeRequested?.({ payload: { id, openerId } })
+    await vi.waitFor(() => expect(browserIdsForChat(activeChat.value)).toEqual([openerId, 'another']))
+    clear?.()
+    expect(activeChat.value?.browserId).toBe(mode === 'background' ? 'another' : openerId)
+    expect(listAppBrowsers().some(tab => tab.id === id)).toBe(false)
   })
 
   it('空白弹窗在原对话打开，后续导航更新同一个标签', async () => {

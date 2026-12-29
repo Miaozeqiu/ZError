@@ -70,12 +70,64 @@ fn collect(dir: &Path, keep: &BTreeSet<String>) {
     }
 }
 
-pub(super) fn write(
-    data: Value,
-    save: impl FnOnce(Value) -> Result<Value, String>,
-) -> Result<Value, String> {
-    let mut retained = RETAINED.lock();
-    commit(&directory(), &mut retained, data, save)
+pub(super) struct Writer(parking_lot::MutexGuard<'static, Option<BTreeSet<String>>>);
+
+pub(super) fn begin_write() -> Writer {
+    Writer(RETAINED.lock())
+}
+
+impl Writer {
+    pub(super) fn write(
+        mut self,
+        data: Value,
+        save: impl FnOnce(Value) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        commit(&directory(), &mut self.0, data, save)
+    }
+}
+
+// Only the transport is incremental. Build the full document before checking
+// attachments and committing the encrypted vault. Missing rows mean deletion.
+pub(super) fn prepare(
+    previous: &Vault,
+    next: &mut Vault,
+    data: &mut Value,
+    ack_only: bool,
+) -> Result<Vec<Option<usize>>, String> {
+    const INVALID: &str = "聊天记录增量无效";
+    let mut sources = Vec::new();
+    if let Some(base) = data.get("chatBase") {
+        if !ack_only || data.get("sessions").is_some() || !base.is_string() {
+            return Err(INVALID.into());
+        }
+        if previous.chat_revision.as_deref() != base.as_str() {
+            return Err("CHAT_SNAPSHOT_STALE".into());
+        }
+        let saved = previous.documents.get("agent_chats").and_then(Value::as_array).ok_or(INVALID)?;
+        let mut rows = data["rows"].take();
+        // Process every newly supplied object. Only numeric indices into this
+        // exact, immutable, already protected snapshot can reuse stored values.
+        protect_document(next, "agent_chats", &mut rows)?;
+        let mut seen = BTreeSet::new();
+        for row in rows.as_array_mut().ok_or(INVALID)? {
+            if row.is_object() {
+                sources.push(None);
+                continue;
+            }
+            let index = row.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or(INVALID)?;
+            if !seen.insert(index) {
+                return Err(INVALID.into());
+            }
+            *row = saved.get(index).filter(|v| v.is_object()).ok_or(INVALID)?.clone();
+            sources.push(Some(index));
+        }
+        data["sessions"] = rows;
+    } else {
+        let chats = if data.is_object() { &mut data["sessions"] } else { data };
+        protect_document(next, "agent_chats", chats)?;
+    }
+    next.chat_revision = ack_only.then(|| uuid::Uuid::new_v4().to_string());
+    Ok(sources)
 }
 
 fn commit(
@@ -139,6 +191,111 @@ mod tests {
             "sessions": [{"messages": [{"attachments": [{"imageRef": {"id": id}}]}]}],
             "images": { (id): image }
         })
+    }
+
+    #[test]
+    fn incremental_transport_keeps_the_full_commit_atomic_and_protected() {
+        let mut vault = Vault::default();
+        vault.retired.push(("synthetic-value".into(), "{{secret:example}}".into()));
+        let store = RwLock::new(Some(vault));
+        let name = "agent_chats";
+        let rows = json!([{"id":"a"}, {"id":"b","content":"synthetic-value"}, {"id":"drop"}]);
+        let first = write_progress(&store, name, rows, true, |_| Ok(())).unwrap();
+        let base = &first["chatRevision"];
+        assert!(base.is_string());
+        let patch = json!({"chatBase":base, "rows":[1,{"id":"c","content":"synthetic-value"},0]});
+        let expected = json!([{"id":"b","content":"{{secret:example}}"},
+            {"id":"c","content":"{{secret:example}}"},{"id":"a"}]);
+        let failure = write_progress(&store, name, patch.clone(), true, |next| {
+            assert_eq!(next.documents[name], expected);
+            assert_eq!(serde_json::to_value(next).unwrap()["documents"][name], expected);
+            let cached = store.try_read().unwrap();
+            assert_eq!(cached.as_ref().unwrap().documents[name][2]["id"], "drop");
+            Err("disk full".into())
+        });
+        assert_eq!(failure.unwrap_err(), "disk full");
+        let committed = serde_json::to_value(store.read().as_ref().unwrap()).unwrap();
+        assert_eq!(committed["documents"][name][2]["id"], "drop");
+        assert!(!committed["documents"][name].to_string().contains("synthetic-value"));
+        let second = write_progress(&store, name, patch.clone(), true, |next| {
+            assert_eq!(next.documents[name], expected);
+            // No transport state is serialized to disk.
+            let saved = serde_json::to_value(next).unwrap();
+            assert!(saved.get("chat_revision").is_none());
+            assert_eq!(saved["documents"][name], expected);
+            Ok(())
+        }).unwrap();
+        assert_ne!(*base, second["chatRevision"]);
+        assert_eq!(write_progress(&store, name, patch, true, |_| panic!("stale write"))
+            .unwrap_err(), "CHAT_SNAPSHOT_STALE");
+        assert_eq!(store.read().as_ref().unwrap().documents[name], expected);
+    }
+
+    #[test]
+    fn credential_change_invalidates_serialized_chat_rows() {
+        let store = RwLock::new(Some(Vault::default()));
+        let name = "agent_chats";
+        let rows = json!([{"id":"a","content":"credential-before-rotation"}]);
+        let first = write_progress(&store, name, rows.clone(), true, |_| Ok(())).unwrap();
+        {
+            let mut guard = store.write();
+            let vault = guard.as_mut().unwrap();
+            vault.retired.push(("credential-before-rotation".into(), "{{secret:new}}".into()));
+            vault.chat_revision = None;
+            scrub_stored_chats(vault);
+            let saved = serde_json::to_value(&*vault).unwrap();
+            assert_eq!(saved["documents"][name][0]["content"], "{{secret:new}}");
+        }
+        let patch = json!({"chatBase":first["chatRevision"],"rows":[0]});
+        assert_eq!(write_progress(&store, name, patch, true, |_| panic!("stale write"))
+            .unwrap_err(), "CHAT_SNAPSHOT_STALE");
+        write_progress(&store, name, rows, true, |next| {
+            let saved = serde_json::to_value(next).unwrap();
+            assert_eq!(saved["documents"][name][0]["content"], "{{secret:new}}");
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn invalid_reuse_is_refused_before_images_or_vault_are_changed() {
+        let mut previous = Vault::default();
+        previous.chat_revision = Some("active".into());
+        previous.documents.insert("agent_chats".into(), json!([{"id":"kept"}]));
+        for mut invalid in [
+            json!({"chatBase":"active","rows":[0,0]}),
+            json!({"chatBase":"active","rows":[1]}),
+            json!({"chatBase":"active","rows":[-1]}),
+            json!({"chatBase":"active","rows":[null]}),
+            json!({"chatBase":"active","rows":"missing"}),
+            json!({"chatBase":"active","rows":[0],"sessions":[]}),
+            json!({"chatBase":null,"rows":[0]}),
+        ] {
+            assert!(prepare(&previous, &mut Vault::default(), &mut invalid, true).is_err());
+        }
+        let mut patch = json!({"chatBase":"active","rows":[0]});
+        assert!(prepare(&previous, &mut Vault::default(), &mut patch, false).is_err());
+        previous.chat_revision = None;
+        assert_eq!(prepare(&previous, &mut Vault::default(), &mut patch, true)
+            .unwrap_err(), "CHAT_SNAPSHOT_STALE");
+    }
+
+    #[test]
+    fn reused_chat_attachments_are_visited_before_collecting_images() {
+        let dir = root().join(uuid::Uuid::new_v4().to_string());
+        let id = uuid::Uuid::new_v4().to_string();
+        let image = "data:image/png;base64,YQ==";
+        let mut retained = None;
+        let rows = commit(&dir, &mut retained, batch(&id, image), Ok).unwrap();
+        let mut previous = Vault::default();
+        previous.chat_revision = Some("active".into());
+        previous.documents.insert("agent_chats".into(), rows);
+        let mut patch = json!({"chatBase":"active", "rows":[{"id":"new"},0]});
+        prepare(&previous, &mut Vault::default(), &mut patch, true).unwrap();
+        let kept = commit(&dir, &mut retained, patch, Ok).unwrap();
+        assert_eq!(kept[1]["messages"][0]["attachments"][0]["imageRef"]["id"], id);
+        assert_eq!(read_image(&dir, &id).as_deref(), Some(image));
+        commit(&dir, &mut retained, json!([]), Ok).unwrap();
+        assert!(!dir.join(id).exists());
     }
 
     #[test]
