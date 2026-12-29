@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import { Document, Packer, Paragraph } from 'docx';
 import mammoth from 'mammoth';
+import { addFixtureModel } from './release/fixture-model.mjs';
 
 const binary = resolve(process.argv[2] || `src-tauri/target/debug/zerror-cli${process.platform === 'win32' ? '.exe' : ''}`);
 const output = resolve('output/agent-file-import');
@@ -125,11 +126,10 @@ try {
     } catch (cause) { res.writeHead(500, {'Content-Type':'application/json'}); res.end(JSON.stringify({error:String(cause)})); }
   });
   await new Promise(resolve => modelServer.listen(0,'127.0.0.1',resolve));
-  const models = await call('models.list'); originalAgent=models.selectedAgentModel;
-  const settings = await call('models.add', {name:`文件导入测试 ${Date.now()}`,baseUrl:`http://127.0.0.1:${modelServer.address().port}/v1`,apiKey:'synthetic-import-test-key',model:{modelId:'import-test',supportsTools:true}});
-  const platform = settings.platforms.find(item => !models.platforms.some(old => old.id === item.id));
-  platformId=platform.id;
-  await call('models.select',{id:platform.models[0].id,role:'agent'});
+  originalAgent = (await call('models.list')).selectedAgentModel;
+  const fixtureModel = await addFixtureModel(call, `http://127.0.0.1:${modelServer.address().port}/v1`, 'import-test');
+  platformId = fixtureModel.platformId;
+  await call('models.select', { id: fixtureModel.id, role: 'agent' });
   const agent = await cli(['agent','run','--json','-','--wait','--timeout','90'], {
     text: `请把附件中的原文题目导入 folder_id=${third}`, file: fixture,
   });
