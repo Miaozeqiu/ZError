@@ -360,6 +360,8 @@ const dotClass = (card: QuizCard, index: number) => {
 .agent-quiz {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: 10px;
   margin: 8px 0 12px;
 }
@@ -468,6 +470,8 @@ const dotClass = (card: QuizCard, index: number) => {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* 浏览用 div，作答用 button，两种模式都要把引用按钮的留白算在行宽内。 */
+  box-sizing: border-box;
   width: 100%;
   border: none;
   border-radius: 8px;
@@ -512,6 +516,8 @@ const dotClass = (card: QuizCard, index: number) => {
 
 .quiz-opt-text {
   flex: 1;
+  min-width: 0;
+  text-wrap: pretty;
   font-size: 13px;
   line-height: 1.45;
 }
