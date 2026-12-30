@@ -97,7 +97,8 @@ export const createThreadScroll = (
       observe()
       const current = element()
       if (disposed || revision !== generation || !following || !current) return
-      const progress = Math.min(1, (now - started) / 240)
+      // 同一帧内点击发送时，rAF 的帧时间可能早于上面读取的 performance.now()。
+      const progress = Math.max(0, Math.min(1, (now - started) / 240))
       write(start + (maximum(current) - start) * (1 - (1 - progress) ** 3))
       if (progress < 1) frame = requestAnimationFrame(tick)
     }

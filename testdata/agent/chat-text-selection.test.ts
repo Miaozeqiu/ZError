@@ -136,6 +136,99 @@ describe('native chat text selection', () => {
   })
 })
 
+describe('发送消息的入场动画', () => {
+  const pair = (id: string) => [
+    { id, role: 'user', content: '新消息', status: 'done', steps: [] },
+    { id: id + '-reply', role: 'assistant', content: '', status: 'streaming', steps: [] },
+  ]
+  const entering = () => [...root.querySelectorAll('.user-turn.is-entering')]
+  const animations = vi.fn()
+  const original = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'getAnimations')
+  beforeEach(() => {
+    state.chat.value = { messages: [] }
+    animations.mockReset().mockReturnValue([])
+    Object.defineProperty(HTMLDivElement.prototype, 'getAnimations', { configurable: true, value: animations })
+  })
+  afterEach(() => {
+    if (original) Object.defineProperty(HTMLDivElement.prototype, 'getAnimations', original)
+    else Reflect.deleteProperty(HTMLDivElement.prototype, 'getAnimations')
+  })
+
+  it('首轮在新建会话的同一帧发出，正文和回复更新不重复播放', async () => {
+    const opacity = Promise.withResolvers<void>()
+    const move = Promise.withResolvers<void>()
+    animations.mockReturnValueOnce([{ finished: opacity.promise }, { finished: move.promise }])
+    state.id.value = 'draft'
+    state.chat.value = { messages: [] }
+    state.chat.value.messages.push(...pair('first'))
+    await nextTick()
+    const turn = root.querySelector('.user-turn')!
+    expect(entering()).toEqual([turn])
+    opacity.resolve()
+    await opacity.promise
+    expect(entering()).toEqual([turn])
+    move.resolve()
+    await Promise.allSettled([opacity.promise, move.promise])
+    expect(entering()).toHaveLength(0)
+    state.chat.value.messages[0].content = '更新后的正文'
+    state.chat.value.messages[1].content = '流式回复'
+    await nextTick()
+    expect(entering()).toHaveLength(0)
+    expect(animations).toHaveBeenCalledOnce()
+  })
+
+  it('仅对当前会话新增的消息播放，切换和恢复历史都不重播', async () => {
+    const motion = Promise.withResolvers<void>()
+    animations.mockReturnValueOnce([{ finished: motion.promise }])
+    state.chat.value = { messages: pair('history') }
+    await nextTick()
+    expect(entering()).toHaveLength(0)
+    state.chat.value.messages[1].status = 'done'
+    state.chat.value.messages.push(...pair('follow-up'))
+    await nextTick()
+    expect(entering()).toEqual([root.querySelectorAll('.user-turn')[1]])
+    const conversation = state.chat.value
+    state.id.value = 'elsewhere'
+    state.chat.value = { messages: pair('elsewhere') }
+    await nextTick()
+    expect(entering()).toHaveLength(0)
+    state.id.value = 'draft'
+    state.chat.value = conversation
+    await nextTick()
+    motion.resolve()
+    await Promise.allSettled([motion.promise])
+    expect(entering()).toHaveLength(0)
+    expect(animations).toHaveBeenCalledOnce()
+  })
+
+  it('取消动效后立即收尾，监控消息和工具回执不触发发送动画', async () => {
+    const motion = Promise.withResolvers<void>()
+    animations.mockReturnValueOnce([{ finished: motion.promise }])
+    state.chat.value.messages.push(...pair('outbound'))
+    await nextTick()
+    expect(entering()).toHaveLength(1)
+    motion.reject(new DOMException('Cancelled', 'AbortError'))
+    await Promise.allSettled([motion.promise])
+    expect(entering()).toHaveLength(0)
+    const [notice, response] = pair('watch')
+    state.chat.value.messages.push({ ...notice, kind: 'watch' }, response)
+    await nextTick()
+    expect(entering()).toHaveLength(0)
+    state.chat.value.messages.push({ ...response, id: 'tool', kind: 'tool' })
+    await nextTick()
+    expect(entering()).toHaveLength(0)
+    expect(animations).toHaveBeenCalledOnce()
+  })
+
+  it('无过渡动画时不残留入场标记', async () => {
+    state.chat.value.messages.push(...pair('static'))
+    await nextTick()
+    await nextTick()
+    expect(animations).toHaveBeenCalledOnce()
+    expect(entering()).toHaveLength(0)
+  })
+})
+
 it('folds consecutive tool calls and keeps search results and interleaved text accessible', async () => {
   const content = '\n\nChecking the result.'
   const search = {

@@ -28,7 +28,7 @@
               class="chat-turn"
               :class="`is-${message.role}`"
             >
-              <div v-if="message.role === 'user'" class="user-turn">
+              <div v-if="message.role === 'user'" v-send-motion="message" class="user-turn">
                 <AgentQuizOptionQuote
                   v-for="(quote, index) in message.quizOptionQuotes"
                   :key="index"
@@ -393,7 +393,7 @@
 
 <script setup lang="ts">
 import { useThreadView } from './useThreadView'
-import { defineAsyncComponent, computed, ref, useId } from 'vue'
+import { defineAsyncComponent, computed, ref, useId, watch, type ObjectDirective } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import AgentImportTemplateOffer from '../../components/agent/AgentImportTemplateOffer.vue'
 import AgentLoginForm from '../../components/agent/AgentLoginForm.vue'
@@ -451,6 +451,33 @@ defineProps<{
 const MarkdownRender = defineAsyncComponent(() => import('./markdown').then(module => module.default))
 
 const threadPinned = defineModel<boolean>('pinned', { default: true })
+
+// 新对话可能在同一个 tick 内先建空会话再追加首轮。只识别原列表的追加，切换或恢复历史时不重播。
+let justSent: AgentChatMessage | undefined
+watch(
+  [() => activeChat.value?.messages, () => activeChat.value?.messages.length ?? 0],
+  ([messages, count], [previous, before]) => {
+    const sent = messages === previous && count > before ? messages?.[before] : undefined
+    justSent = sent?.role === 'user' && !sent.kind ? sent : undefined
+  },
+  { flush: 'sync' },
+)
+
+const vSendMotion: ObjectDirective<HTMLElement, AgentChatMessage> = {
+  beforeMount(el, { value }) {
+    if (value !== justSent) return
+    justSent = undefined
+    el.classList.add('is-entering')
+  },
+  mounted(el) {
+    if (!el.classList.contains('is-entering')) return
+    // 只等当前气泡本身。动画被取消、窗口隐藏或系统关闭动效时也清除标记。
+    const transitions = el.getAnimations?.() ?? []
+    void Promise.allSettled(transitions.map(transition => transition.finished))
+      .then(() => el.classList.remove('is-entering'))
+  },
+}
+
 const loginRequest = computed(() => chatLoginRequests.get(activeChatId.value || ''))
 const waitingForWebsiteVerification = computed(() => pendingWebsiteVerification.has(activeChatId.value || ''))
 const quizReviews = computed(() => quizReviewsFor(activeChat.value?.messages || []))
@@ -753,6 +780,10 @@ defineExpose({
   bottom: 56px;
 }
 
+.chat-turn {
+  --chat-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .chat-turn.is-user {
   display: flex;
   justify-content: flex-end;
@@ -764,6 +795,35 @@ defineExpose({
   align-items: flex-end;
   gap: 6px;
   max-width: 72%;
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .user-turn.is-entering {
+    transform-origin: right bottom;
+    transition: transform 240ms var(--chat-ease-out), opacity 240ms var(--chat-ease-out);
+  }
+
+  .user-turn.is-entering > .user-bubble:not(:first-child) {
+    transition: transform 200ms var(--chat-ease-out) 30ms, opacity 160ms var(--chat-ease-out) 30ms;
+  }
+
+  @starting-style {
+    .user-turn.is-entering {
+      opacity: 0;
+      transform: translateY(14px) scale(.97);
+    }
+    .user-turn.is-entering > .user-bubble:not(:first-child) {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) and (forced-colors: none) {
+  .user-turn.is-entering { transition: opacity 120ms ease; }
+  @starting-style {
+    .user-turn.is-entering { opacity: 0; }
+  }
 }
 
 .user-images {
@@ -898,7 +958,7 @@ defineExpose({
   --assistant-meta-color: color-mix(in srgb, var(--text-secondary, #86868b) 78%, var(--text-primary, #1d1d1f));
   --assistant-turn-gap: 10px;
   --disclosure-ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --disclosure-feedback: cubic-bezier(0.23, 1, 0.32, 1);
+  --disclosure-feedback: var(--chat-ease-out);
   display: flex;
   flex-direction: column;
   gap: var(--assistant-turn-gap);
