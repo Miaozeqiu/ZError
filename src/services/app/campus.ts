@@ -321,8 +321,8 @@ export async function listCampusTags() {
   return unwrapList(raw).map(normalizeTag).filter(Boolean) as CampusTag[]
 }
 
-export async function getUserCampus(): Promise<CampusIdentity> {
-  const raw = await remoteJson(`${CAMPUS_API_BASE}/user/campus`)
+export async function getUserCampus(signal?: AbortSignal): Promise<CampusIdentity> {
+  const raw = await remoteJson(`${CAMPUS_API_BASE}/user/campus`, { signal })
   const campus = normalizeSchool(raw?.campus)
   const year = asNumber(raw?.enrollment_year)
   return {
@@ -375,8 +375,8 @@ export async function renameCampusCourse(courseId: number, name: string, signal?
   return course
 }
 
-export async function getCampusCourse(courseId: number): Promise<CampusCourseDetail> {
-  const raw = await remoteJson(`${CAMPUS_API_BASE}/courses/${courseId}`)
+export async function getCampusCourse(courseId: number, signal?: AbortSignal): Promise<CampusCourseDetail> {
+  const raw = await remoteJson(`${CAMPUS_API_BASE}/courses/${courseId}`, { signal })
   const courseRaw = raw?.course || raw?.Course || raw
   const course = normalizeCourse(courseRaw)
   if (!course) throw new Error('课程不存在')
@@ -389,8 +389,8 @@ export async function getCampusCourse(courseId: number): Promise<CampusCourseDet
   return { course, folders, questions }
 }
 
-export async function listFolderQuestions(folderId: number) {
-  const raw = await remoteJson(`${CAMPUS_API_BASE}/folders/${folderId}/questions`)
+export async function listFolderQuestions(folderId: number, signal?: AbortSignal) {
+  const raw = await remoteJson(`${CAMPUS_API_BASE}/folders/${folderId}/questions`, { signal })
   return unwrapList(raw).map(normalizeCampusQuestion).filter(Boolean) as CampusQuestion[]
 }
 

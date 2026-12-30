@@ -168,6 +168,10 @@ export const formatAnswerLabel = (answer: string, options?: string, type?: strin
 }
 
 export const gradeQuiz = (selected: string[], answer: string, type?: string, options?: string) => {
+  if (quizKind(type, options) === 'fill') {
+    const expected = String(answer || '').trim()
+    return !!expected && selected.length === 1 && selected[0].trim() === expected
+  }
   const expected = resolveAnswerKeys(answer, options, type).slice().sort().join(',')
   const got = selected.map((item) => item.toUpperCase()).sort().join(',')
   if (!expected) return false
@@ -289,7 +293,7 @@ const asRecord = (item: unknown, index: number): Record<string, unknown> => {
   return { question: String(item || ''), index }
 }
 
-export const parseQuizCards = (raw: unknown): QuizCard[] => {
+export const parseQuizCards = (raw: unknown, limit = 10): QuizCard[] => {
   const source = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
   const list = Array.isArray(raw)
     ? raw
@@ -303,7 +307,7 @@ export const parseQuizCards = (raw: unknown): QuizCard[] => {
   return list
     .map((item: unknown, index: number) => toQuizCard(asRecord(item, index), index))
     .filter((item: QuizCard | null): item is QuizCard => Boolean(item))
-    .slice(0, 10)
+    .slice(0, limit)
 }
 
 export const parseMarkdownQuizzes = (text: string): QuizCard[] => {

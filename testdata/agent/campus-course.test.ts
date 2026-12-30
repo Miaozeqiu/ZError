@@ -6,6 +6,9 @@ import { executeChatTool } from '../../src/services/agent/executeChatTool'
 import { buildAgentSystemPrompt } from '../../src/services/agent/prompts'
 import { availableAgentTools, CHAT_TOOLS } from '../../src/services/agent/tools'
 import type { ChatToolContext } from '../../src/services/agent/toolContext'
+import { clearCampusSession } from '../../src/services/agent/campusSession'
+import { getQuizCards, getQuizTitle } from '../../src/utils/question/quizPractice'
+import { campusCatalogFor } from '../../src/views/agentChat/campusCatalog'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('../../src/services/platform/panelAccess', () => ({
@@ -27,11 +30,11 @@ vi.mock('../../src/services/app/auth', () => ({
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status })
 
-const callCampusTool = async (name: string, args: Record<string, unknown>) =>
+const callCampusTool = async (name: string, args: Record<string, unknown>, setCampusDirectory?: ChatToolContext['setCampusDirectory']) =>
   JSON.parse(await campusToolHandlers[name]({
     args,
     call: { id: 'course', name, arguments: JSON.stringify(args) },
-    ctx: { abort: new AbortController().signal, sessionId: 'campus-course-test' } as ChatToolContext,
+    ctx: { abort: new AbortController().signal, sessionId: 'campus-course-test', setCampusDirectory } as ChatToolContext,
   }))
 
 const dispatchCampusTool = async (name: string, args: Record<string, unknown> = {}) =>
@@ -96,6 +99,7 @@ describe('创建校园课程', () => {
 describe('管理校园课程和试卷', () => {
   beforeEach(() => {
     request.mockReset()
+    clearCampusSession('campus-course-test')
     setAgentPolicy({ campusUpload: true, campusEdit: true })
   })
 
@@ -108,6 +112,82 @@ describe('管理校园课程和试卷', () => {
     request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse([]))
     expect(await callCampusTool('list_campus_courses', {}))
       .toMatchObject({ count: 0, courses: [], message: expect.stringContaining('校园题库') })
+  })
+
+  it('课程封面按编号保留在界面里，不将图片地址加入模型上下文', async () => {
+    const covers = vi.fn()
+    request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse([
+      { ID: 7, Name: '课程甲', Image: 'https://example.org/7.png' },
+      { id: 8, name: '课程乙', image: '8.webp' },
+      { id: 9, name: '课程丙' },
+    ]))
+    const result = await callCampusTool('list_campus_courses', {}, covers)
+    expect(covers).toHaveBeenCalledWith({ 7: 'https://example.org/7.png', 8: '8.webp', 9: '' })
+    expect(result).toMatchObject({ campus_id: 42, count: 3 })
+    expect(JSON.stringify(result)).not.toMatch(/7\.png|8\.webp/)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('同名作业按平台和年级独立保留，按编号浏览时展示本页全部题目', async () => {
+    const course = { ID: 7, Name: '测试课程', Image: '7.webp' }
+    const folders = [
+      { ID: 9, Name: '[作业] 测试', Year: '2024', Tag: { Name: '学习通' }, QuestionCount: 14 },
+      { ID: 10, Name: '[作业] 测试', Year: '2023', tag_name: '在浙学', QuestionCount: 14 },
+    ]
+    const list = () => request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse([course]))
+      .mockResolvedValueOnce(jsonResponse({ course, folders }))
+    list()
+    const covers = vi.fn()
+    const papers = await callCampusTool('list_campus_papers', { course_id: 7 }, covers)
+    expect(covers).toHaveBeenCalledWith({ 7: '7.webp' })
+    expect(papers.counts_by_type).toEqual({ 作业: 2 })
+    expect(papers.papers).toMatchObject([
+      { paper_id: 9, year: 2024, tag: '学习通' },
+      { paper_id: 10, year: 2023, tag: '在浙学' },
+    ])
+    list()
+    const ambiguous = await callCampusTool('list_campus_questions', { course_id: 7, paper_name: '测试' })
+    expect(ambiguous.error).toContain('学习通 · 2024 级 · #9')
+    expect(ambiguous.error).toContain('在浙学 · 2023 级 · #10')
+    request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse(
+      Array.from({ length: 14 }, (_, i) => ({ ID: i + 1, Content: '题目' + (i + 1), Type: 'short_answer' })),
+    ))
+    const result = await callCampusTool('list_campus_questions', { paper_id: 9, paper_name: '错误的标题' })
+    expect(result).toMatchObject({ count: 14, paper: folders[0].Name, year: 2024, tag: '学习通' })
+    expect(getQuizCards('course')).toHaveLength(14)
+    expect(getQuizTitle('course')).toBe('[作业] 测试 · 学习通 · 2024 级 · #9')
+    expect(request.mock.calls.at(-1)?.[0]).toMatch(/folders\/9\/questions$/)
+  })
+
+  it('大目录在模型端按完整记录分段，卡片保留全部同名试卷，不逐个下载试卷', async () => {
+    const course = { ID: 7, Name: '测试课程' }
+    const folders = Array.from({ length: 260 }, (_, i) => ({
+      ID: i + 1, Name: '[作业] 第一周', tag_name: i % 2 ? '在浙学' : '学习通', Year: '2024',
+    }))
+    const directory = vi.fn()
+    const read = async (offset = 0) => {
+      request.mockResolvedValueOnce(verifiedCampus()).mockResolvedValueOnce(jsonResponse([course]))
+        .mockResolvedValueOnce(jsonResponse({ course, folders }))
+      return callCampusTool('list_campus_papers', { course_id: 7, offset }, directory)
+    }
+    const first = await read()
+    const [campusCovers, campusCatalogResult] = directory.mock.calls[0]
+    expect(first.count).toBe(260)
+    expect(first.counts_by_type).toEqual({ 作业: 260 })
+    expect(first.next_offset).toBe(first.papers.length)
+    expect(first.next_offset).toBeLessThan(first.count)
+    expect(JSON.stringify(first).length).toBeLessThanOrEqual(12000)
+    expect(request).toHaveBeenCalledTimes(3)
+    const card = campusCatalogFor({
+      id: 'a', role: 'assistant', status: 'done', content: '', steps: [{
+        id: 's', kind: 'tool', name: 'list_campus_papers', status: 'done', label: '', startedAt: 1,
+        result: JSON.stringify(first), campusCovers, campusCatalogResult,
+      }],
+    }, '')
+    expect(card?.catalog.items).toHaveLength(260)
+    expect(card?.catalog.items.at(-1)?.id).toBe(260)
+    const second = await read(first.next_offset)
+    expect(second.papers[0].paper_id).toBe(first.papers.at(-1).paper_id + 1)
   })
 
   it('用表单提交改名，并区分待审核记录和原课程', async () => {

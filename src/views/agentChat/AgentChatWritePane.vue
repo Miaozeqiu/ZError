@@ -3,7 +3,15 @@
     <aside v-if="quiz" class="write-pane is-quiz" :class="{ 'is-resizing': paneResizing }" :style="writePaneStyle">
       <div class="write-pane-resizer" title="拖动调节宽度" @pointerdown.stop="startPaneResize" />
       <div class="write-pane-inner">
-        <div class="write-pane-head" :class="{ 'is-homework-head': quiz.mode === 'homework' }">
+        <AgentQuizHeading
+          v-if="quiz.mode !== 'homework'"
+          :title="quiz.title"
+          :source="quiz.source"
+          :stat="quiz.stat"
+          :mode="quiz.mode"
+          @close="emit('close-quiz')"
+        />
+        <div v-else class="write-pane-head is-homework-head">
           <div class="write-file">
             <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9" />
@@ -13,14 +21,12 @@
             <span class="write-file-name" :title="quiz.title">{{ quiz.title }}</span>
           </div>
           <AgentHomeworkQuestionIndex
-            v-if="quiz.mode === 'homework'"
             :key="quiz.homework.assignmentId"
             :model-value="homeworkOrder"
             :total="quiz.homework.total"
             :summary="quiz.stat"
             @update:model-value="goToHomeworkOrder"
           />
-          <span v-else class="write-stat">{{ quiz.stat }}</span>
           <button class="header-action" type="button" @click="emit('close-quiz')">关闭</button>
         </div>
         <div class="write-pane-body-wrap">
@@ -161,6 +167,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import AgentQuizBlock from '../../components/agent/AgentQuizBlock.vue'
+import AgentQuizHeading from './AgentQuizHeading.vue'
 import AgentHomeworkProgress from './AgentHomeworkProgress.vue'
 import AgentHomeworkQuestionIndex from './AgentHomeworkQuestionIndex.vue'
 import StudyMermaidGraph from '../../components/study/StudyMermaidGraph.vue'
@@ -176,6 +183,7 @@ export type AgentChatPaneQuiz = {
   stepId: string
   cards: QuizCard[]
   title: string
+  source?: string
   mode: 'browse' | 'practice'
   stat: string
   focus?: { uid: string } | null
@@ -518,8 +526,11 @@ onUnmounted(() => {
   color: var(--color-primary, #2563eb);
 }
 
-.write-pane.is-quiz .write-stat {
-  color: var(--color-primary, #2563eb);
+.write-pane.is-quiz .write-pane-inner {
+  --quiz-line: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  --quiz-inset: clamp(14px, 5.5cqi, 26px);
+  container-type: inline-size;
+  box-sizing: border-box;
 }
 
 .write-pane-inner {

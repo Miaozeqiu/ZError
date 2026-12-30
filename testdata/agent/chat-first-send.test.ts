@@ -280,6 +280,36 @@ describe('first message preparation', () => {
     ])
   })
 
+  it('引用原文和正文分开保留，发给模型和回放的内容一致且包含全部段落', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const quotes = ['第一段\n\n第二段', '另一处原文']
+    const pending = send('帮我对比', undefined, { quotes })
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const modelContent = '> 第一段\n> \n> 第二段\n\n> 另一处原文\n\n帮我对比'
+    const message = store.activeChat.value!.messages[0]
+    expect(message).toMatchObject({ quotes, content: '帮我对比', modelContent })
+    expect(api.run.mock.calls[0][0].modelPrompt).toBe(`【消息ID：${message.id}】\n${modelContent}`)
+  })
+
+  it('只发文字引用时保留引用并脱敏，标题不会带上引用符号', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
+    rememberRedaction('known-quote-value', '{{secret:site/example/password}}')
+    const pending = send('', undefined, { quotes: ['案例分析。known-quote-value', '原文中的隐藏值'] })
+    expect(JSON.stringify(store.activeChat.value!.messages[0])).not.toContain('known-quote-value')
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replace('隐藏值', '已脱敏')))
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.redact).toHaveBeenCalledWith({
+      content: '', quotes: [{ text: '案例分析。' + UNBOUND_SITE_CREDENTIAL }, { text: '原文中的隐藏值' }],
+    }, { unboundSiteCredentials: true })
+    expect(store.activeChat.value!.title).toBe('案例分析')
+    const message = store.activeChat.value!.messages[0]
+    expect(message.content).toBe('')
+    expect(message.quotes).toEqual(['案例分析。' + UNBOUND_SITE_CREDENTIAL, '原文中的已脱敏'])
+    expect(message.modelContent).toContain('> 原文中的已脱敏')
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('隐藏值')
+  })
+
   it('sends an option quote by itself with its question and preserves the card target', async () => {
     hydration.resolve(null); await store.chatStoreReady
     const quote = {
@@ -498,6 +528,22 @@ describe('运行中的补充和排队', () => {
     expect(messages[3].run?.goalMessageId).toBe(goal)
     expect(messages[5].run?.goalMessageId).not.toBe(goal)
     expect(store.activeChat.value!.messages).toHaveLength(0)
+  })
+  it('排队时同时保留文字和题目选项引用，切换会话后仍发回原会话', async () => {
+    api.run.mockImplementation(finish())
+    const first = send('先处理当前任务')
+    const id = store.activeId.value!
+    const option = { messageId: 'q', stepId: 's', uid: '1', question: '题干', key: 'B', text: '选项内容' }
+    const quotes = [option, '原文\n第二行']
+    await send('这两处有关系吗', undefined, { whileBusy: 'queue', quotes })
+    quotes.length = 0
+    store.createChat()
+    await vi.advanceTimersByTimeAsync(20); await first
+    expect(store.activeChat.value!.messages).toHaveLength(0)
+    expect(store.liveSession(id)!.messages[2]).toMatchObject({
+      content: '这两处有关系吗', quotes: [option, '原文\n第二行'],
+      modelContent: '引用题目：题干\n选项 B：选项内容\n\n> 原文\n> 第二行\n\n这两处有关系吗',
+    })
   })
   it('受阻后暂停，支持取消指定消息和手动继续发送', async () => {
     api.run.mockImplementationOnce(finish('blocked')).mockImplementation(finish())

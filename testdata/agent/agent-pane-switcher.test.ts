@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, type EffectScope } from 'vue'
+import { authRevision } from '../../src/services/app/auth'
 
 const state = vi.hoisted(() => ({ chat: null as any }))
 vi.mock('../../src/services/agent/chat', async () => {
@@ -21,6 +22,7 @@ vi.mock('../../src/views/agentChat/threadDisplay', () => ({
 }))
 import {
   availableGraphSubjectId, availableQuizKey, availableWriteStepId, bindAgentChatPanes,
+  openCampusPaper, campusPaperStepId,
   openGraphPane, openedGraphSubjectId, openedQuizKey, openedWriteStepId, openQuizReview, paneQuiz,
   homeworkPaneKey, openHomeworkPane, revealBrowserPane, selectAgentPane, selectedAgentPane, toggleQuiz,
 } from '../../src/views/agentChat/useAgentChatPanes'
@@ -40,6 +42,24 @@ beforeEach(() => {
 afterEach(() => scope.stop())
 
 describe('Agent header panel switching', () => {
+  it('keeps a clicked campus paper read-only and local to its conversation and login', () => {
+    const cards = [{ uid: 'c-1', question: '原题', answer: 'A', options: '甲' }]
+    const title = '[作业] 测试 · 第一周'
+    const source = '学习通 · 2024 级 · #9'
+    openCampusPaper('message', 9, title, cards, source)
+    expect(paneQuiz.value).toMatchObject({ title, source, mode: 'browse', cards, stepId: campusPaperStepId(9) })
+    expect(state.chat.value.messages).toHaveLength(1)
+    expect(state.chat.value.messages[0].steps).toHaveLength(3)
+    selectAgentPane('browser')
+    selectAgentPane('quiz')
+    expect(paneQuiz.value).toMatchObject({ title, source })
+    authRevision.value++
+    expect(paneQuiz.value).toBeNull()
+    expect(availableQuizKey.value).toBe('message\tlatest')
+    state.chat.value = chat('other')
+    expect(availableQuizKey.value).toBe('message\tlatest')
+  })
+
   it('reopens the original quiz at the reviewed question, including when already open', () => {
     openQuizReview({ messageId: 'message', stepId: 'first', uid: 'second-question' },
       { stepId: 'first', uid: 'second-question', question: '第二题', selected: 'B', answer: 'B' })

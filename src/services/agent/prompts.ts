@@ -142,6 +142,7 @@ export const topicInstructions = (topics: ReadonlySet<PromptTopic>) => [
   topics.has('study') && '沿用指定 folder_id、subject_id 或当前科目，缺少信息先查询，不重复创建。图谱操作先核对已有节点。',
   topics.has('quiz') && '练习选择题或判断题用 present_quiz，成功后提示查看右侧练习页，无需复述选项。讲解题目直接回答。',
   topics.has('campus') && campusPermissionPrompt(),
+  topics.has('campus') && '校园题库的课程、试卷列表由对话卡片完整展示。只问有哪些时，一句话报返回总数和点击入口即可，不再抄录、制表、分组统计或去重。用户明确要求表格或分析时按需提供。不同 paper_id 是独立记录，同名作业按平台、入学年份和编号区分。',
   topics.has('navigation') && '导航会自动匹配网站经验。普通网页直接操作。同名候选只缺区分条件时列出差异问用户。仅用户要求、已知有适配包或 website_experience 报错时才用 install_website_repository。多个独立目标用 browser_todo，单个流程无需拆清单。',
 ].filter(Boolean).join('\n')
 

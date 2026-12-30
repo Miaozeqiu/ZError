@@ -3,6 +3,7 @@ import {
   createCampusPaper,
   formatCampusOptions,
   listFolderQuestions,
+  type CampusFolder,
   type CampusQuestion,
 } from '../app/campus'
 import {
@@ -15,7 +16,7 @@ import {
 import { campusWriteDenial } from './campusPolicy'
 import { saveQuizCards, saveQuizTitle, type QuizCard } from '../../utils/question/quizPractice'
 
-type CampusPaperCache = { id: number; name: string; courseName?: string; courseId?: number }
+type CampusPaperCache = Pick<CampusFolder, 'id' | 'name' | 'tag_name' | 'year'> & { courseName?: string; courseId?: number }
 
 type CampusSessionCache = {
   questions: CampusQuestion[]
@@ -71,7 +72,8 @@ export const campusQuestionToCard = (item: CampusQuestion): QuizCard => ({
 })
 
 export const publishCampusQuestionCards = (stepId: string, questions: CampusQuestion[], title: string) => {
-  const cards = questions.slice(0, 10).map(campusQuestionToCard)
+  // 浏览展示本页全部题目。十题上限只用于组卷练习。
+  const cards = questions.map(campusQuestionToCard)
   if (!cards.length) return []
   saveQuizCards(stepId, cards)
   saveQuizTitle(stepId, title || '校园题')

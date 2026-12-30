@@ -1,10 +1,13 @@
 import { computed, ref, shallowReactive, watch } from 'vue'
+import type { AgentChatMessage } from '../../services/agent/chatTypes'
+import { authRevision } from '../../services/app/auth'
 import { activeChat, hydrateQuizCards, isChatBusy, type AgentQuizAttempt, type AgentQuizAttemptRef } from '../../services/agent/chat'
 import { hasHomeworkAnswer } from '../../services/agent/homeworkProgress'
 import { databaseService } from '../../services/app/database'
 import { finishStudyGraphStream, studyGraphStream } from '../../services/study/graphStream'
 import { graphFromPayload, type StudyGraphNode } from '../../utils/study/studyGraph'
 import { getQuizCards, parseMarkdownQuizzes, type QuizCard } from '../../utils/question/quizPractice'
+import { campusPaperHeading } from './campusCatalog'
 import {
   isBrowseQuizStep,
   isQuizStep,
@@ -45,6 +48,28 @@ const lastGraphFocus = new Map<number, string>()
 export const isQuizOpen = (messageId: string, stepId: string) =>
   openedQuizKey.value === quizKeyOf(messageId, stepId)
 
+// 手动打开试卷只创建当前消息的只读预览，不追加工具回合或把整份试卷存进对话。
+type CampusPreview = { title: string; source?: string; cards: QuizCard[]; revision: number }
+const campusPreviews = shallowReactive(new WeakMap<AgentChatMessage, Map<string, CampusPreview>>())
+export const campusPaperStepId = (paperId: number) => `campus-paper:${paperId}`
+
+const campusPreview = (message: AgentChatMessage, stepId: string) => {
+  const preview = campusPreviews.get(message)?.get(stepId)
+  return preview && preview.revision === authRevision.value ? preview : undefined
+}
+
+export function openCampusPaper(messageId: string, paperId: number, title: string, cards: QuizCard[], source?: string) {
+  const message = activeChat.value?.messages.find(item => item.id === messageId)
+  if (!message || !cards.length) return
+  const stepId = campusPaperStepId(paperId)
+  const entries = new Map(campusPreviews.get(message))
+  entries.set(stepId, { title, source, cards, revision: authRevision.value })
+  campusPreviews.set(message, entries)
+  openedWriteStepId.value = null
+  openedGraphSubjectId.value = null
+  openedQuizKey.value = quizKeyOf(messageId, stepId)
+}
+
 export const homeworkPaneKey = (assignmentId: string) => quizKeyOf('', `homework:${assignmentId}`)
 const homeworkForKey = (key: string | null) => activeChat.value?.homework?.find(item => homeworkPaneKey(item.assignmentId) === key)
 export const openHomeworkPane = (assignmentId: string) => {
@@ -73,6 +98,8 @@ export const latestQuizKey = computed(() => {
 const quizFor = (messageId: string, stepId: string) => {
   const message = activeChat.value?.messages.find((item) => item.id === messageId)
   if (!message || !stepId) return null
+  const preview = campusPreview(message, stepId)
+  if (preview) return { messageId, stepId, message, title: preview.title, source: preview.source, cards: preview.cards, mode: 'browse' as const }
   const step = message.steps.find((item) => item.id === stepId)
   const cards = stepId.endsWith('-md')
     ? fallbackQuizCards(message)
@@ -80,12 +107,14 @@ const quizFor = (messageId: string, stepId: string) => {
       ? quizCardsFor(step)
       : getQuizCards(stepId)
   if (!cards.length) return null
+  const paper = campusPaperHeading(step)
   return {
     messageId,
     stepId,
     cards,
     message,
-    title: quizTitleFor(step, stepId),
+    title: paper?.title ?? quizTitleFor(step, stepId),
+    source: paper?.source,
     mode: isBrowseQuizStep(step) ? 'browse' as const : 'practice' as const,
   }
 }
@@ -127,6 +156,7 @@ export const paneQuiz = computed(() => {
     stepId: quiz.stepId,
     cards: quiz.cards,
     title: quiz.title,
+    source: quiz.source,
     mode: quiz.mode,
     focus: quizFocus.value,
     stat: quizStatFor(quiz.message, quiz.stepId, quiz.cards, quiz.mode === 'browse'),
@@ -251,12 +281,16 @@ const rememberedPanes = ref<Record<string, { quiz?: string; write?: string; grap
 const rememberedPane = computed(() => rememberedPanes.value[activeChat.value?.id || ''] || {})
 export const availableQuizKey = computed(() => {
   const key = rememberedPane.value.quiz
-  const [messageId, stepId] = key?.split('\t') || []
+  if (!key) return latestQuizKey.value
+  if (homeworkForKey(key)) return key
+  const [messageId, stepId] = key.split('\t')
   const message = activeChat.value?.messages.find(item => item.id === messageId)
-  const exists = (key && homeworkForKey(key)) || (message && stepId && (stepId.endsWith('-md')
+  if (!message || !stepId) return latestQuizKey.value
+  if (campusPreview(message, stepId)) return key
+  const exists = stepId.endsWith('-md')
     ? fallbackQuizCards(message).length
-    : message.steps.some(step => step.id === stepId && isQuizStep(step))))
-  return exists ? key! : latestQuizKey.value
+    : message.steps.some(step => step.id === stepId && isQuizStep(step))
+  return exists ? key : latestQuizKey.value
 })
 export const availableWriteStepId = computed(() => {
   const steps = (activeChat.value?.messages || []).flatMap(message => message.steps || [])
@@ -297,6 +331,9 @@ export const revealBrowserPane = () => {
 
 export const bindAgentChatPanes = () => {
   let resettingPanes = false
+  watch(authRevision, () => {
+    if (openedQuizKey.value?.split('\t')[1]?.startsWith('campus-paper:')) openedQuizKey.value = null
+  }, { flush: 'sync' })
   watch(openedQuizKey, () => { quizFocus.value = null }, { flush: 'sync' })
   // Remember each conversation's selected content when its panel is hidden.
   watch(() => activeChat.value?.id, () => {

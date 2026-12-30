@@ -1,8 +1,7 @@
 import type { AgentQuizAttempt, AgentQuizOptionQuote } from './chatTypes'
 
-export const formatQuizOptionQuotes = (quotes: AgentQuizOptionQuote[]) => quotes.map(quote =>
-  `引用题目：${quote.question}\n选项 ${quote.key}：${quote.text}`,
-).join('\n\n')
+export const formatQuizOptionQuote = (quote: AgentQuizOptionQuote) =>
+  `引用题目：${quote.question}\n选项 ${quote.key}：${quote.text}`
 
 export const formatQuizAttempt = (attempt: AgentQuizAttempt) => {
   const n = attempt.index && attempt.total ? `第 ${attempt.index}/${attempt.total} 题` : '这道练习'

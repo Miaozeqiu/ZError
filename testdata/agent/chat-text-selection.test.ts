@@ -20,6 +20,7 @@ vi.mock('../../src/services/agent/chat', async () => {
   return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: () => [], isFileAttachment: () => false, isImageAttachment: () => false }
 })
 vi.mock('../../src/views/agentChat/useAgentChatPanes', async () => ({
+  campusPaperStepId: (id: number) => 'campus-paper:' + id, openCampusPaper: vi.fn(),
   openedWriteStepId: (await import('vue')).ref(null), openWrite: vi.fn(),
   fallbackQuizCards: (message: any) => message.markdownCards ?? [],
   isQuizOpen: (_id: string, stepId: string) => state.chat.value.openStep === stepId, toggleQuiz,
@@ -79,6 +80,32 @@ afterEach(() => {
 })
 
 describe('native chat text selection', () => {
+  it('keeps the original campus reply available for selection under the interactive directory', async () => {
+    const previous = state.chat.value
+    const content = '找到一份。\n\n| 名称 | 题数 |\n|---|---|\n| 第一周 | 14 |'
+    const result = JSON.stringify({ campus: '学校', course: '课程', course_id: 2, count: 1,
+      papers: [{ paper_id: 9, name: '[作业] 第一周', tag: '学习通', year: 2024, question_count: 14 }] })
+    const step = { id: 's', name: 'list_campus_papers', status: 'done', kind: 'tool', result, campusCovers: { 2: '2.webp' } }
+    try {
+      state.chat.value = { messages: [{ id: 'reply', role: 'assistant', status: 'done', content, steps: [step] }] }
+      await nextTick()
+      expect(root.querySelector('.catalog-row')?.textContent).toContain('学习通 · 2024 级')
+      expect(root.querySelector('.markdown-renderer')).toBeNull()
+      const original = [...root.querySelectorAll('button')].find(button => button.textContent?.includes('查看原回复'))!
+      const panel = document.getElementById(original.getAttribute('aria-controls')!)!
+      original.click()
+      await nextTick()
+      expect(panel.querySelector('.markdown-renderer')?.textContent).toBe(content)
+      original.click()
+      await nextTick()
+      expect(root.querySelector('.markdown-renderer')).toBeNull()
+      expect(state.chat.value.messages[0].content).toBe(content)
+    } finally {
+      state.chat.value = previous
+      await nextTick()
+    }
+  })
+
   it('keeps the jump button hidden when clicking or scrolling a short conversation', () => {
     pointer(thread())
     document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
@@ -793,6 +820,28 @@ it('shows concise cards for both saved and newly linked quiz answers', async () 
   expect(openReview).toHaveBeenCalledTimes(2)
 })
 
+it('文字引用以卡片展示，查看原文保留段落且不解析 HTML，纯引用不显示空气泡', async () => {
+  const original = '第一行\n\n<img src="example"> 第二行'
+  state.chat.value = { messages: [
+    { id: 'quote', role: 'user', content: '', status: 'done', steps: [], quotes: [original, '短引用'] },
+  ] }
+  await nextTick()
+  const cards = root.querySelectorAll<HTMLElement>('.user-turn .quote-card')
+  expect(cards).toHaveLength(2)
+  expect(root.querySelector('.user-bubble, .quote-card img, .quote-card .attachment-corner-remove')).toBeNull()
+  const button = cards[0].querySelector<HTMLButtonElement>('[aria-label="查看引用原文"]')!
+  button.click()
+  await nextTick()
+  expect(document.querySelector('.quote-preview blockquote')?.textContent).toBe(original)
+  expect(document.querySelector('.quote-preview img')).toBeNull()
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await nextTick()
+  expect(document.querySelector('.quote-preview')).toBeNull()
+  expect(button.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(button)
+})
+
 it('renders an option quote without a text bubble and opens its source question', async () => {
   const quote = {
     messageId: 'questions', stepId: 'practice', uid: 'q-1', key: 'B', text: '选项正文', question: '原题题干',
@@ -802,7 +851,7 @@ it('renders an option quote without a text bubble and opens its source question'
   ] }
   await nextTick()
   expect(root.querySelector('.user-bubble')).toBeNull()
-  const reference = root.querySelector<HTMLButtonElement>('.quiz-option-reference-main')!
+  const reference = root.querySelector<HTMLButtonElement>('.quote-card-main')!
   expect(reference.textContent).toContain('选项 B')
   reference.click()
   expect(openReview).toHaveBeenCalledExactlyOnceWith(quote, quote)

@@ -2,6 +2,7 @@ import type { AgentChatMessage, AgentChatSession, AgentQuizAttempt, AgentQuizAtt
 import { isFileAttachment, isImageAttachment } from '../../services/agent/chat'
 import { formatQuizAttempt } from '../../services/agent/quizAttemptText'
 import { normalizeToolMessage } from '../../services/agent/toolMessage'
+import { campusCatalogFor, repeatsCatalog, type CampusCatalog } from './campusCatalog'
 import type { ImportStepPreview, ImportTaskStep } from '../../services/app/importTasks'
 import { getQuizCards, getQuizTitle, parseMarkdownQuizzes, parseQuizCards, stripMarkdownQuizzes, type QuizCard } from '../../utils/question/quizPractice'
 
@@ -62,7 +63,8 @@ export const quizCardsFor = (step: ImportTaskStep): QuizCard[] => {
   // 旧网关可能在不同对话中复用调用 ID。只在题号与本次快照一致时使用全文缓存。
   if (stored.length && (!preview.length || (stored.length === preview.length && preview.every((row, i) =>
     row.question_id === stored[i]?.question_id && stored[i]?.question.startsWith(row.question || ''))))) return stored
-  return parseQuizCards(preview)
+  // 历史浏览卡用本页已保存的全部题目，只有组卷练习受十题上限约束。
+  return parseQuizCards(preview, isBrowseQuizStep(step) ? preview.length : undefined)
 }
 
 export const quizTitleFor = (step?: ImportTaskStep, stepId?: string) =>
@@ -108,10 +110,10 @@ export const visibleSteps = (steps: ImportTaskStep[]) =>
 
 type ToolActivityEntry = { key: string; message: AgentChatMessage; step: ImportTaskStep; quiz?: QuizCard[] }
 type ToolActivityGroup = { key: string; entries: ToolActivityEntry[]; failed: number; activeStep?: ImportTaskStep }
-type ToolActivityBlock = ToolActivityEntry & { type: 'step'; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
+type ToolActivityBlock = ToolActivityEntry & { type: 'step'; group?: ToolActivityGroup; groupHead?: ToolActivityGroup; catalog?: CampusCatalog }
 
 export type AssistantTimelineBlock =
-  | { type: 'text'; key: string; content: string; process?: true }
+  | { type: 'text'; key: string; content: string; process?: true; catalogOriginal?: boolean }
   | ToolActivityBlock
 
 const completedReply = (message: AgentChatMessage) => {
@@ -170,16 +172,23 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
 export const threadTurns = (messages: AgentChatMessage[], hasFooter?: (message: AgentChatMessage) => boolean) => {
   let previousTool: ToolActivityBlock | undefined
   let previousReceipt = false
+  let request = ''
   return messages.map(raw => {
     const message = normalizeToolMessage(raw)
+    if (message.role === 'user') request = message.content
     const timeline = message.role === 'assistant' ? assistantTimeline(message) : []
+    const directory = campusCatalogFor(message, request)
     const receipt = message.kind === 'tool' && message.status !== 'stopped' && !message.reasoning
       && timeline.length > 0 && timeline.every(block => block.type === 'step')
     if (!receipt || !previousReceipt) previousTool = undefined
     previousReceipt = receipt
 
     for (const block of timeline) {
-      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length || block.quiz) {
+      if (directory) {
+        if (block.type === 'step' && block.step === directory.step) block.catalog = directory.catalog
+        if (block.type === 'text' && !block.process && repeatsCatalog(block.content, directory.catalog, request)) block.catalogOriginal = true
+      }
+      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length || block.quiz || block.catalog) {
         previousTool = undefined
         continue
       }
@@ -274,8 +283,8 @@ export const quizCardMeta = (message: AgentChatMessage, stepId: string, cards: Q
 export const quizStatFor = (message: AgentChatMessage, stepId: string, cards: QuizCard[], browse = false) => {
   if (browse) return `${cards.length} 题`
   const answered = answeredCount(message, stepId, cards)
-  if (cards.length && answered >= cards.length) return `已完成 ${cards.length}`
-  if (answered) return `${answered}/${cards.length}`
+  if (cards.length && answered >= cards.length) return `已完成 ${cards.length} 题`
+  if (answered) return `已答 ${answered} / ${cards.length} 题`
   return `${cards.length} 题`
 }
 

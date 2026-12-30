@@ -88,12 +88,40 @@
   display: flex;
   align-items: stretch;
   gap: 8px;
+  box-sizing: border-box;
   min-width: 0;
-  padding: 5px 5px 5px 0;
+  min-height: calc(var(--composer-attachment-height) + 13px);
+  padding: 5px 5px 0 0;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
+  /* WebView2 的 thin 和 scrollbar-color 会覆盖下方自定义滚动条。 */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.composer-attachments::-webkit-scrollbar {
+  height: 8px;
+}
+
+.composer-attachments::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+}
+
+.composer-attachments::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.composer-attachments::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 15%, transparent) padding-box;
+}
+
+.composer-attachments::-webkit-scrollbar-thumb:hover,
+.composer-attachments::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--text-primary) 32%, transparent);
 }
 
 .composer-image-notice {

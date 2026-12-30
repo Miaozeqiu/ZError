@@ -46,11 +46,42 @@ import {
   resolveCampusWriteTarget,
 } from '../campusSession'
 import { assertCampusWriteAllowed, campusWriteDenial } from '../campusPolicy'
-import type { ChatToolHandler } from '../toolContext'
+import { campusPaperSource, paperTypeCounts } from '../campusPaper'
+import type { ChatToolContext, ChatToolHandler } from '../toolContext'
 import { clipToolResult, notifyCampusUpdated, parseQuestionIds } from '../toolShared'
 
 const isCampusId = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+// 卡片可在本地搜索完整目录。超出模型单次结果上限时按整行分段，不截断 JSON。
+function directoryResult(
+  ctx: ChatToolContext, covers: Record<number, string>, offset: unknown,
+  data: { campus: string; campus_id: number; count: number; message: string } & (
+    | { courses: ReturnType<typeof summarizeCampusCourse>[] }
+    | { course: string; course_id: number; counts_by_type: Record<string, number>; papers: ReturnType<typeof summarizeCampusPaper>[] }
+  ),
+) {
+  const raw = JSON.stringify(data)
+  const start = isCampusId(offset) ? offset : 0
+  if (!start && clipToolResult(raw) === raw) {
+    ctx.setCampusDirectory?.(covers)
+    return raw
+  }
+  ctx.setCampusDirectory?.(covers, raw)
+  const field = 'courses' in data ? 'courses' : 'papers'
+  const rows = 'courses' in data ? data.courses : data.papers
+  let size = Math.min(80, rows.length - start)
+  while (size > 0) {
+    const end = start + size
+    const page = JSON.stringify({
+      ...data, [field]: rows.slice(start, end), offset: start, returned: size,
+      next_offset: end < rows.length ? end : undefined,
+    })
+    if (clipToolResult(page) === page) return page
+    size = Math.floor(size / 2)
+  }
+  return JSON.stringify({ error: start >= rows.length ? '目录已变化，请从头查询。' : '单条目录内容过长，请缩小范围。' })
+}
 
 const compactQuestionText = (text: string) => text.replace(/\s+/gu, '').toLowerCase()
 
@@ -83,23 +114,25 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
     }
   },
 
-  list_campus_courses: async ({ args }) => {
-    const ctx = await loadCampusContext()
-    if ('error' in ctx) return JSON.stringify(ctx)
+  list_campus_courses: async ({ args, ctx }) => {
+    const campus = await loadCampusContext()
+    if ('error' in campus) return JSON.stringify(campus)
     try {
       const keyword = String(args.name || '').trim()
-      const courses = await listCampusCourses(ctx.identity.campus!.id, keyword)
-      return clipToolResult(JSON.stringify({
-        campus: ctx.identity.campus!.name,
-        campus_id: ctx.identity.campus!.id,
+      const school = campus.identity.campus!
+      const courses = await listCampusCourses(school.id, keyword)
+      const covers = Object.fromEntries(courses.map(course => [course.id, course.image || '']))
+      return directoryResult(ctx, covers, args.offset, {
+        campus: school.name,
+        campus_id: school.id,
         count: courses.length,
         courses: courses.map(summarizeCampusCourse),
         message: courses.length
-          ? '用 course_id 调用 list_campus_papers 查看校园题库试卷。不要根据课程上的数量判断有没有试卷或题目。'
+          ? `目录卡片已展示全部结果。仅查目录时回复“找到 ${courses.length} 门课程，可在卡片里搜索，点击课程查看试卷。”无需列课名、排名或推断哪些课为空。需要继续查试卷时按 course_id 调用 list_campus_papers。`
           : keyword
             ? `校园题库中没有找到名称包含「${keyword}」的课程。`
             : '这所学校的校园题库还没有课程。',
-      }))
+      })
     } catch (err) {
       return JSON.stringify({ error: campusFail(err, '查看校园课程失败') })
     }
@@ -163,25 +196,30 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
       )
       if (!course) return JSON.stringify({ error: '请提供 course_id 或 course_name' })
       const detail = await getCampusCourse(course.id)
-      const papers = await withFolderQuestionCounts(
-        detail.folders.filter(item => args.include_archived === true || !item.archived),
-      )
+      const covers = { [course.id]: detail.course.image || course.image || '' }
+      const folders = detail.folders.filter(item => args.include_archived === true || !item.archived)
+      // 缺少题数的旧接口需要逐份下载整卷。大目录只展示已知题数，打开时再读取。
+      const papers = folders.length > 40 ? folders : await withFolderQuestionCounts(folders)
       rememberCampusPapers(ctx.sessionId, papers.map((item) => ({
         id: item.id,
         name: item.name,
+        tag_name: item.tag_name,
+        year: item.year,
         courseName: course.name,
         courseId: course.id,
       })))
-      return clipToolResult(JSON.stringify({
+      return directoryResult(ctx, covers, args.offset, {
         campus: campus.identity.campus!.name,
+        campus_id: campus.identity.campus!.id,
         course: course.name,
         course_id: course.id,
         count: papers.length,
+        counts_by_type: Object.fromEntries(paperTypeCounts(papers).map(item => [item.label, item.count])),
         papers: papers.map(summarizeCampusPaper),
         message: papers.length
-          ? '用 paper_id 调用 list_campus_questions 查看题目。改平台或改名用 update_campus_paper，不要新建一份再复制。campus_question_id 不是本地题库 Id。'
+          ? '目录卡片已展示全部条目和分类数量。用户问“有哪些作业和试卷”时只需一句话说明可点击筛选，不要复述名称或编号。统计直接用 counts_by_type。每个 paper_id 独立，按平台 tag、入学年份 year 和编号区分，同名或题数相同不能判重。年份缺失时不推断。看题用 list_campus_questions，改平台或改名用 update_campus_paper。'
           : '这门课还没有试卷。',
-      }))
+      })
     } catch (err) {
       return JSON.stringify({ error: campusFail(err, '查看校园试卷失败') })
     }
@@ -234,7 +272,7 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
       let courseId = 0
       if (Number.isFinite(paperId) && paperId > 0) {
         const known = campusCacheOf(ctx.sessionId).papers.find((item) => item.id === paperId)
-        paper = { id: paperId, name: paperName || known?.name || `试卷 ${paperId}` }
+        paper = { id: paperId, name: known?.name || paperName || `试卷 ${paperId}`, tag_name: known?.tag_name, year: known?.year }
         courseName = known?.courseName || ''
         courseId = known?.courseId || 0
       } else {
@@ -261,6 +299,8 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
       rememberCampusQuestions(ctx.sessionId, all, {
         id: paper.id,
         name: paper.name,
+        tag_name: paper.tag_name,
+        year: paper.year,
         courseName,
         courseId: courseId || undefined,
       })
@@ -268,13 +308,15 @@ export const campusToolHandlers: Record<string, ChatToolHandler> = {
       const pageSize = Math.min(40, Math.max(1, Number(args.page_size) || 20))
       const start = (page - 1) * pageSize
       const items = all.slice(start, start + pageSize)
-      const title = paper.name || '校园题'
+      const title = paper.name === `试卷 ${paper.id}` ? paper.name : `${paper.name} · ${campusPaperSource(paper)}`
       publishCampusQuestionCards(call.id, items, title)
       return clipToolResult(JSON.stringify({
         campus: campus.identity.campus!.name,
         course: courseName || undefined,
         paper: paper.name,
         paper_id: paper.id,
+        tag: paper.tag_name || undefined,
+        year: paper.year || undefined,
         title,
         page,
         pageSize,

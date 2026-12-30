@@ -29,8 +29,8 @@
               :class="`is-${message.role}`"
             >
               <div v-if="message.role === 'user'" v-send-motion="message" class="user-turn">
-                <AgentQuizOptionQuote
-                  v-for="(quote, index) in message.quizOptionQuotes"
+                <AgentQuoteCard
+                  v-for="(quote, index) in message.quotes ?? message.quizOptionQuotes"
                   :key="index"
                   :quote="quote"
                 />
@@ -160,7 +160,7 @@
                                 :class="{ 'is-group-child': block.groupHead }"
                               >
                                 <component
-                                  v-if="step.name !== 'present_quiz' || !quiz"
+                                  v-if="!block.catalog && (step.name !== 'present_quiz' || !quiz)"
                                   :is="canExpandStep(step) ? 'button' : 'div'"
                                   class="activity-line"
                                   :class="`is-${step.status}`"
@@ -230,6 +230,11 @@
                                   </div>
                                 </div>
 
+                                <AgentCampusCatalog
+                                  v-if="block.catalog"
+                                  :catalog="block.catalog"
+                                  :message-id="stepMessage.id"
+                                />
                                 <AgentQuizCard
                                   v-if="quiz"
                                   :title="quizTitleFor(step)"
@@ -299,12 +304,26 @@
                             </template>
                           </div>
                         </div>
+                        <button
+                          v-else-if="block.catalogOriginal"
+                          class="activity-line is-group-toggle"
+                          type="button"
+                          :aria-controls="`${stepPanelId}-original-${block.key}`"
+                          :aria-expanded="stepPanelStates.get(block.key) ?? false"
+                          @click="togglePanel($event, stepPanelStates, block.key)"
+                        >
+                          <span class="activity-text">查看原回复</span>
+                          <Icon class="search-results-chevron" icon="lucide:chevron-right" width="14" height="14" aria-hidden="true" />
+                        </button>
                         <div
-                          v-else-if="block.type === 'text' && block.content.trim()"
+                          v-if="block.type === 'text' && block.content.trim()"
+                          v-show="!block.catalogOriginal || stepPanelStates.get(block.key)"
+                          :id="block.catalogOriginal ? `${stepPanelId}-original-${block.key}` : undefined"
                           class="assistant-text"
                           :class="{ dark: themeState.isDark }"
                         >
                           <MarkdownRender
+                            v-if="!block.catalogOriginal || stepPanelStates.get(block.key)"
                             :key="block.key"
                             custom-id="agent-chat"
                             mode="chat"
@@ -413,8 +432,9 @@ import AgentChatError from './AgentChatError.vue'
 import AgentThinking from './AgentThinking.vue'
 import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
 import AgentQuizCard from './AgentQuizCard.vue'
+import AgentCampusCatalog from './AgentCampusCatalog.vue'
 import AgentQuizReview from './AgentQuizReview.vue'
-import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
+import AgentQuoteCard from './AgentQuoteCard.vue'
 import {
   filesForMessage,
   imagesForMessage,
@@ -566,7 +586,7 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
     const progress = [], reply = []
     for (const block of timeline) {
       const inProcess = block.type === 'text' ? block.process
-        : !(block.quiz || (block.step.name === 'save_questions' && block.step.preview?.length))
+        : !(block.quiz || block.catalog || (block.step.name === 'save_questions' && block.step.preview?.length))
       if (inProcess) progress.push(block)
       else reply.push(block)
     }

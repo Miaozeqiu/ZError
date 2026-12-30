@@ -8,6 +8,7 @@ import {
   type CampusFolder,
 } from '../app/campus'
 import { RemoteApiError } from '../app/remoteHttp'
+import { campusPaperSource } from './campusPaper'
 
 export const campusFail = (err: unknown, fallback: string) => {
   if (err instanceof RemoteApiError) {
@@ -23,12 +24,12 @@ export const campusFail = (err: unknown, fallback: string) => {
   return err instanceof Error && err.message ? err.message : fallback
 }
 
-export const loadCampusContext = async (opts?: { requireVerified?: boolean }) => {
+export const loadCampusContext = async (opts?: { requireVerified?: boolean; signal?: AbortSignal }) => {
   if (!isLoggedIn.value) {
     return { error: '还没有登录校园账号。请先在顶栏用微信登录，再到校园题库页绑定学校。' }
   }
   try {
-    const identity = await getUserCampus()
+    const identity = await getUserCampus(opts?.signal)
     if (!identity.campus) {
       return { error: '还没有绑定学校。请先打开校园题库页选择学校。' }
     }
@@ -97,7 +98,8 @@ export const resolveCampusPaper = async (courseId: number, id?: number, name?: s
   if (fuzzy.length === 1) return { course: detail.course, paper: fuzzy[0], papers }
   if (fuzzy.length > 1 || exact.length > 1) {
     const list = (exact.length > 1 ? exact : fuzzy).slice(0, 8)
-    throw new Error(`有多份试卷叫「${keyword}」，请改用 paper_id：${list.map((item) => `${item.name}(${item.id})`).join('、')}`)
+    const choices = list.map(item => `${item.name}（${campusPaperSource(item)}）`).join('、')
+    throw new Error(`有多份试卷匹配「${keyword}」，请按平台、入学年份或编号确认后使用 paper_id：${choices}`)
   }
   throw new Error(`这门课里没有试卷「${keyword}」`)
 }

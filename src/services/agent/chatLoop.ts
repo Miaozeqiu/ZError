@@ -48,8 +48,8 @@ import {
   studyStatePrefix,
 } from './chatStudy'
 import { packAgentPanel } from '../platform/panelAccess'
-import type { AgentChatAttachment, AgentChatMessage, AgentQuizAttemptRef, AgentQuizOptionQuote } from './chatTypes'
-import { formatQuizOptionQuotes } from './quizAttemptText'
+import type { AgentChatAttachment, AgentChatMessage, AgentChatQuote, AgentQuizAttemptRef, AgentQuizOptionQuote } from './chatTypes'
+import { formatChatInput } from './chatInput'
 import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
 import { isFileAttachment, isImageAttachment } from './folderTokens'
@@ -99,12 +99,26 @@ const prepareTurn = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T>
 export const sendChatMessage = async (
   text: string,
   files?: AgentChatAttachment[],
-  options?: { sessionId?: string; assistantId?: string; kind?: 'watch'; steer?: boolean; whileBusy?: 'steer' | 'queue'; modelText?: string; quizAttemptRef?: AgentQuizAttemptRef; quizOptionQuotes?: AgentQuizOptionQuote[] },
+  options?: {
+    sessionId?: string
+    assistantId?: string
+    kind?: 'watch'
+    steer?: boolean
+    whileBusy?: 'steer' | 'queue'
+    modelText?: string
+    quizAttemptRef?: AgentQuizAttemptRef
+    quizOptionQuotes?: AgentQuizOptionQuote[]
+    quotes?: AgentChatQuote[]
+  },
 ) => {
   initializeChatRuntime()
-  let content = redactText(text.trim(), { unboundSiteCredentials: options?.kind !== 'watch' })
-  let quizOptionQuotes = options?.quizOptionQuotes?.length ? redactObject(options.quizOptionQuotes) : undefined
-  if (!content && !quizOptionQuotes) return
+  const redaction = { unboundSiteCredentials: options?.kind !== 'watch' }
+  let content = redactText(text.trim(), redaction)
+  const selected = options?.quotes ?? options?.quizOptionQuotes
+  let quotes = selected?.length
+    ? selected.map(quote => typeof quote === 'string' ? redactText(quote, redaction) : redactObject(quote))
+    : undefined
+  if (!content && !quotes) return
 
   const sendingDraft = options?.sessionId
     ? options.sessionId === newChatDraft.value?.id
@@ -117,7 +131,7 @@ export const sendChatMessage = async (
   if (sessionIsStreaming(session) || chatAborts.has(sessionId)) {
     if (options?.whileBusy && !options.kind && chatAborts.has(sessionId)) {
       const steer = options.whileBusy === 'steer'
-      enqueueTurn(sessionId, { text: content, files, quotes: quizOptionQuotes, steer })
+      enqueueTurn(sessionId, { text: content, files, quotes, steer })
       if (steer && !chatAborts.get(sessionId)?.signal.aborted) stopChat(sessionId, 'steer')
     }
     return
@@ -131,15 +145,17 @@ export const sendChatMessage = async (
   const attachments = files?.length ? files.map(file => ({ ...file })) : undefined
 
   const modelFacing = String(options?.modelText || '').trim()
-  const modelText = () => [modelFacing || content, quizOptionQuotes && formatQuizOptionQuotes(quizOptionQuotes)].filter(Boolean).join('\n\n')
+  const modelText = () => formatChatInput(modelFacing || content, quotes)
+  // 只有选项的消息沿用旧格式，旧版客户端仍能回到原题。
+  const quoteFields = () => quotes?.every(q => typeof q !== 'string') ? { quizOptionQuotes: quotes } : { quotes }
   const userMessage: AgentChatMessage = {
     id: `user-${crypto.randomUUID()}`,
     role: 'user',
     content,
     kind: options?.kind,
     quizAttemptRef: options?.quizAttemptRef,
-    quizOptionQuotes,
-    modelContent: quizOptionQuotes || (modelFacing && modelFacing !== content) ? modelText() : undefined,
+    ...quoteFields(),
+    modelContent: quotes || (modelFacing && modelFacing !== content) ? modelText() : undefined,
     attachments,
     steps: [],
     status: 'done',
@@ -198,21 +214,25 @@ export const sendChatMessage = async (
     if (attachments?.some(isFileAttachment) && options?.kind !== 'watch') {
       await prepareTurn(abort.signal, () => grantAttachments(sessionId, attachments, abort.signal))
     }
-    const safeContent = await prepareTurn(abort.signal, () => redactNative(content, { unboundSiteCredentials: options?.kind !== 'watch' }))
-    if (quizOptionQuotes?.length) {
-      const quotes = quizOptionQuotes
-      const redacted = await prepareTurn(abort.signal, () => redactNative(quotes.map(({ question, text }) => ({ question, text }))))
-      quizOptionQuotes = quotes.map((quote, index) => ({ ...quote, ...redacted[index] }))
-    }
+    // 正文与引用一次脱敏，不把原题定位信息交给文本替换逻辑。
+    const input = quotes ? {
+      content,
+      quotes: quotes.map(q => typeof q === 'string' ? { text: q } : { question: q.question, text: q.text }),
+    } : content
+    const safe = await prepareTurn(abort.signal, () => redactNative(input, redaction))
     const current = liveSession(sessionId)
     if (!current) return
-    content = safeContent
+    if (typeof safe === 'string') content = safe
+    else {
+      content = safe.content
+      quotes = quotes?.map((q, i) => typeof q === 'string' ? safe.quotes[i].text : { ...q, ...safe.quotes[i] })
+    }
     patchMessage(sessionId, userMessage.id, {
       content,
-      ...(quizOptionQuotes ? { quizOptionQuotes, modelContent: modelText() } : {}),
+      ...(quotes ? { ...quoteFields(), modelContent: modelText() } : {}),
     })
     if (initialTitle && current.titleSource === 'local' && current.title === initialTitle) {
-      initialTitle = localChatTitle({ ...userMessage, content, quizOptionQuotes })
+      initialTitle = localChatTitle({ ...userMessage, content, ...quoteFields() })
       current.title = initialTitle
     }
     if (options?.kind !== 'watch') {
@@ -265,9 +285,11 @@ export const sendChatMessage = async (
     await prepareTurn(abort.signal, () => Promise.all([
       experienceHostForPage(currentUrl).catch(() => ''),
     ]))
+    // 引文只作参考，不据此自动进入登录页。
+    const loginText = quotes ? content : promptBody
     const entry = !checkpoint && !options?.kind && (!currentUrl || isBrowserHome(currentUrl))
-      ? await prepareTurn(abort.signal, async () => requestsLogin(promptBody)
-        ? installedLoginEntry(promptBody).catch(() => undefined)
+      ? await prepareTurn(abort.signal, async () => requestsLogin(loginText)
+        ? installedLoginEntry(loginText).catch(() => undefined)
         : installedBrowseEntry(content).catch(() => undefined)) : undefined
     const shortcutHost = !entry && !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
       ? await prepareTurn(abort.signal, () => uninstalledBrowseTarget(content).catch(() => undefined)) : undefined
@@ -289,7 +311,7 @@ export const sendChatMessage = async (
       deferTools: true,
       hasWebsiteEntry: entry && !attachments?.length ? entryAvailable : undefined,
       openingPage: browserId && currentUrl && !checkpoint && !changedGoal && !options?.kind && !options?.steer &&
-        !quizOptionQuotes?.length && asksAboutPage({
+        !quotes && asksAboutPage({
           url: currentUrl, text: content, hasAttachments: !!attachments?.length || !!current.attachments?.length,
           hasPriorContext: !!history.length || !!compacted.summary || !!overlay,
         })
@@ -434,7 +456,7 @@ export const sendChatMessage = async (
 }
 
 const dispatchQueuedTurn = (sessionId: string, entry: PendingTurn): Promise<void> =>
-  sendChatMessage(entry.text, entry.files, { sessionId, steer: entry.steer, quizOptionQuotes: entry.quotes })
+  sendChatMessage(entry.text, entry.files, { sessionId, steer: entry.steer, quotes: entry.quotes })
 
 export const resumeQueuedTurn = async (sessionId: string) => {
   const session = liveSession(sessionId)

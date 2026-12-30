@@ -1,19 +1,31 @@
 <template>
   <div class="agent-quiz" :class="{ 'is-pane': isPane }">
-    <div class="quiz-stage">
-      <Transition :name="slideName" mode="out-in">
+    <div ref="stage" class="quiz-stage">
+      <Transition :name="slideName" mode="out-in" @before-enter="resetScroll">
         <div v-if="current" :key="current.uid" class="quiz-card">
           <div class="quiz-top">
-            <span class="quiz-index">{{ currentIndex + 1 }}</span>
-            <span v-if="current.question_type" class="quiz-type">{{ current.question_type }}</span>
+            <span class="quiz-type">{{ typeLabel }}</span>
             <span v-if="current.question_id" class="quiz-id">#{{ current.question_id }}</span>
-            <span class="quiz-count">{{ currentIndex + 1 }} / {{ cards.length }}</span>
+            <template v-if="isBrowse">
+              <button
+                v-if="current.answer?.trim() || current.explanation"
+                class="quiz-answer-toggle"
+                type="button"
+                @click="showAnswer = !showAnswer"
+              >
+                <Icon :icon="showAnswer ? 'lucide:eye-off' : 'lucide:eye'" width="15" aria-hidden="true" />
+                {{ showAnswer ? '隐藏答案' : '显示答案' }}
+              </button>
+              <span v-else class="quiz-count">暂无答案</span>
+            </template>
           </div>
           <div class="quiz-stem">{{ current.question }}</div>
 
-          <div v-if="isBrowse && kindOf(current) === 'fill'" class="quiz-fill-answer">
-            {{ showAnswer ? (formatAnswerLabel(current.answer, current.options, current.question_type) || current.answer || '暂无答案') : '填空题' }}
-          </div>
+          <template v-if="isBrowse && kindOf(current) === 'fill'">
+            <div v-if="showAnswer && current.answer?.trim()" class="quiz-fill-answer">
+              <span class="quiz-caption">参考答案</span>{{ formatAnswerLabel(current.answer, current.options, current.question_type) }}
+            </div>
+          </template>
 
           <div v-else-if="kindOf(current) === 'fill'" class="quiz-fill">
             <input
@@ -31,7 +43,9 @@
               :disabled="!stateOf(current).selected[0]?.trim()"
               @click="submitCard(current)"
             >提交</button>
-            <div v-else class="quiz-fill-answer">{{ stateOf(current).selected[0] }}</div>
+            <div v-else class="quiz-fill-answer">
+              <span class="quiz-caption">你的作答</span>{{ stateOf(current).selected[0] }}
+            </div>
           </div>
 
           <div v-else class="quiz-options">
@@ -39,13 +53,18 @@
               <component
                 :is="isBrowse ? 'div' : 'button'"
                 class="quiz-option"
-                :class="isBrowse ? { 'is-static': true, correct: showAnswer && option.correct } : optionClass(current, option.key || option.text)"
+                :class="option.state"
                 :type="isBrowse ? undefined : 'button'"
+                :aria-pressed="!isBrowse && kindOf(current) === 'multiple' ? !!option.state.picked : undefined"
                 :disabled="isBrowse ? undefined : stateOf(current).submitted"
                 @click="!isBrowse && pick(current, option.key || option.text)"
               >
                 <span v-if="option.key" class="quiz-opt-key">{{ option.key }}</span>
                 <span class="quiz-opt-text">{{ option.text }}</span>
+                <span v-if="option.state.correct || option.state.wrong" class="quiz-verdict"
+                  role="img" :aria-label="option.state.correct ? '正确答案' : '选择错误'">
+                  <Icon :icon="option.state.correct ? 'lucide:check' : 'lucide:x'" width="16" aria-hidden="true" />
+                </span>
               </component>
               <button
                 class="quiz-option-quote"
@@ -58,13 +77,6 @@
               </button>
             </div>
           </div>
-
-          <template v-if="isBrowse">
-            <button class="quiz-submit" type="button" @click="showAnswer = !showAnswer">
-              {{ showAnswer ? '隐藏答案' : '显示答案' }}
-            </button>
-            <div v-if="showAnswer && current.explanation" class="quiz-explain">{{ current.explanation }}</div>
-          </template>
 
           <button
             v-if="!isBrowse && kindOf(current) === 'multiple' && !stateOf(current).submitted"
@@ -79,10 +91,12 @@
             <span class="quiz-result-answer">答案 {{ formatAnswerLabel(current.answer, current.options, current.question_type) }}</span>
             <span v-if="stateOf(current).mastery != null" class="quiz-result-answer">掌握程度 {{ masteryText(stateOf(current).mastery) }}</span>
           </div>
-          <div v-else-if="stateOf(current).submitted" class="quiz-result">
+          <div v-else-if="!isBrowse && stateOf(current).submitted" class="quiz-result">
             <span>已记录选择 {{ stateOf(current).selected.join('') }}</span>
           </div>
-          <div v-if="stateOf(current).submitted && current.explanation" class="quiz-explain">{{ current.explanation }}</div>
+          <div v-if="current.explanation && (isBrowse ? showAnswer : stateOf(current).submitted)" class="quiz-explain">
+            <span class="quiz-caption">解析</span>{{ current.explanation }}
+          </div>
           <button
             v-if="!isBrowse && stateOf(current).submitted"
             class="quiz-text-action quiz-why"
@@ -95,31 +109,35 @@
       </Transition>
     </div>
 
-    <div v-if="cards.length > 1" class="quiz-nav">
+    <nav v-if="cards.length > 1" class="quiz-nav" aria-label="题目导航">
+      <div class="quiz-progress" aria-hidden="true">
+        <span :style="{ transform: 'scaleX(' + (currentIndex + 1) / cards.length + ')' }"></span>
+      </div>
       <button
         class="quiz-nav-btn"
         type="button"
         :disabled="currentIndex <= 0"
         @click="goTo(currentIndex - 1)"
-      >上一题</button>
-      <div class="quiz-dots">
-        <button
-          v-for="(card, index) in cards"
-          :key="card.uid"
-          class="quiz-dot"
-          type="button"
-          :class="dotClass(card, index)"
-          :aria-label="`第 ${index + 1} 题`"
-          @click="goTo(index)"
-        />
-      </div>
+      >
+        <Icon icon="lucide:chevron-left" width="15" aria-hidden="true" />
+        上一题
+      </button>
+      <AgentQuizPicker
+        :index="currentIndex"
+        :total="cards.length"
+        :status-at="isBrowse ? undefined : questionStatus"
+        @select="goTo"
+      />
       <button
         class="quiz-nav-btn"
         type="button"
         :disabled="currentIndex >= cards.length - 1"
         @click="goTo(currentIndex + 1)"
-      >下一题</button>
-    </div>
+      >
+        下一题
+        <Icon icon="lucide:chevron-right" width="15" aria-hidden="true" />
+      </button>
+    </nav>
   </div>
 </template>
 
@@ -127,6 +145,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import '../../utils/ui/agentIcons'
+import AgentQuizPicker from './AgentQuizPicker.vue'
 import type { AgentQuizAttempt, AgentQuizOptionQuote } from '../../services/agent/chatTypes'
 import { databaseService } from '../../services/app/database'
 import { masteryLabel } from '../../utils/question/questionMetrics'
@@ -155,6 +174,10 @@ const props = defineProps<{
 
 const isPane = computed(() => props.layout === 'pane')
 const isBrowse = computed(() => props.mode === 'browse')
+const stage = ref<HTMLElement>()
+const resetScroll = () => {
+  if (stage.value) stage.value.scrollTop = 0
+}
 const showAnswer = ref(true)
 
 const emit = defineEmits<{
@@ -176,6 +199,10 @@ const slideDir = ref<'next' | 'prev'>('next')
 const slideName = computed(() => `quiz-slide-${slideDir.value}`)
 
 const current = computed(() => props.cards[currentIndex.value] || props.cards[0] || null)
+const typeLabel = computed(() => {
+  const type = current.value?.question_type?.trim() || '题目'
+  return /^(单选|多选|判断|填空|简答|计算|论述|听力|阅读)$/.test(type) ? type + '题' : type
+})
 
 const stateOf = (card: QuizCard): QuizAnswerState => {
   if (!local[card.uid]) {
@@ -239,12 +266,21 @@ const masteryText = (value?: number) => masteryLabel(value)
 const kindOf = (card: QuizCard) => quizKind(card.question_type, card.options)
 const optionsOf = (card: QuizCard) => parseOptions(card.options)
 
-const currentOptions = computed<Array<QuizOption & { correct?: boolean }>>(() => {
+const currentOptions = computed(() => {
   const card = current.value
   if (!card || kindOf(card) === 'fill') return []
-  if (isBrowse.value) return browseOptions(card)
   const options = optionsOf(card)
-  return options.length || kindOf(card) !== 'judgement' ? options : judgementChoices
+  const choices = !options.length && kindOf(card) === 'judgement' ? judgementChoices : options
+  const attempt = isBrowse.value ? undefined : stateOf(card)
+  const reveal = isBrowse.value ? showAnswer.value : attempt?.submitted
+  const expected = reveal ? resolveAnswerKeys(card.answer, card.options, card.question_type) : []
+  return choices.map(option => {
+    const key = option.key || option.text
+    const picked = attempt?.selected.includes(key) ?? false
+    const correct = expected.includes(key)
+    const wrong = picked && attempt?.submitted && expected.length > 0 && !correct
+    return { ...option, state: { 'is-static': isBrowse.value, picked, correct, wrong } }
+  })
 })
 
 const quoteOption = (card: QuizCard, option: QuizOption) => {
@@ -252,37 +288,6 @@ const quoteOption = (card: QuizCard, option: QuizOption) => {
     stepId: props.stepId, uid: card.uid, question_id: card.question_id,
     question: card.question, key: option.key, text: option.text,
   })
-}
-
-const optionClass = (card: QuizCard, key: string) => {
-  const state = stateOf(card)
-  const picked = state.selected.includes(key)
-  if (!state.submitted) return { picked }
-  const expected = resolveAnswerKeys(card.answer, card.options, card.question_type)
-  const isRight = expected.includes(key)
-  return {
-    picked,
-    correct: isRight,
-    wrong: picked && !isRight,
-  }
-}
-
-const browseOptions = (card: QuizCard) => {
-  const expected = resolveAnswerKeys(card.answer, card.options, card.question_type)
-  const options = optionsOf(card)
-  if (options.length) {
-    return options.map((option) => ({
-      ...option,
-      correct: expected.includes(option.key || option.text),
-    }))
-  }
-  if (kindOf(card) === 'judgement') {
-    return judgementChoices.map((choice) => ({
-      ...choice,
-      correct: expected.includes(choice.key),
-    }))
-  }
-  return []
 }
 
 const goTo = (index: number) => {
@@ -345,25 +350,37 @@ const submitCard = async (card: QuizCard) => {
   }
 }
 
-const dotClass = (card: QuizCard, index: number) => {
+const questionStatus = (index: number) => {
+  const card = props.cards[index]
   const state = stateOf(card)
-  return {
-    'is-current': index === currentIndex.value,
-    'is-done': state.submitted,
-    'is-ok': state.submitted && state.correct,
-    'is-bad': state.submitted && state.correct === false,
-  }
+  if (!state.submitted) return 'pending'
+  if (!card.answer?.trim() || state.correct == null) return 'answered'
+  return state.correct ? 'correct' : 'wrong'
 }
 </script>
 
 <style scoped>
 .agent-quiz {
+  --line: var(--quiz-line, color-mix(in srgb, var(--text-primary) 8%, transparent));
+  --wash: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  --muted: var(--text-tertiary);
+  --right: #188252;
+  --wrong: #bd403d;
+  --quiz-nav-height: 58px;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
   gap: 10px;
   margin: 8px 0 12px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .agent-quiz {
+  --right: #5bd49b;
+  --wrong: #ff8886;
 }
 
 .agent-quiz.is-pane {
@@ -371,165 +388,204 @@ const dotClass = (card: QuizCard, index: number) => {
   min-height: 0;
   height: 100%;
   margin: 0;
-  padding: 0;
   gap: 0;
+}
+
+button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled { cursor: default; }
+button:focus-visible {
+  outline: 2px solid var(--muted);
+  outline-offset: 1px;
 }
 
 .quiz-stage {
   min-height: 0;
   flex: 1;
-  overflow: auto;
-  scrollbar-width: none;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 
-.quiz-stage::-webkit-scrollbar {
-  display: none;
-}
-
-.agent-quiz.is-pane .quiz-stage {
-  padding: 16px 16px 8px;
-}
+.quiz-stage::-webkit-scrollbar { width: 5px; }
+.quiz-stage::-webkit-scrollbar-track { background: transparent; }
+.quiz-stage::-webkit-scrollbar-thumb { background: var(--custom-scrollbar-thumb); border-radius: 4px; }
+.quiz-stage::-webkit-scrollbar-thumb:hover { background: var(--custom-scrollbar-thumb-hover); }
 
 .quiz-card {
   padding: 12px 14px;
 }
 
+.is-pane .quiz-card {
+  padding: 16px var(--quiz-inset, 18px) 12px;
+}
+
 .quiz-top {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
+  min-height: 28px;
+  gap: 8px;
+  margin-bottom: 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
-.quiz-index,
-.quiz-type,
-.quiz-id,
-.quiz-count {
+.quiz-top:has(.quiz-answer-toggle) { margin-inline-end: -6px; }
+
+.quiz-type {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--wash);
   font-size: 11px;
-  line-height: 1;
-  color: var(--text-secondary, #718096);
+  color: color-mix(in srgb, var(--text-primary) 72%, transparent);
 }
 
-.quiz-count {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
+.quiz-count, .quiz-answer-toggle {
+  margin-inline-start: auto;
 }
 
-.quiz-index {
-  width: 18px;
-  height: 18px;
+.quiz-answer-toggle {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 8%, transparent);
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 6px;
+  white-space: nowrap;
+  user-select: none;
 }
 
 .quiz-stem {
-  font-size: 14px;
-  line-height: 1.55;
-  color: var(--text-primary, #2d3748);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.6;
   white-space: pre-wrap;
+  text-wrap: pretty;
 }
 
 .quiz-options {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .quiz-option-row {
   position: relative;
 }
 
-.quiz-option-quote {
-  position: absolute;
-  inset-inline-end: 5px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-secondary, #718096);
-  cursor: pointer;
-}
-
-.quiz-option-quote:hover,
-.quiz-option-quote:focus-visible {
-  color: var(--text-primary);
-  background: var(--hover-bg, rgba(0, 0, 0, .06));
-}
-
 .quiz-option {
   display: flex;
   align-items: center;
-  gap: 8px;
-  /* 浏览用 div，作答用 button，两种模式都要把引用按钮的留白算在行宽内。 */
-  box-sizing: border-box;
+  gap: 10px;
   width: 100%;
-  border: none;
-  border-radius: 8px;
-  padding: 8px 38px 8px 10px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 6%, transparent);
-  color: var(--text-primary, #2d3748);
-  text-align: left;
-  cursor: pointer;
-}
-
-.quiz-option.is-static {
-  cursor: default;
-}
-
-.quiz-option:hover:not(:disabled):not(.is-static) {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 9%, transparent);
-}
-
-.quiz-option:active:not(:disabled) {
-  transform: scale(0.985);
-}
-
-.quiz-option.picked,
-.quiz-option.wrong {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 12%, transparent);
-}
-
-.quiz-option.correct {
-  background: color-mix(in srgb, #16a34a 16%, transparent);
-}
-
-.quiz-option:disabled {
-  cursor: default;
+  min-height: 46px;
+  box-sizing: border-box;
+  padding: 10px 38px 10px 11px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: start;
 }
 
 .quiz-opt-key {
-  flex: 0 0 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--wash);
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary, #718096);
+  font-weight: 500;
+  line-height: 1;
 }
 
 .quiz-opt-text {
-  flex: 1;
   min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
   text-wrap: pretty;
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.55;
 }
+
+.quiz-option.picked { --accent: var(--text-primary); }
+.quiz-option.correct { --accent: var(--right); }
+.quiz-option.wrong { --accent: var(--wrong); }
+
+.quiz-option:is(.picked, .correct, .wrong) {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 21%, transparent);
+}
+
+.quiz-option:is(.picked, .correct, .wrong) .quiz-opt-key {
+  color: var(--bg-secondary);
+  background: var(--accent);
+}
+
+.quiz-verdict {
+  display: grid;
+  position: absolute;
+  inset-inline-end: 38px;
+  pointer-events: none;
+  place-items: center;
+  color: var(--accent);
+}
+
+.quiz-verdict svg { stroke-width: 2.5; }
+
+.quiz-option-quote {
+  position: absolute;
+  inset-inline-end: 6px;
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .quiz-option-quote { opacity: 0; }
+  .quiz-option-row:is(:hover, :has(:focus-visible)) .quiz-option-quote { opacity: 1; }
+  .quiz-verdict { inset-inline-end: 12px; }
+  .quiz-option-row:is(:hover, :has(:focus-visible)) .quiz-verdict { opacity: 0; }
+  .quiz-option-quote:hover, .quiz-answer-toggle:hover, .quiz-nav-btn:enabled:hover {
+    background: var(--wash);
+    color: var(--text-primary);
+  }
+  .quiz-option:enabled:hover:not(.picked) { background: var(--wash); }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .quiz-option { padding-inline-end: 60px; }
+}
+
+.quiz-option-quote:focus-visible { opacity: 1; }
 
 .quiz-fill {
   display: flex;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 14px;
 }
+
+.quiz-fill .quiz-fill-answer { flex: 1; min-width: 0; margin-top: 0; }
 
 .quiz-input {
   flex: 1;
+  min-width: 0;
   border: 1px solid color-mix(in srgb, var(--text-primary, #2d3748) 10%, transparent);
   border-radius: 8px;
   padding: 8px 10px;
@@ -539,20 +595,15 @@ const dotClass = (card: QuizCard, index: number) => {
   font-size: 13px;
 }
 
-.quiz-submit {
-  align-self: flex-start;
-  margin-top: 10px;
-  border: none;
-  border-radius: 8px;
-  padding: 6px 12px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 8%, transparent);
-  color: var(--text-primary, #2d3748);
-  font-size: 12px;
-  cursor: pointer;
-}
+.quiz-input:focus { outline: 1px solid var(--line); outline-offset: -1px; }
+.quiz-fill .quiz-submit { align-self: stretch; margin-top: 0; }
 
-.quiz-submit:active:not(:disabled) {
-  transform: scale(0.97);
+.quiz-submit {
+  margin-top: 14px;
+  padding: 7px 15px;
+  background: var(--text-primary);
+  color: var(--bg-secondary);
+  font-size: 13px;
 }
 
 .quiz-submit:disabled {
@@ -563,34 +614,30 @@ const dotClass = (card: QuizCard, index: number) => {
 .quiz-result {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 10px;
-  font-size: 12px;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .quiz-result.is-ok {
-  color: #15803d;
+  color: var(--right);
 }
 
 .quiz-result.is-bad {
-  color: #b91c1c;
+  color: var(--wrong);
 }
 
 .quiz-result-answer {
-  color: var(--text-secondary, #718096);
+  color: var(--muted);
 }
 
 .quiz-text-action {
-  align-self: flex-start;
-  margin-top: 8px;
-  padding: 4px 9px;
-  border: 0;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 7%, transparent);
-  color: var(--text-primary, #2d3748);
-  font: inherit;
+  margin-top: 10px;
+  padding: 6px 10px;
+  background: var(--wash);
   font-size: 12px;
-  cursor: pointer;
 }
 
 .quiz-text-action:hover:not(:disabled) {
@@ -602,126 +649,89 @@ const dotClass = (card: QuizCard, index: number) => {
   cursor: default;
 }
 
-.quiz-explain,
-.quiz-fill-answer {
-  margin-top: 8px;
+.quiz-explain, .quiz-fill-answer {
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--wash);
+  border-radius: 10px;
   font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-secondary, #4a5568);
+  line-height: 1.65;
   white-space: pre-wrap;
 }
 
+.quiz-caption {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .quiz-nav {
-  flex-shrink: 0;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  grid-template-rows: 3px 32px;
+  row-gap: 9px;
   align-items: center;
-  gap: 10px;
-  padding: 10px 16px 14px;
+  flex: none;
+  height: var(--quiz-nav-height);
+  box-sizing: border-box;
+  padding-inline: var(--quiz-inset, 14px);
+  font-size: 13px;
+  line-height: 1.35;
+  user-select: none;
+}
+
+.quiz-progress {
+  grid-column: 1 / -1;
+  height: 3px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--line);
+}
+.quiz-progress span {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  background: #ecaa32;
 }
 
 .quiz-nav-btn {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 6%, transparent);
-  color: var(--text-primary, #2d3748);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.quiz-nav-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 10%, transparent);
-}
-
-.quiz-nav-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.quiz-nav-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.quiz-dots {
-  flex: 1;
-  min-width: 0;
   display: flex;
-  justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  white-space: nowrap;
+  height: 32px;
+  padding: 0 8px;
 }
 
-.quiz-dot {
-  width: 7px;
-  height: 7px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 16%, transparent);
-  cursor: pointer;
+.quiz-nav-btn:first-of-type { justify-self: start; margin-inline-start: -8px; }
+.quiz-nav-btn:last-of-type { justify-self: end; margin-inline-end: -8px; }
+.quiz-nav-btn:disabled { opacity: .32; }
+
+@container (max-width: 315px) {
+  .quiz-option { gap: 8px; padding-inline-start: 9px; }
+  .quiz-opt-text { text-wrap: balance; }
+  .quiz-option-quote { right: 4px; }
+  .quiz-stem { font-size: 14px; }
 }
 
-.quiz-dot.is-current {
-  width: 16px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary, #2d3748) 55%, transparent);
-}
-
-.quiz-dot.is-done {
-  background: color-mix(in srgb, #3b82f6 55%, transparent);
-}
-
-.quiz-dot.is-ok {
-  background: #16a34a;
-}
-
-.quiz-dot.is-bad {
-  background: #dc2626;
-}
-
-.quiz-dot.is-current.is-ok,
-.quiz-dot.is-current.is-bad,
-.quiz-dot.is-current.is-done {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-primary, #2d3748) 10%, transparent);
-}
-
-.quiz-slide-next-enter-active,
-.quiz-slide-next-leave-active,
-.quiz-slide-prev-enter-active,
-.quiz-slide-prev-leave-active {
-  transition:
-    transform 240ms cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 180ms ease;
-}
-
-.quiz-slide-next-enter-from {
-  transform: translateX(18px);
-  opacity: 0;
-}
-
-.quiz-slide-next-leave-to {
-  transform: translateX(-14px);
-  opacity: 0;
-}
-
-.quiz-slide-prev-enter-from {
-  transform: translateX(-18px);
-  opacity: 0;
-}
-
-.quiz-slide-prev-leave-to {
-  transform: translateX(14px);
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .quiz-slide-next-enter-active,
-  .quiz-slide-next-leave-active,
-  .quiz-slide-prev-enter-active,
-  .quiz-slide-prev-leave-active {
-    transition: none;
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .quiz-slide-next-enter-active, .quiz-slide-prev-enter-active {
+    transition: transform 150ms cubic-bezier(.22, .68, .2, 1), opacity 110ms ease-out;
   }
+  .quiz-slide-next-leave-active, .quiz-slide-prev-leave-active { transition: opacity 75ms ease-out; }
+  .quiz-slide-next-enter-from { transform: translateX(8px); opacity: 0; }
+  .quiz-slide-prev-enter-from { transform: translateX(-8px); opacity: 0; }
+  .quiz-slide-next-leave-to, .quiz-slide-prev-leave-to { opacity: 0; }
+
+  .quiz-option-quote, .quiz-verdict { transition: opacity 120ms ease-out; }
+  .quiz-progress span { transition: transform 150ms ease-out; }
+  button:enabled:active:not(:focus-visible) { transform: scale(.98); }
+}
+
+@media (forced-colors: active) {
+  .quiz-option { border: 1px solid CanvasText; }
+  .quiz-option.picked .quiz-opt-key { outline: 2px solid Highlight; }
+  .quiz-verdict { color: CanvasText; }
 }
 </style>

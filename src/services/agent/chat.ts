@@ -2,6 +2,7 @@
 export type {
   AgentChatAttachment,
   AgentChatMessage,
+  AgentChatQuote,
   AgentChatSession,
   AgentContextSummary,
   AgentContextUsage,

@@ -25,8 +25,13 @@ const clean = (value: string) => redactText(value)
   .replace(/[\w.+-]+@[\w.-]+\.\w+|\d{11,}|(?:sk-|ghp_)[\w-]{10,}/gi, '')
   .replace(/\s+/g, ' ').trim()
 
+function topicText(message: AgentChatMessage) {
+  const first = message.quotes?.[0] ?? message.quizOptionQuotes?.[0]
+  return String(message.content || (typeof first === 'string' ? first : first?.question) || '')
+}
+
 export function titleTopic(message: AgentChatMessage) {
-  const raw = String(message.content || message.quizOptionQuotes?.[0]?.question || '')
+  const raw = topicText(message)
   const text = clean(parseMessageParts(raw.slice(0, 2000))
     .map(part => part.type === 'folder' ? part.folderName : part.text).join(''))
   const files = (message.attachments || [])
@@ -72,7 +77,7 @@ export function restoreChatTitle(session: AgentChatSession) {
     return
   }
   if (first?.role !== 'user' || first.kind) return
-  const text = String(first.content || first.quizOptionQuotes?.[0]?.question || '')
+  const text = topicText(first)
   const current = session.title
   if (!session.titleSource && current && current !== '新对话' && current !== text.slice(0, 24) && current !== text.slice(0, 40)
     && !first.attachments?.some(item => item?.fileName === current || item?.folderPath === current)) return
