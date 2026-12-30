@@ -132,22 +132,17 @@
                         <button
                           v-if="block.type === 'step' && block.groupHead"
                           class="activity-line is-group-toggle"
-                          :class="{ 'is-failed': block.groupHead.failed }"
                           type="button"
+                          :aria-description="block.groupHead.failed ? '可展开查看未成功的步骤' : undefined"
                           :aria-expanded="toolGroupStates.get(block.groupHead.key) ?? false"
                           :aria-controls="`${toolPanelId}-${block.key}`"
                           @pointerdown.left="preparePanel($event, toolGroupStates, block.groupHead.key)"
                           @click="togglePanel($event, toolGroupStates, block.groupHead.key)"
                         >
-                          <span class="activity-icon" aria-hidden="true">
-                            <Icon icon="lucide:wrench" width="14" height="14" />
+                          <span v-if="block.groupHead.activeStep && !toolGroupStates.get(block.groupHead.key)" class="activity-text is-live">
+                            {{ activeToolLabel(block.groupHead.activeStep) }}
                           </span>
-                          <span class="activity-text" :class="{ 'is-live': block.groupHead.running }">
-                            {{ block.groupHead.running ? '正在执行工具' : '工具调用' }}
-                          </span>
-                          <span class="activity-group-count">
-                            {{ block.groupHead.entries.length }} 次调用<template v-if="block.groupHead.failed"> · {{ block.groupHead.failed }} 次失败</template>
-                          </span>
+                          <span v-else class="activity-text">{{ activitySummary(block.groupHead) }}</span>
                           <Icon class="search-results-chevron" icon="lucide:chevron-right" width="14" height="14" aria-hidden="true" />
                         </button>
                         <div
@@ -159,29 +154,37 @@
                           <div :class="{ 'tool-group-content': block.groupHead }">
                             <template v-if="!block.groupHead || toolGroupStates.has(block.groupHead.key)">
                               <div
-                                v-for="{ key, step, message: stepMessage } in block.groupHead?.entries ?? [block]"
+                                v-for="{ key, step, message: stepMessage, quiz } in block.groupHead?.entries ?? [block]"
                                 :key="key"
                                 class="activity-entry"
                                 :class="{ 'is-group-child': block.groupHead }"
                               >
                                 <component
-                                  :is="step.name === 'web_search' && step.status === 'done' ? 'button' : 'div'"
+                                  v-if="step.name !== 'present_quiz' || !quiz"
+                                  :is="canExpandStep(step) ? 'button' : 'div'"
                                   class="activity-line"
                                   :class="`is-${step.status}`"
-                                  :type="step.name === 'web_search' && step.status === 'done' ? 'button' : undefined"
-                                  :aria-expanded="step.name === 'web_search' && step.status === 'done' ? expandedSearchSteps.has(step.id) : undefined"
-                                  @click="step.name === 'web_search' && step.status === 'done' && toggleSearchResults(step.id)"
+                                  :type="canExpandStep(step) ? 'button' : undefined"
+                                  :aria-expanded="canExpandStep(step) ? stepPanelStates.get(key) ?? false : undefined"
+                                  :aria-controls="canExpandStep(step) ? `${stepPanelId}-${key}` : undefined"
+                                  @click="canExpandStep(step) && togglePanel($event, stepPanelStates, key)"
                                 >
-                                  <span class="activity-icon" aria-hidden="true" title="工具调用">
+                                  <span v-if="step.status === 'failed'" class="activity-icon" role="img" aria-label="步骤未成功">
+                                    <Icon icon="lucide:x" width="14" height="14" />
+                                  </span>
+                                  <span v-else class="activity-icon" aria-hidden="true">
                                     <Icon :icon="activityIconName(step.name)" width="14" height="14" />
                                   </span>
                                   <span
                                     class="activity-text"
-                                    :class="{ 'is-live': step.status === 'running', 'is-url': /https?:\/\//i.test(step.label) }"
+                                    :class="{
+                                      'is-live': step.status === 'running' && (!block.groupHead || toolGroupStates.get(block.groupHead.key)),
+                                      'is-url': /https?:\/\//i.test(step.label),
+                                    }"
                                     :title="block.groupHead || /https?:\/\//i.test(step.label) ? activityStepLabel(step) : undefined"
                                   >{{ activityStepLabel(step) }}</span>
                                   <Icon
-                                    v-if="step.name === 'web_search' && step.status === 'done'"
+                                    v-if="canExpandStep(step)"
                                     class="search-results-chevron"
                                     icon="lucide:chevron-right"
                                     width="14"
@@ -189,10 +192,15 @@
                                     aria-hidden="true"
                                   />
                                 </component>
-                                <p v-if="step.status === 'failed' && step.detail" class="activity-detail">{{ step.detail }}</p>
-
-                                <div v-if="step.name === 'web_search' && step.status === 'done' && expandedSearchSteps.has(step.id)" class="search-results-block">
-                                  <div class="search-results-content" @wheel="onSearchResultsWheel">
+                                <div
+                                  v-if="canExpandStep(step)"
+                                  :id="`${stepPanelId}-${key}`"
+                                  class="step-panel disclosure-panel"
+                                  :class="{ 'is-open': stepPanelStates.get(key) }"
+                                  :inert="!stepPanelStates.get(key) || undefined"
+                                >
+                                  <p v-if="step.status === 'failed' && stepPanelStates.has(key)" class="activity-detail">{{ step.detail }}</p>
+                                  <div v-if="step.status === 'done' && stepPanelStates.has(key)" class="search-results-block" @wheel="onSearchResultsWheel">
                                     <TransitionGroup name="search-result-item" tag="div" class="search-results-list">
                                       <button
                                         v-for="item in searchResultsFor(step)"
@@ -222,23 +230,13 @@
                                   </div>
                                 </div>
 
-                                <div
-                                  v-if="isQuizStep(step)"
-                                  class="write-block is-quiz"
-                                  :class="{ 'is-open': isQuizOpen(stepMessage.id, step.id) }"
-                                >
-                                  <button class="write-head" type="button" @click="toggleQuiz(stepMessage.id, step.id)">
-                                    <span class="write-file">
-                                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                        <circle cx="12" cy="12" r="9" />
-                                        <path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.25c-.7.4-1.1.9-1.1 1.75" />
-                                        <path d="M12 17h.01" />
-                                      </svg>
-                                      <span class="write-file-name">{{ quizTitleFor(step) }}</span>
-                                    </span>
-                                    <span class="write-stat">{{ quizStatFor(stepMessage, step.id, quizCardsFor(step), isBrowseQuizStep(step)) }}</span>
-                                  </button>
-                                </div>
+                                <AgentQuizCard
+                                  v-if="quiz"
+                                  :title="quizTitleFor(step)"
+                                  :meta="quizCardMeta(stepMessage, step.id, quiz, isBrowseQuizStep(step))"
+                                  :open="isQuizOpen(stepMessage.id, step.id)"
+                                  @click="toggleQuiz(stepMessage.id, step.id)"
+                                />
 
                                 <div
                                   v-if="step.name === 'save_questions' && step.preview?.length"
@@ -327,38 +325,22 @@
                   </div>
                 </div>
 
-                <div
+                <AgentQuizCard
                   v-for="homework in homeworkByMessage.get(message.id)"
                   :key="homework.assignmentId"
-                  class="write-block is-quiz"
-                  :class="{ 'is-open': openedQuizKey === homeworkPaneKey(homework.assignmentId) }"
-                >
-                  <button class="write-head" type="button" @click="openHomeworkPane(homework.assignmentId)">
-                    <span class="write-file">
-                      <Icon icon="lucide:list-checks" width="14" height="14" aria-hidden="true" />
-                      <span class="write-file-name">{{ homework.title || '课程作业' }}</span>
-                    </span>
-                    <span class="write-stat">{{ homework.total }} 题</span>
-                  </button>
-                </div>
+                  :title="homework.title || '课程作业'"
+                  :meta="`共 ${homework.total} 题`"
+                  :open="openedQuizKey === homeworkPaneKey(homework.assignmentId)"
+                  @click="openHomeworkPane(homework.assignmentId)"
+                />
 
-                <div
+                <AgentQuizCard
                   v-if="fallbackQuizCards(message).length"
-                  class="write-block is-quiz"
-                  :class="{ 'is-open': isQuizOpen(message.id, `${message.id}-md`) }"
-                >
-                  <button class="write-head" type="button" @click="toggleQuiz(message.id, `${message.id}-md`)">
-                    <span class="write-file">
-                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="9" />
-                        <path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.25c-.7.4-1.1.9-1.1 1.75" />
-                        <path d="M12 17h.01" />
-                      </svg>
-                      <span class="write-file-name">{{ quizTitleFor(undefined, `${message.id}-md`) }}</span>
-                    </span>
-                    <span class="write-stat">{{ quizStatFor(message, `${message.id}-md`, fallbackQuizCards(message)) }}</span>
-                  </button>
-                </div>
+                  :title="quizTitleFor(undefined, `${message.id}-md`)"
+                  :meta="quizCardMeta(message, `${message.id}-md`, fallbackQuizCards(message))"
+                  :open="isQuizOpen(message.id, `${message.id}-md`)"
+                  @click="toggleQuiz(message.id, `${message.id}-md`)"
+                />
 
                 <AgentImportTemplateOffer
                   v-for="offer in message.importTemplateOffers || []" :key="offer.id"
@@ -370,13 +352,11 @@
                   :request="loginRequest"
                   @contextmenu.stop
                 />
-                <div v-else-if="message.status === 'streaming' && waitingForWebsiteVerification" class="assistant-thinking" role="status">
+                <div v-else-if="message.status === 'streaming' && waitingForWebsiteVerification" class="assistant-notice" role="status">
                   请在浏览器完成验证码并点击登录，登录成功后会自动继续。
                 </div>
-                <div v-else-if="message.status === 'streaming' && !message.awaitingVideo && message.run?.status !== 'waiting_user' && activeModelRequests.has(message.id)" class="assistant-thinking" role="status">
-                  正在调用模型<template v-if="activeModelRequests.get(message.id)"> · {{ activeModelRequests.get(message.id) }}</template>
-                </div>
-                <div v-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-thinking" role="status">正在监控视频，等待完成后继续任务</div>
+                <div v-else-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-notice" role="status">正在监控视频，等待完成后继续任务</div>
+                <AgentThinking v-else-if="waitingForReply(message)" />
                 <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
                 <div v-if="message.status === 'done' && message.taskOutcome === 'incomplete'" class="chat-stopped" role="status">任务未全部完成，可继续处理</div>
                 <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'steer' ? '已按补充要求调整任务' : message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
@@ -423,13 +403,16 @@ import type { AgentChatMessage } from '../../services/agent/chat'
 import { themeState } from '../../composables/useTheme'
 
 import { activityIconName } from '../../utils/ui/agentIcons'
+import { activeToolLabel, activitySummary } from './activitySummary'
 import type { HomeworkProgress } from '../../services/agent/homeworkProgress'
 import type { ImportTaskStep } from '../../services/app/importTasks'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
 import { parseOptions } from '../../utils/question/quizPractice'
 import UnifiedContextMenu from '../../components/ui/UnifiedContextMenu.vue'
 import AgentChatError from './AgentChatError.vue'
+import AgentThinking from './AgentThinking.vue'
 import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
+import AgentQuizCard from './AgentQuizCard.vue'
 import AgentQuizReview from './AgentQuizReview.vue'
 import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
 import {
@@ -439,10 +422,8 @@ import {
   searchResultsFor,
   isBrowseQuizStep,
   isCompletedTask,
-  isQuizStep,
-  quizCardsFor,
   quizReviewsFor,
-  quizStatFor,
+  quizCardMeta,
   quizTitleFor,
   reasoningLabel,
   taskElapsedLabel,
@@ -513,23 +494,35 @@ const openSearchResult = async (url: string) => {
   }
 }
 
-const activityStepLabel = (step: ImportTaskStep) =>
-  step.name === 'web_search' ? `正在搜索 ${searchQueryFor(step) || '网页资料'}` : step.label
+const activityStepLabel = (step: ImportTaskStep) => {
+  if (step.name !== 'web_search') return step.label
+  if (step.status === 'failed') return '搜索失败'
+  return `${step.status === 'running' ? '正在搜索' : '搜索了'} ${searchQueryFor(step) || '网页资料'}`
+}
 
-const expandedSearchSteps = ref(new Set<string>())
+const canExpandStep = (step: ImportTaskStep) =>
+  (step.name === 'web_search' && step.status === 'done')
+  || (step.status === 'failed' && Boolean(step.detail && step.detail !== step.label))
+const stepPanelStates = ref(new Map<string, boolean>())
+const stepPanelId = useId()
 const toolGroupStates = ref(new Map<string, boolean>())
 const processStates = ref(new Map<string, boolean>())
 const toolPanelId = useId()
 const processPanelId = useId()
 const hasTurnError = (message: AgentChatMessage) => Boolean(message.error
   && !(message.kind === 'tool' && message.steps.some(step => step.detail === message.error)))
+// 请求会持续到整个流结束。正文开始输出后，只有下一轮请求才需要再次显示等待状态。
+const waitingForReply = (message: AgentChatMessage) =>
+  message.status === 'streaming' && message.waiting !== false && activeModelRequests.has(message.id)
+  && (!message.run || message.run.status === 'running' || message.run.status === 'preparing')
+  && !message.steps.some(step => step.status === 'running')
 const hasTurnFooter = (message: AgentChatMessage) => Boolean(
   hasTurnError(message)
   || message.importTemplateOffers?.length || homeworkByMessage.value.has(message.id)
   || (message.content.trim() && fallbackQuizCards(message).length)
   || (message.status === 'done' && (message.taskOutcome === 'blocked' || message.taskOutcome === 'incomplete'))
-  || (message.status === 'streaming' && (loginRequest.value || waitingForWebsiteVerification.value || message.awaitingVideo
-    || (message.run?.status !== 'waiting_user' && activeModelRequests.has(message.id))))
+  || (message.status === 'streaming' && (loginRequest.value || waitingForWebsiteVerification.value || message.awaitingVideo))
+  || waitingForReply(message)
 )
 const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || [], hasTurnFooter)
   .map(({ message, timeline, receipt }) => ({
@@ -546,7 +539,7 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
     const progress = [], reply = []
     for (const block of timeline) {
       const inProcess = block.type === 'text' ? block.process
-        : !(isQuizStep(block.step) || (block.step.name === 'save_questions' && block.step.preview?.length))
+        : !(block.quiz || (block.step.name === 'save_questions' && block.step.preview?.length))
       if (inProcess) progress.push(block)
       else reply.push(block)
     }
@@ -589,14 +582,6 @@ const onSearchResultsWheel = (event: WheelEvent) => {
   if (list.scrollLeft !== before) { event.preventDefault(); event.stopPropagation() }
 }
 
-const toggleSearchResults = (stepId: string) => {
-  if (selectedChatText()) return
-  const next = new Set(expandedSearchSteps.value)
-  if (next.has(stepId)) next.delete(stepId)
-  else next.add(stepId)
-  expandedSearchSteps.value = next
-}
-
 const faviconUrlFor = (url: string) => {
   try {
     return `${new URL(url).origin}/favicon.ico`
@@ -616,7 +601,13 @@ const { threadRef, threadBarRef, threadThumbRef, threadScroll, selectedChatText,
     const last = activeChat.value?.messages.at(-1)
     return last ? `${activeChat.value?.messages.length}:${last.id}:${last.content.length}:${last.steps.length}:${last.status}` : '0'
   },
-  onReset: () => { processStates.value.clear(); toolGroupStates.value.clear(); expandedReasoning.value.clear(); openedWriteStepId.value = null },
+  onReset: () => {
+    processStates.value.clear()
+    toolGroupStates.value.clear()
+    stepPanelStates.value.clear()
+    expandedReasoning.value.clear()
+    openedWriteStepId.value = null
+  },
   onQuote: text => emit('quote', text), onAsk: text => emit('ask', text),
   onHideComposerMenu: () => emit('hide-composer-menu'),
 })
@@ -1002,17 +993,12 @@ button.activity-line.is-group-toggle {
 }
 
 .is-group-toggle .activity-text {
-  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.activity-group-count {
-  flex: none;
-  color: var(--assistant-meta-color);
-  font-size: 12px;
-  line-height: var(--activity-line-height, 1.6);
-  white-space: nowrap;
-}
+.step-panel { --panel-gap: 6px; }
 
 .search-results-chevron {
   flex: 0 0 auto;
@@ -1072,7 +1058,7 @@ button:focus-visible .search-results-chevron {
 }
 
 .search-results-block {
-  margin: 2px 0 4px 24px;
+  margin-inline-start: 24px;
   max-width: min(640px, calc(100% - 24px));
 }
 
@@ -1236,16 +1222,13 @@ button:focus-visible .search-results-chevron {
   white-space: nowrap;
 }
 
-.activity-line.is-failed .activity-text {
-  color: var(--color-warning, #c2410c);
-}
-
 .activity-detail {
   margin: 0 0 0 24px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-warning, #c2410c);
+  color: var(--assistant-meta-color);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .assistant-text :deep(.table-node__loading) {
@@ -1452,10 +1435,6 @@ button:focus-visible .search-results-chevron {
   max-height: none;
 }
 
-.activity-text.is-live {
-  animation: chat-think-pulse 1.2s ease-in-out infinite;
-}
-
 .assistant-reasoning {
   margin: 0 0 6px;
   color: var(--assistant-meta-color);
@@ -1502,11 +1481,10 @@ button:focus-visible .search-results-chevron {
   user-select: text;
 }
 
-.assistant-thinking {
+.assistant-notice {
   font-size: 13px;
   line-height: 1.7;
   color: var(--assistant-meta-color);
-  animation: chat-think-pulse 1.2s ease-in-out infinite;
 }
 
 .study-eval-note {
@@ -1522,7 +1500,6 @@ button:focus-visible .search-results-chevron {
 
 .study-eval-note.is-running {
   color: var(--text-secondary, #718096);
-  animation: chat-think-pulse 1.2s ease-in-out infinite;
 }
 
 .study-eval-note.is-failed,
@@ -1544,14 +1521,6 @@ button:focus-visible .search-results-chevron {
 
 .write-block.is-open {
   border-color: color-mix(in srgb, var(--color-success, #16a34a) 35%, var(--border-primary, #e2e8f0));
-}
-
-.write-block.is-quiz.is-open {
-  border-color: color-mix(in srgb, var(--color-primary, #3b82f6) 35%, var(--border-primary, #e2e8f0));
-}
-
-.write-block.is-quiz .write-stat {
-  color: var(--color-primary, #2563eb);
 }
 
 .write-head {
@@ -1584,13 +1553,6 @@ button:focus-visible .search-results-chevron {
 
 .write-file svg {
   flex-shrink: 0;
-}
-
-.write-file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .write-stat {
@@ -1887,8 +1849,15 @@ button:focus-visible .search-results-chevron {
   border-color: color-mix(in srgb, var(--border-primary, #3d3d3f) 88%, transparent);
 }
 
-@keyframes chat-think-pulse {
-  0%, 100% { opacity: 0.72; }
-  50% { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .activity-text.is-live,
+  .study-eval-note.is-running {
+    animation: chat-think-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes chat-think-pulse {
+    0%, 100% { opacity: 0.72; }
+    50% { opacity: 1; }
+  }
 }
 </style>

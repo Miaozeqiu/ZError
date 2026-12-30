@@ -75,15 +75,16 @@ export const isBrowseQuizStep = (step?: ImportTaskStep) =>
   || step?.name === 'save_campus_questions'
   || step?.name === 'update_campus_question'
 
-export const isQuizStep = (step: ImportTaskStep) =>
-  (step.name === 'present_quiz' || isBrowseQuizStep(step))
-  && step.status === 'done'
-  && quizCardsFor(step).length > 0
+const displayedQuiz = (step: ImportTaskStep) => {
+  if (step.status !== 'done' || !(step.name === 'present_quiz' || isBrowseQuizStep(step))) return
+  const cards = quizCardsFor(step)
+  return cards.length ? cards : undefined
+}
+
+export const isQuizStep = (step: ImportTaskStep) => Boolean(displayedQuiz(step))
 
 export const stepQuizCards = (message: AgentChatMessage) =>
-  (message.steps || [])
-    .filter((step) => isQuizStep(step))
-    .flatMap((step) => quizCardsFor(step))
+  (message.steps || []).flatMap(step => displayedQuiz(step) ?? [])
 
 const displayAssistantText = (content: string) => {
   const dumped = parseMarkdownQuizzes(content)
@@ -105,8 +106,8 @@ export const typeTagKind = (type?: string) => {
 export const visibleSteps = (steps: ImportTaskStep[]) =>
   steps.filter(step => step.name !== 'evaluate_study_progress')
 
-type ToolActivityEntry = { key: string; message: AgentChatMessage; step: ImportTaskStep }
-type ToolActivityGroup = { key: string; entries: ToolActivityEntry[]; failed: number; running: boolean }
+type ToolActivityEntry = { key: string; message: AgentChatMessage; step: ImportTaskStep; quiz?: QuizCard[] }
+type ToolActivityGroup = { key: string; entries: ToolActivityEntry[]; failed: number; activeStep?: ImportTaskStep }
 type ToolActivityBlock = ToolActivityEntry & { type: 'step'; group?: ToolActivityGroup; groupHead?: ToolActivityGroup }
 
 export type AssistantTimelineBlock =
@@ -136,7 +137,7 @@ export const assistantTimeline = (message: AgentChatMessage): AssistantTimelineB
     if (reply) blocks.push({ type: 'text', key: `${message.id}-reply`, content: displayAssistantText(reply.content) })
   }
   const appendStep = (step: ImportTaskStep) => {
-    blocks.push({ type: 'step', key: `${message.id}-${step.id}`, message, step })
+    blocks.push({ type: 'step', key: `${message.id}-${step.id}`, message, step, quiz: displayedQuiz(step) })
   }
   const hasAnchors = steps.some((step) => typeof step.atContentLength === 'number')
   if (!hasAnchors) {
@@ -178,7 +179,7 @@ export const threadTurns = (messages: AgentChatMessage[], hasFooter?: (message: 
     previousReceipt = receipt
 
     for (const block of timeline) {
-      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length || isQuizStep(block.step)) {
+      if (block.type === 'text' || block.step.kind === 'model' || block.step.preview?.length || block.quiz) {
         previousTool = undefined
         continue
       }
@@ -189,7 +190,7 @@ export const threadTurns = (messages: AgentChatMessage[], hasFooter?: (message: 
             key,
             entries: [{ key, message, step }],
             failed: Number(previousTool.step.status === 'failed'),
-            running: previousTool.step.status === 'running',
+            activeStep: step.status === 'running' ? step : undefined,
           }
           previousTool.groupHead = previousTool.group
         }
@@ -197,7 +198,7 @@ export const threadTurns = (messages: AgentChatMessage[], hasFooter?: (message: 
         block.group = previousTool.group
         block.group.entries.push({ key, message, step })
         block.group.failed += Number(block.step.status === 'failed')
-        block.group.running ||= block.step.status === 'running'
+        if (step.status === 'running') block.group.activeStep = step
       }
       previousTool = block
     }
@@ -250,11 +251,30 @@ export const quizReviewsFor = (messages: AgentChatMessage[]) => {
   return reviews
 }
 
-export const quizStatFor = (message: AgentChatMessage, _stepId: string, cards: QuizCard[], browse = false) => {
+const answeredCount = (message: AgentChatMessage, stepId: string, cards: QuizCard[]) => {
+  if (message.quizReported) return cards.length
+  // 同一条回复可以有多组练习，题号可能跨组重复。
+  const done = new Set((message.quizAttempts || [])
+    .filter(item => item.kind !== 'note' && (!item.stepId || item.stepId === stepId))
+    .map(item => item.uid))
+  return cards.filter(card => done.has(card.uid)).length
+}
+
+export const quizCardMeta = (message: AgentChatMessage, stepId: string, cards: QuizCard[], browse = false) => {
+  if (browse) return `题库 · ${cards.length} 题`
+  const answered = answeredCount(message, stepId, cards)
+  const kind = cards[0]?.question_type
+  const type = kind?.match(/^(单选|多选|判断|填空|简答)题?$/)?.[1]
+  const count = type && cards.every(card => card.question_type === kind)
+    ? `${cards.length} 道${type}题` : `共 ${cards.length} 题`
+  if (!answered) return count
+  return `${count} · ${answered === cards.length ? '已完成' : `已答 ${answered} 题`}`
+}
+
+export const quizStatFor = (message: AgentChatMessage, stepId: string, cards: QuizCard[], browse = false) => {
   if (browse) return `${cards.length} 题`
-  const done = new Set((message.quizAttempts || []).map((item) => item.uid))
-  const answered = cards.filter((card) => done.has(card.uid)).length
-  if (message.quizReported || (cards.length && answered >= cards.length)) return `已完成 ${cards.length}`
+  const answered = answeredCount(message, stepId, cards)
+  if (cards.length && answered >= cards.length) return `已完成 ${cards.length}`
   if (answered) return `${answered}/${cards.length}`
   return `${cards.length} 题`
 }
