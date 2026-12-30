@@ -70,6 +70,8 @@ export interface RunTextModelOptions {
   /** Internal archive requests never recursively compact themselves. */
   contextSummaryOnly?: boolean
   disableThinking?: boolean
+  /** Best-effort background requests can fall back locally instead of retrying. */
+  retryNetwork?: boolean
   outputTokenLimit?: number
   agentTask?: string
   previousContext?: ContextSample
@@ -394,6 +396,7 @@ export async function runTextModel(
   throwIfStopped()
 
 
+  const retryLimit = options?.retryNetwork === false ? 0 : MAX_NETWORK_RETRIES
   let retriesUsed = 0
   const waitForRetry = async (delay = 0) => {
     await waitMs(Math.max(delay, networkBackoffMs(retriesUsed++)), abortController.signal)
@@ -420,7 +423,7 @@ export async function runTextModel(
         } as any)
         const retryDelay = retryAfterMs(response?.headers?.get?.('Retry-After'))
         if (response && isRetryableHttpStatus(response.status)
-          && retriesUsed < MAX_NETWORK_RETRIES && retryDelay <= MAX_RETRY_DELAY_MS) {
+          && retriesUsed < retryLimit && retryDelay <= MAX_RETRY_DELAY_MS) {
           logModelIo({
             kind: 'fetch_retry',
             hop: retriesUsed + 1,
@@ -435,7 +438,7 @@ export async function runTextModel(
         requestReturnedResponse = !isRetryableHttpStatus(response?.status)
         return response
       } catch (error) {
-        if (!isRetryableNetworkError(error, abortController.signal.aborted) || retriesUsed >= MAX_NETWORK_RETRIES) {
+        if (!isRetryableNetworkError(error, abortController.signal.aborted) || retriesUsed >= retryLimit) {
           throw error
         }
         logModelIo({
@@ -633,7 +636,7 @@ export async function runTextModel(
             // Some gateways return JSON or buffer the body before exposing a
             // stream. Retry body-read failures too, but never multiply the
             // fetch connection retries after no response was received.
-            if (!requestReturnedResponse || retriesUsed >= MAX_NETWORK_RETRIES
+            if (!requestReturnedResponse || retriesUsed >= retryLimit
               || !isRetryableNetworkError(error, abortController.signal.aborted)) throw error
             await waitForRetry()
           }
@@ -728,7 +731,7 @@ export async function runTextModel(
           // Retry only transport failures before visible text, never truncated
           // JSON, provider filtering, cancellation or an already shown answer.
           reportRoundUsage()
-          if (!streamed || fullResponse.trim() || retriesUsed >= MAX_NETWORK_RETRIES
+          if (!streamed || fullResponse.trim() || retriesUsed >= retryLimit
             || !isRetryableNetworkError(error, abortController.signal.aborted)) {
             await reportReasoning(reasoning, reasoningDurationMs)
             throw error

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => 'fixture-grant') }))
 
 const api = vi.hoisted(() => ({
+  title: vi.fn(), selected: vi.fn(),
   read: vi.fn(), write: vi.fn(), redact: vi.fn(), subjects: vi.fn(), run: vi.fn(), claim: vi.fn(), context: vi.fn((text: string) => text),
 }))
 vi.mock('../../src/services/security/secureStore', () => ({
@@ -15,8 +16,10 @@ vi.mock('../../src/services/browser/appBrowser', () => ({
   isBrowserHome: (url: string) => !url || url === 'zerror://home',
 }))
 vi.mock('../../src/services/browser/control', async () => ({ browserControlState: (await import('vue')).reactive({}), claimBrowserForNewMessage: api.claim }))
-vi.mock('../../src/services/model/runner', () => ({ isModelStopped: () => false }))
-vi.mock('../../src/services/model/config', () => ({ modelConfigManager: { ready: Promise.resolve(), getSettings: () => ({ platforms: [] }) } }))
+vi.mock('../../src/services/model/runner', () => ({ isModelStopped: () => false, runTextModel: api.title }))
+vi.mock('../../src/services/model/config', () => ({ modelConfigManager: {
+  ready: Promise.resolve(), getSettings: () => ({ platforms: [] }), getSelectedAgentModel: api.selected,
+} }))
 vi.mock('../../src/services/study/graphStream', () => ({ studyGraphStream: { value: null }, finishStudyGraphStream: vi.fn() }))
 vi.mock('../../src/services/study/timelineSummary', () => ({ finalizeStudySessionSummary: vi.fn() }))
 vi.mock('../../src/services/agent/agentProfiles', () => ({ getActiveAgentProfile: () => ({}) }))
@@ -62,10 +65,135 @@ beforeEach(async () => {
   api.subjects.mockResolvedValue([])
   api.claim.mockResolvedValue(false)
   api.run.mockResolvedValue({ text: '回复', aborted: false })
+  api.selected.mockReturnValue(null)
+  api.title.mockResolvedValue('文件导入')
   store = await import('../../src/services/agent/chatStore')
   send = (await import('../../src/services/agent/chatLoop')).sendChatMessage
 })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+
+describe('会话标题', () => {
+  const finish = async (text: string, options?: Parameters<typeof send>[2]) => {
+    const pending = send(text, undefined, options)
+    await vi.advanceTimersByTimeAsync(0)
+    await pending
+    await vi.advanceTimersByTimeAsync(1)
+  }
+  const setup = async () => {
+    hydration.resolve(null)
+    await store.chatStoreReady
+    store.selectChat(null)
+    api.selected.mockReturnValue({ id: 'agent' })
+  }
+
+  it('先显示本地标题，完成后只概括一次，切换会话不串写或改变排序', async () => {
+    await setup()
+    const title = deferred<string>()
+    api.title.mockReturnValue(title.promise)
+    const pending = send('帮我看下英语的 Unit 6 听力作业，先别交', undefined, { modelText: '工具内部上下文' })
+    const session = store.activeChat.value!
+    expect(session.title).toBe('英语 Unit 6 听力作业')
+    expect(api.title).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(store.sessionIsStreaming(session)).toBe(false)
+    expect(store.chatAborts.has(session.id)).toBe(false)
+    expect(api.title).toHaveBeenCalledOnce()
+    const [prompt, , opts] = api.title.mock.calls[0]
+    expect(prompt).toContain('Unit 6')
+    expect(prompt).not.toContain('工具内部上下文')
+    expect(opts).toMatchObject({ contextModel: { id: 'agent' }, tools: [], maxRounds: 1, retryNetwork: false, disableThinking: true })
+    expect(opts.history).toBeUndefined()
+    await finish('检查一下答案')
+    const time = session.updatedAt
+    const next = store.createChat({ title: '另一个对话' })
+    title.resolve('标题：“英语 Unit 6 听力”')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(api.title).toHaveBeenCalledOnce()
+    expect(session).toMatchObject({ title: '英语 Unit 6 听力', titleSource: 'model', updatedAt: time })
+    expect(store.activeChat.value?.id).toBe(next.id)
+    expect(store.chatSessions.value.map(s => s.title)).toEqual(['另一个对话', '英语 Unit 6 听力'])
+    expect(api.write.mock.calls.at(-1)?.[1]).toContainEqual(expect.objectContaining({ title: '英语 Unit 6 听力', titleSource: 'model' }))
+  })
+
+  it.each(['rename', 'remove', 'clear'])('%s 取消标题任务并忽略迟到的结果', async action => {
+    await setup()
+    const title = deferred<string>()
+    api.title.mockReturnValue(title.promise)
+    await finish('整理错题')
+    const session = store.activeChat.value!
+    const signal = api.title.mock.calls[0][2].signal
+    if (action === 'rename') store.renameChat(session.id, '自定名称')
+    if (action === 'remove') store.removeChat(session.id)
+    if (action === 'clear') {
+      session.browserId = 'browser'
+      store.clearBrowserChat('browser')
+    }
+    expect(signal.aborted).toBe(true)
+    title.resolve('迟到的内容')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(store.titleRequests.size).toBe(0)
+    expect(store.liveSession(session.id)?.title).toBe(action === 'rename' ? '自定名称' : action === 'clear' ? '新对话' : undefined)
+  })
+
+  it('跳过问候、主动命名、监控钩子和中止或失败的主任务', async () => {
+    await setup()
+    await finish('你好！')
+    await finish('监控已结束', { kind: 'watch', sessionId: store.activeChat.value!.id })
+    const named = store.createChat({ title: '阅读资料' })
+    await finish('解释附件')
+    expect(named.title).toBe('阅读资料')
+    for (const result of [{ text: '', aborted: true }, { text: '', failed: '网络故障' }]) {
+      store.selectChat(null)
+      api.run.mockResolvedValueOnce(result)
+      await finish('整理错题')
+    }
+    expect(api.title).not.toHaveBeenCalled()
+  })
+
+  it('概括失败保留本地标题，重试由用户发起，不把自动摘要作为消息', async () => {
+    await setup()
+    api.title.mockRejectedValueOnce(new Error('超时'))
+    await finish('你好')
+    await finish('帮我查看订单')
+    const session = store.activeChat.value!
+    expect(session.title).toBe('查看订单')
+    expect(session.messages.at(-1)?.status).toBe('done')
+    await finish('补充配送时间')
+    expect(api.title).toHaveBeenCalledOnce()
+    api.title.mockResolvedValueOnce('订单配送时间')
+    const { summarizeChatTitle } = await import('../../src/services/agent/chatTitleGeneration')
+    await summarizeChatTitle(session.id)
+    expect(api.title.mock.calls[1][0]).toContain('补充配送时间')
+    expect(session.title).toBe('订单配送时间')
+    expect(session.messages).toHaveLength(6)
+  })
+
+  it('模型选择变化后不会把上一轮请求交给新提供商', async () => {
+    await setup()
+    api.run.mockImplementationOnce(async () => {
+      api.selected.mockReturnValue({ id: 'other' })
+      return { text: '回复', aborted: false }
+    })
+    await finish('帮我分析材料')
+    expect(store.activeChat.value?.title).toBe('分析材料')
+    expect(api.title).not.toHaveBeenCalled()
+  })
+
+  it('重载只在本地整理旧首句，不重新请求模型或重写自定义标题', async () => {
+    api.selected.mockReturnValue({ id: 'agent' })
+    const content = '帮我看下英语的 Unit 6 听力作业，先别交，等我检查'
+    const messages = [{ role: 'user', content, id: 'm', status: 'done', steps: [] }]
+    hydration.resolve([{ id: 'old', title: content.slice(0, 24), messages },
+      { id: 'cli', title: content.slice(0, 40), messages },
+      { id: 'custom', title: content, titleSource: 'custom', messages },
+      { id: 'model', title: '之前的标题', titleSource: 'model', messages }])
+    await store.chatStoreReady
+    expect(store.chatSessions.value.map(s => s.title)).toEqual(['英语 Unit 6 听力作业', '英语 Unit 6 听力作业', content, '之前的标题'])
+    expect(api.title).not.toHaveBeenCalled()
+    expect(api.write).not.toHaveBeenCalled()
+  })
+})
 
 describe('first message preparation', () => {
   it('新用户未安装目标网站时只提示查找对应快捷入口，保留先别交的限制', async () => {
@@ -150,6 +278,36 @@ describe('first message preparation', () => {
       { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
       { type: 'text', text: expect.stringContaining('请看我附上的图片。') },
     ])
+  })
+
+  it('引用原文和正文分开保留，发给模型和回放的内容一致且包含全部段落', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const quotes = ['第一段\n\n第二段', '另一处原文']
+    const pending = send('帮我对比', undefined, { quotes })
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const modelContent = '> 第一段\n> \n> 第二段\n\n> 另一处原文\n\n帮我对比'
+    const message = store.activeChat.value!.messages[0]
+    expect(message).toMatchObject({ quotes, content: '帮我对比', modelContent })
+    expect(api.run.mock.calls[0][0].modelPrompt).toBe(`【消息ID：${message.id}】\n${modelContent}`)
+  })
+
+  it('只发文字引用时保留引用并脱敏，标题不会带上引用符号', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
+    rememberRedaction('known-quote-value', '{{secret:site/example/password}}')
+    const pending = send('', undefined, { quotes: ['案例分析。known-quote-value', '原文中的隐藏值'] })
+    expect(JSON.stringify(store.activeChat.value!.messages[0])).not.toContain('known-quote-value')
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replace('隐藏值', '已脱敏')))
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.redact).toHaveBeenCalledWith({
+      content: '', quotes: [{ text: '案例分析。' + UNBOUND_SITE_CREDENTIAL }, { text: '原文中的隐藏值' }],
+    }, { unboundSiteCredentials: true })
+    expect(store.activeChat.value!.title).toBe('案例分析')
+    const message = store.activeChat.value!.messages[0]
+    expect(message.content).toBe('')
+    expect(message.quotes).toEqual(['案例分析。' + UNBOUND_SITE_CREDENTIAL, '原文中的已脱敏'])
+    expect(message.modelContent).toContain('> 原文中的已脱敏')
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('隐藏值')
   })
 
   it('sends an option quote by itself with its question and preserves the card target', async () => {
@@ -370,6 +528,22 @@ describe('运行中的补充和排队', () => {
     expect(messages[3].run?.goalMessageId).toBe(goal)
     expect(messages[5].run?.goalMessageId).not.toBe(goal)
     expect(store.activeChat.value!.messages).toHaveLength(0)
+  })
+  it('排队时同时保留文字和题目选项引用，切换会话后仍发回原会话', async () => {
+    api.run.mockImplementation(finish())
+    const first = send('先处理当前任务')
+    const id = store.activeId.value!
+    const option = { messageId: 'q', stepId: 's', uid: '1', question: '题干', key: 'B', text: '选项内容' }
+    const quotes = [option, '原文\n第二行']
+    await send('这两处有关系吗', undefined, { whileBusy: 'queue', quotes })
+    quotes.length = 0
+    store.createChat()
+    await vi.advanceTimersByTimeAsync(20); await first
+    expect(store.activeChat.value!.messages).toHaveLength(0)
+    expect(store.liveSession(id)!.messages[2]).toMatchObject({
+      content: '这两处有关系吗', quotes: [option, '原文\n第二行'],
+      modelContent: '引用题目：题干\n选项 B：选项内容\n\n> 原文\n> 第二行\n\n这两处有关系吗',
+    })
   })
   it('受阻后暂停，支持取消指定消息和手动继续发送', async () => {
     api.run.mockImplementationOnce(finish('blocked')).mockImplementation(finish())

@@ -72,6 +72,15 @@ it.each(['visible', 'incomplete', 'cancelled'])('does not retry a %s response', 
   expect(api.fetch).toHaveBeenCalledOnce()
 })
 
+it('allows best-effort requests to fall back without connection or stream retries', async () => {
+  api.fetch.mockRejectedValueOnce(network())
+  await expect(runTextModel('标题', undefined, { retryNetwork: false })).rejects.toThrow()
+  expect(api.fetch).toHaveBeenCalledOnce()
+  api.fetch.mockResolvedValueOnce((async function* () { throw network() })())
+  await expect(runTextModel('标题', undefined, { retryNetwork: false })).rejects.toThrow()
+  expect(api.fetch).toHaveBeenCalledTimes(2)
+})
+
 it('bounds repeated stream failures to two retries and accounts for partial output', async () => {
   const events: any[] = []
   api.fetch.mockImplementation(async () => (async function* () { yield { reasoning_content: '部分输出' }; throw network() })())

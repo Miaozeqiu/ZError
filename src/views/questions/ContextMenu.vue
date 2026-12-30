@@ -46,11 +46,7 @@ const menuItems = computed(() => {
       {
         id: 'new-folder',
         label: '新建文件夹',
-        action: 'new-folder',
-        icon: {
-          type: 'emoji' as const,
-          content: ''
-        }
+        action: 'new-folder'
       }
     ];
   }
@@ -61,11 +57,7 @@ const menuItems = computed(() => {
     items.push({
       id: 'new-folder',
       label: '新建文件夹',
-      action: 'new-folder',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      }
+      action: 'new-folder'
     });
   }
 
@@ -73,11 +65,7 @@ const menuItems = computed(() => {
     items.push({
       id: 'organize',
       label: '整理',
-      action: 'organize',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      }
+      action: 'organize'
     });
   }
 
@@ -86,10 +74,6 @@ const menuItems = computed(() => {
       id: 'set-save-folder',
       label: '设为保存文件夹',
       action: 'set-save-folder',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      },
       disabled: props.isCurrentSaveFolder
     });
   }
@@ -106,20 +90,12 @@ const menuItems = computed(() => {
       id: 'rename',
       label: '重命名',
       action: 'rename',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      },
       disabled: props.isDefaultFolder
     },
     {
       id: 'clear-questions',
       label: '清除所有题目',
       action: 'clear-questions',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      },
       disabled: props.isVirtualNode,
       danger: true
     },
@@ -127,10 +103,6 @@ const menuItems = computed(() => {
       id: 'delete',
       label: '删除',
       action: 'delete',
-      icon: {
-        type: 'emoji' as const,
-        content: ''
-      },
       disabled: props.isDefaultFolder,
       danger: true
     }

@@ -21,7 +21,7 @@
           @graph="startGraphFromCard"
           @preview-image="openImagePreview"
           @reveal-file="revealInFileManager"
-          @quote="onQuoteSelection"
+          @quote="addQuote"
           @ask="onAskSelection"
           @open-model="openModelSelector()"
           @hide-composer-menu="composerCompRef?.hideContextMenu()"
@@ -35,12 +35,12 @@
           :composer-files="composerFiles"
           :composer-images="composerImages"
           :image-error="imageError"
-          :quiz-option-quotes="quizOptionQuotes"
+          :quotes="quotes"
           :sending="sending"
           :can-submit="canSubmit"
           :agent-has-vision="agentHasVision"
           :agent-model-label="agentModelLabel"
-          :composer-placeholder="composerPlaceholder"
+          :composer-placeholder="quotes.length ? '针对引用内容提问' : composerPlaceholder"
           :context-usage-percent="contextUsage.percent"
           :context-compacting="contextCompacting"
           :context-usage-label="contextUsageLabel"
@@ -64,7 +64,7 @@
           @open-model="openModelSelector()"
           @choose-vision-model="openModelSelector(true)"
           @remove-attachment="removeComposerAttachment"
-          @remove-quiz-option="quizOptionQuotes.splice($event, 1)"
+          @remove-quote="removeQuote"
           @preview-image="openImagePreview"
           @reveal-file="revealInFileManager"
           @paste-images="pasteImages"
@@ -89,7 +89,7 @@
         @close-graph="closeGraphPane"
         @quiz-attempt="onQuizAttempt"
         @quiz-explain="onQuizExplain"
-        @quote-quiz-option="onQuoteQuizOption"
+        @quote-quiz-option="addQuote"
         @graph-select="onGraphSelect"
       />
       <AgentBrowserPane
@@ -171,8 +171,8 @@ import {
   formatQuizAttempt,
   recordQuizAttempt,
 } from '../services/agent/chat'
-import type { AgentQuizAttempt, AgentQuizOptionQuote } from '../services/agent/chat'
-import { formatQuizOptionQuotes } from '../services/agent/quizAttemptText'
+import type { AgentChatQuote, AgentQuizAttempt } from '../services/agent/chat'
+import { formatChatInput, quoteKey } from '../services/agent/chatInput'
 import FolderPickerDialog from '../components/ui/FolderPickerDialog.vue'
 import { databaseService } from '../services/app/database'
 import type { AIModel } from '../services/model/config'
@@ -386,7 +386,7 @@ const onAgentModelSelected = (model: AIModel) => {
 }
 
 const draft = ref('')
-const quizOptionQuotes = ref<AgentQuizOptionQuote[]>([])
+const quotes = ref<AgentChatQuote[]>([])
 const composerHeight = ref(108)
 const composerCompRef = ref<{
   fillComposer: (text: string) => Promise<void>
@@ -422,7 +422,7 @@ const composerTurn = computed(() => {
 
 const contextUsage = computed(() => estimateAgentContext(
   activeChat.value,
-  [composerTurn.value.message, formatQuizOptionQuotes(quizOptionQuotes.value)].filter(Boolean).join('\n\n'),
+  formatChatInput(composerTurn.value.message, quotes.value),
   composerTurn.value.attachments,
 ))
 
@@ -528,15 +528,19 @@ const resumeQueue = () => {
 }
 
 const canSubmit = computed(() =>
-  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quizOptionQuotes.value.length)
+  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quotes.value.length)
     && runningMessage.value?.kind !== 'tool' && !handingOver.value && !readingImages.value)
 )
 
-const onQuoteQuizOption = (option: AgentQuizOptionQuote) => {
-  const { messageId, stepId, uid, key } = option
-  if (!quizOptionQuotes.value.some(item => item.messageId === messageId && item.stepId === stepId && item.uid === uid && item.key === key)) {
-    quizOptionQuotes.value.push(option)
-  }
+const addQuote = (input: AgentChatQuote) => {
+  const quote = typeof input === 'string' ? input.replace(/\r\n?/g, '\n').trim() : input
+  const key = quoteKey(quote)
+  if (quote && !quotes.value.some(item => quoteKey(item) === key)) quotes.value.push(quote)
+  composerCompRef.value?.focusComposer()
+}
+
+const removeQuote = (index: number) => {
+  quotes.value.splice(index, 1)
   composerCompRef.value?.focusComposer()
 }
 
@@ -565,19 +569,19 @@ const onQuizExplain = async (messageId: string, attempt: AgentQuizAttempt) => {
 
 const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
   composerCompRef.value?.syncDraftFromComposer()
-  const quotes = quizOptionQuotes.value
   if (!canSubmit.value) return
   if (composerImages.value.length && !agentHasVision.value) {
     openModelSelector(true)
     return
   }
   const { message, attachments } = composerTurn.value
+  const options = { quotes: quotes.value, whileBusy }
   consumeComposerAttachments()
   imageError.value = ''
   composerCompRef.value?.clearComposer()
-  quizOptionQuotes.value = []
+  quotes.value = []
   threadPinned.value = true
-  const turn = sendChatMessage(message, attachments, { quizOptionQuotes: quotes, whileBusy })
+  const turn = sendChatMessage(message, attachments, options)
   await nextTick()
   jumpThreadToBottom()
   await turn
@@ -592,15 +596,9 @@ const threadPinned = ref(true)
 const jumpThreadToBottom = () => threadCompRef.value?.jumpThreadToBottom()
 const hideSelectionMenu = () => threadCompRef.value?.hideSelectionMenu()
 
-const onQuoteSelection = async (text: string) => {
-  composerCompRef.value?.syncDraftFromComposer()
-  const quote = text.split('\n').map((line) => `> ${line}`).join('\n')
-  const next = draft.value.trim() ? `${draft.value.trim()}\n\n${quote}` : quote
-  await fillComposer(next)
-}
-
 const onAskSelection = async (text: string) => {
-  await fillComposer(`请解释下面这段内容：\n\n${text}`)
+  addQuote(text)
+  if (!draft.value.trim()) await fillComposer('请解释这段内容。')
 }
 
 const onComposerPrefill = async (event: Event) => {
@@ -617,7 +615,7 @@ watch(sending, (busy) => {
 watch(activeChatId, () => {
   composerVersion++
   composerCompRef.value?.clearComposer()
-  quizOptionQuotes.value = []
+  quotes.value = []
   imageError.value = ''
   threadPinned.value = true
 })

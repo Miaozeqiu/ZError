@@ -17,6 +17,8 @@ mod browser_events;
 pub mod cdp_client;
 #[cfg(target_os = "macos")]
 pub mod cef;
+#[cfg(any(target_os = "macos", test))]
+mod cef_paths;
 #[cfg(target_os = "macos")]
 pub mod cef_runtime;
 #[cfg(target_os = "macos")]

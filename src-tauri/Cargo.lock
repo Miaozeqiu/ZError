@@ -8143,7 +8143,7 @@ dependencies = [
 
 [[package]]
 name = "zerror"
-version = "2.3.4"
+version = "2.3.5"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",

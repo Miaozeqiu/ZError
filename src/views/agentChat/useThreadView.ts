@@ -82,6 +82,27 @@ const onSelectionMenuKeydown = (event: KeyboardEvent) => {
 }
 
 let selecting = false
+const pendingDisclosures = new Set<symbol>()
+const resumeFollowing = () => {
+  if (!selecting && !pendingDisclosures.size && !selectedChatText()) scrollController.release()
+}
+
+// 展开引起的尺寸变化不是新消息。等最后一个面板停稳，只在仍位于底部时恢复跟随。
+const holdForDisclosure = async (button: HTMLButtonElement) => {
+  const panel = button.ownerDocument.getElementById(button.getAttribute('aria-controls') || '')
+  if (!panel) return
+  const change = Symbol()
+  pendingDisclosures.add(change)
+  scrollController.hold()
+  await nextTick()
+  // 快速反向时旧 transition 会被取消。只等当前面板，不等子项的持续动画。
+  await Promise.allSettled((panel.getAnimations?.() ?? []).map(animation => animation.finished))
+  if (!pendingDisclosures.delete(change)) return
+  threadScroll.update()
+  scrollController.observe()
+  resumeFollowing()
+}
+
 const onThreadPointerDown = (event: PointerEvent) => {
   if (event.button !== 0) return
   // Suspend pending bottom-follow writes before WebKit starts native selection.
@@ -93,12 +114,12 @@ const onThreadPointerDown = (event: PointerEvent) => {
 const onThreadPointerEnd = () => {
   if (!selecting) return
   selecting = false
-  if (!selectedChatText()) scrollController.release()
+  resumeFollowing()
 }
 
 const onThreadSelectionChange = () => {
   if (selectedChatText()) scrollController.hold()
-  else if (!selecting) scrollController.release()
+  else resumeFollowing()
 }
 
 let contentObserver: ResizeObserver | null = null
@@ -142,6 +163,7 @@ const scheduleHighlight = codeHighlighter.schedule
 
 watch(input.chatId, async () => {
   selecting = false
+  pendingDisclosures.clear()
   input.onReset()
   scrollController.reset()
   input.pinned.value = true
@@ -211,11 +233,12 @@ onUnmounted(() => {
   childObserver?.disconnect()
   contentObserver = null
   childObserver = null
+  pendingDisclosures.clear()
   scrollController.dispose()
   codeHighlighter.dispose()
   document.removeEventListener('pointerdown', onSelectionMenuPointerDown, true)
   document.removeEventListener('keydown', onSelectionMenuKeydown)
 })
 
-return { threadRef, threadBarRef, threadThumbRef, threadScroll, selectedChatText, selectionMenuVisible, selectionMenuX, selectionMenuY, selectionMenuItems, onSelectionMenuClick, onThreadContextMenu, hideSelectionMenu, onThreadPointerDown, updateThreadPinned, jumpThreadToBottom, onThreadWheel, onThreadTouchStart, onThreadTouchMove, onThreadScrollbarDown }
+return { threadRef, threadBarRef, threadThumbRef, threadScroll, selectedChatText, holdForDisclosure, selectionMenuVisible, selectionMenuX, selectionMenuY, selectionMenuItems, onSelectionMenuClick, onThreadContextMenu, hideSelectionMenu, onThreadPointerDown, updateThreadPinned, jumpThreadToBottom, onThreadWheel, onThreadTouchStart, onThreadTouchMove, onThreadScrollbarDown }
 }

@@ -129,17 +129,23 @@ try {
     return receipt.result;
   };
   // 打开标签是异步加载；只轮询读取，不重放点击。每次核对本次消息的回执，防止旧历史误通过。
-  const verifyPage = async expected => {
+  const verifyPage = async (expected, expectedTitle) => {
     const deadline = Date.now() + 10000;
-    let result;
+    let result, title;
     do {
       result = await browserTool('browser_get_page');
-      if (String(result.snapshot || '').includes(expected)) return;
+      if (String(result.snapshot || '').includes(expected)) {
+        if (!expectedTitle) return;
+        title = (await call('browser.state', { id: browser.id })).title;
+        if (title === expectedTitle) return;
+      }
       await new Promise(resolve => setTimeout(resolve, 150));
     } while (Date.now() < deadline);
+    if (expectedTitle && title !== undefined) assert.equal(title, expectedTitle, '内置浏览器标题未更新');
     assert.fail(`页面未出现 ${expected}: ${JSON.stringify(result).slice(0, 1500)}`);
   };
-  await verifyPage('CLI button');
+  await verifyPage('CLI button', process.platform === 'darwin' ? 'CLI fixture' : undefined);
+  if (process.platform === 'darwin') checks.push('macOS CEF rendered fixture DOM and updated the native tab title');
   await browserTool('browser_click', { text: 'CLI button' });
   await verifyPage('CLI clicked'); checks.push('native browser observe, click and verify');
   if (process.platform === 'win32') await verifyPage('Trusted click');

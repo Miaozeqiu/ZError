@@ -272,10 +272,14 @@ export const removeAppBrowser = (id: string) => {
   for (const listener of closeListeners) listener(id)
 }
 
-export const hostBounds = (el: HTMLElement | null): BrowserBounds | null => {
+export const hostBounds = (el: HTMLElement | null, mode: 'expanded' | 'preview' = 'expanded'): BrowserBounds | null => {
   if (!el) return null
   const rect = el.getBoundingClientRect()
   if (rect.width < 8 || rect.height < 8) return null
+  // 小窗的 1px 描边在分数缩放下不足一个 CSS 像素。保留小数，由原生层换算物理像素时再取整。
+  if (mode === 'preview') {
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+  }
   return {
     x: Math.round(rect.left),
     y: Math.round(rect.top),

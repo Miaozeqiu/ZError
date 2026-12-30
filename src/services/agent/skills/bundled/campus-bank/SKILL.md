@@ -11,6 +11,8 @@ metadata:
 用户问校园题、学校课、试卷，或要上传/改校园题库时使用。详细规则见 [references/workflow.md](references/workflow.md)。
 
 - 查题 / 浏览：`get_campus_status` → `list_campus_courses` / `list_campus_papers` / `list_campus_questions` 或 `search_campus_questions`
+- 课程和试卷目录会在对话中自动展示，可点开查看。默认只概括关键发现，用户另有要求时再列清单、表格或编号。
+- 同名作业很常见。每个 `paper_id` 独立保留，不根据名称或题数判重、合并。按平台 `tag`、入学年份 `year` 和编号区分。缺失的年份不推断，仍有多个候选时请用户指定。
 - 新建课程：缺少课名先询问。使用 `create_campus_course`，缺少工具或调用失败时说明原因，不改用浏览器。
 - 未分类题目用 `list_campus_uncategorized_questions`，查重用 `check_campus_question_duplicate`。
 - 管理课程和试卷用 `rename_campus_course`、`set_campus_paper_archived`、`reorder_campus_paper_questions`。按工具返回的审核或投票状态报告结果。

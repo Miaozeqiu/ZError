@@ -55,29 +55,25 @@ const menuItems = computed<MenuItem[]>(() => {
       {
         id: 'batch-copy',
         label: '批量复制',
-        action: 'batch-copy',
-        icon: { type: 'emoji', content: '' }
+        action: 'batch-copy'
       },
       {
         id: 'batch-cut',
         label: '批量剪切',
-        action: 'batch-cut',
-        icon: { type: 'emoji', content: '' }
+        action: 'batch-cut'
       },
       {
         id: 'paste',
         label: '粘贴',
         action: 'paste',
-        disabled: !props.canPaste,
-        icon: { type: 'emoji', content: '' }
+        disabled: !props.canPaste
       },
       { type: 'divider' },
       {
         id: 'batch-delete',
         label: '批量删除',
         action: 'batch-delete',
-        danger: true,
-        icon: { type: 'emoji', content: '' }
+        danger: true
       }
     )
   } else {
@@ -87,27 +83,23 @@ const menuItems = computed<MenuItem[]>(() => {
         {
           id: 'copy-question',
           label: '复制题目',
-          action: 'copy-question',
-          icon: { type: 'emoji', content: '' }
+          action: 'copy-question'
         },
         {
           id: 'copy-answer',
           label: '复制答案',
-          action: 'copy-answer',
-          icon: { type: 'emoji', content: '' }
+          action: 'copy-answer'
         },
         { type: 'divider' },
         {
           id: 'copy',
           label: '复制',
-          action: 'copy',
-          icon: { type: 'emoji', content: '' }
+          action: 'copy'
         },
         {
           id: 'cut',
           label: '剪切',
-          action: 'cut',
-          icon: { type: 'emoji', content: '' }
+          action: 'cut'
         }
       )
     }
@@ -116,8 +108,7 @@ const menuItems = computed<MenuItem[]>(() => {
       id: 'paste',
       label: '粘贴',
       action: 'paste',
-      disabled: !props.canPaste,
-      icon: { type: 'emoji', content: '' }
+      disabled: !props.canPaste
     })
     
     if (props.hasSelectedQuestion) {
@@ -127,8 +118,7 @@ const menuItems = computed<MenuItem[]>(() => {
           id: 'delete',
           label: '删除题目',
           action: 'delete',
-          danger: true,
-          icon: { type: 'emoji', content: '' }
+          danger: true
         }
       )
     }

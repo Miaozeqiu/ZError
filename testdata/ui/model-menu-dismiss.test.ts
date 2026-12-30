@@ -29,8 +29,6 @@ async function mountMenu(modelMenu = true) {
   await nextTick()
   state.visible = true
   await nextTick()
-  // 菜单在展开后的下一轮事件中绑定外部监听，与真实点击顺序一致。
-  await new Promise(resolve => setTimeout(resolve, 0))
   const row = root.querySelector<HTMLButtonElement>('.model-row')!
   return { state, row, select, testModel }
 }
@@ -59,7 +57,6 @@ it('点击菜单项仍执行操作，Escape 关闭后不会吞掉下一次模型
   expect(testModel).toHaveBeenCalledOnce()
   expect(state.visible).toBe(false)
   state.visible = true; await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await nextTick()
   row.click()

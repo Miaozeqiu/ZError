@@ -33,6 +33,9 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
     browserId: () => store.liveSession(target)?.browserId || store.liveSession(input.sessionId)?.browserId || '',
     attachment: () => store.sessionAttachment(target), folders: () => store.sessionFolders(target),
     importGoalId: store.liveSession(target)?.messages.find(row => row.id === messageId)?.run?.goalMessageId || messageId,
+    setCampusDirectory: (campusCovers, campusCatalogResult) => {
+      if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { campusCovers, campusCatalogResult })
+    },
     checkpointImport: async progress => {
       // 停止时界面先终止流，已落库的回执仍须写回原步骤，供后续核对。
       const step = store.liveSession(target)?.messages.find(row => row.id === messageId)?.steps.find(row => row.id === input.call.id)

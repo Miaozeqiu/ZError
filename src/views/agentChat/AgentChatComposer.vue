@@ -16,7 +16,7 @@
       <div v-if="pendingTurns?.length" class="turn-queue" aria-live="polite" aria-label="待发送消息">
         <div v-for="(item, index) in pendingTurns" :key="item.id" class="queued-turn">
           <span>{{ item.steer ? '正在调整' : sending ? '排队中' : '已暂停' }}</span>
-          <span class="queued-text">{{ item.text || '练习题引用' }}</span>
+          <span class="queued-text">{{ item.text || (typeof item.quotes?.[0] === 'string' ? item.quotes[0] : '练习题引用') }}</span>
           <button v-if="!sending && index === 0" type="button" @click="emit('resume-queue')">继续发送</button>
           <button v-if="!item.steer" type="button" aria-label="取消排队" @click="emit('cancel-queued', item.id)">
             <Icon icon="lucide:x" width="14" height="14" aria-hidden="true" />
@@ -26,10 +26,11 @@
     </div>
     <form class="composer-box" @submit.prevent="submitComposer">
       <div
-        v-if="composerImages.length || composerFiles.length || quizOptionQuotes?.length"
+        v-if="composerImages.length || composerFiles.length || quotes?.length"
+        ref="attachmentStrip"
         class="composer-attachments"
         role="group"
-        aria-label="待发送附件"
+        aria-label="待发送附件和引用"
         @wheel="onAttachmentWheel"
       >
         <div
@@ -84,13 +85,13 @@
             </svg>
           </button>
         </div>
-        <AgentQuizOptionQuote
-          v-for="(quote, index) in quizOptionQuotes"
-          :key="index"
+        <AgentQuoteCard
+          v-for="(quote, index) in quotes"
+          :key="quoteKey(quote)"
           :quote="quote"
           removable
           compact
-          @remove="emit('remove-quiz-option', index)"
+          @remove="emit('remove-quote', index)"
         />
       </div>
       <p v-if="imageError" class="composer-image-notice" role="status">{{ imageError }}</p>
@@ -317,8 +318,9 @@ import '../../utils/ui/agentIcons'
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import UnifiedContextMenu, { type MenuItem } from '../../components/ui/UnifiedContextMenu.vue'
 import { encodeFolderToken } from '../../services/agent/chat'
-import type { AgentChatAttachment, AgentQuizOptionQuote as QuizOptionQuote } from '../../services/agent/chat'
-import AgentQuizOptionQuote from './AgentQuizOptionQuote.vue'
+import type { AgentChatAttachment, AgentChatQuote } from '../../services/agent/chat'
+import { quoteKey } from '../../services/agent/chatInput'
+import AgentQuoteCard from './AgentQuoteCard.vue'
 import AgentVoiceDownloadDialog from './AgentVoiceDownloadDialog.vue'
 import { shouldSubmitComposerEnter } from '../../utils/ui/composerEnter'
 import { fileTypeLabel, fileTypeOf } from '../../utils/ui/fileKind'
@@ -331,7 +333,7 @@ const props = defineProps<{
   composerFiles: AgentChatAttachment[]
   composerImages: AgentChatAttachment[]
   imageError?: string
-  quizOptionQuotes?: QuizOptionQuote[]
+  quotes?: AgentChatQuote[]
   pendingTurns?: import('../../services/agent/turnInbox').PendingTurn[]
   sending: boolean
   canSubmit: boolean
@@ -364,7 +366,7 @@ const emit = defineEmits<{
   'choose-vision-model': []
   'skip-history-images': [skip: boolean]
   'remove-attachment': [filePath: string]
-  'remove-quiz-option': [index: number]
+  'remove-quote': [index: number]
   'preview-image': [item: { imageUrl?: string; fileName?: string; filePath?: string }]
   'reveal-file': [filePath: string]
   'paste-images': [files: File[]]
@@ -372,6 +374,11 @@ const emit = defineEmits<{
 }>()
 
 const draft = defineModel<string>('draft', { required: true })
+const attachmentStrip = ref<HTMLElement | null>(null)
+watch(() => props.quotes?.length ?? 0, (count, previous) => {
+  const strip = attachmentStrip.value
+  if (strip && count > previous) strip.scrollLeft = strip.scrollWidth
+}, { flush: 'post' })
 
 const attachmentPickerRef = ref<HTMLElement | null>(null)
 const attachmentTriggerRef = ref<HTMLButtonElement | null>(null)

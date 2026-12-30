@@ -6,9 +6,10 @@
         ref="menuRef"
         class="context-menu" role="menu"
         :class="menuClass"
-        :style="menuStyle"
+        :style="{ maxHeight: `min(${maxHeight}px, 100vh - 20px)` }"
         @click.stop
         @pointerdown.stop
+        @mousedown.prevent
       >
         <div class="context-menu-body">
           <!-- 菜单头部（可选） -->
@@ -102,7 +103,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { onUnmounted, ref, watch } from 'vue';
 import { Icon } from '@iconify/vue/offline';
 import { createExclusiveMenuId, useExclusiveMenuProp } from '../../composables/useExclusiveMenu';
 
@@ -219,7 +220,7 @@ const unbindOutside = () => {
   if (!outsideBound) return;
   outsideBound = false;
   document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-  document.removeEventListener('contextmenu', onDocumentPointerDown, true);
+  window.removeEventListener('contextmenu', onDocumentPointerDown, true);
   document.removeEventListener('click', onDocumentClick, true);
   window.removeEventListener('keydown', onKeydown, true);
   window.removeEventListener('blur', close);
@@ -230,24 +231,15 @@ const bindOutside = () => {
   if (outsideBound) return;
   outsideBound = true;
   document.addEventListener('pointerdown', onDocumentPointerDown, true);
-  document.addEventListener('contextmenu', onDocumentPointerDown, true);
+  // 先关闭旧菜单，再由文档或目标元素处理本次右键。
+  window.addEventListener('contextmenu', onDocumentPointerDown, true);
   if (props.consumeOutsideClick) document.addEventListener('click', onDocumentClick, true);
   window.addEventListener('keydown', onKeydown, true);
   window.addEventListener('blur', close);
   window.addEventListener('resize', close);
 };
 
-watch(
-  () => props.visible,
-  (visible) => {
-    if (visible) {
-      window.setTimeout(bindOutside, 0);
-      return;
-    }
-    unbindOutside();
-  },
-  { flush: 'post' },
-);
+watch(menuRef, el => el ? bindOutside() : unbindOutside(), { flush: 'post' });
 
 onUnmounted(unbindOutside);
 
@@ -257,75 +249,50 @@ const handleItemClick = (item: MenuItem) => {
   emit('item-click', item);
 };
 
-// 计算菜单位置，防止超出窗口边界
-const menuStyle = computed(() => {
-  if (!props.visible) return {};
-  
-  const menuWidth = 180; // 菜单宽度
-  const itemHeight = 32; // 每个菜单项高度
-  const headerHeight = props.header ? 32 : 0;
-  const padding = 8;
-  const dividerCount = props.menuItems.filter(item => item.type === 'divider').length;
-  const itemCount = props.menuItems.filter(item => item.type !== 'divider').length;
-  
-  let menuHeight = headerHeight + (itemCount * itemHeight) + (dividerCount * 9) + (padding * 2);
-  menuHeight = Math.min(menuHeight, props.maxHeight);
-  
-  const windowPadding = 10; // 距离边界的最小距离
-  
-  let left = props.x;
-  let top = props.y;
-  
-  // 检查右边界
-  if (left + menuWidth + windowPadding > window.innerWidth) {
-    left = window.innerWidth - menuWidth - windowPadding;
-  }
-  
-  // 检查下边界
-  if (top + menuHeight + windowPadding > window.innerHeight) {
-    top = window.innerHeight - menuHeight - windowPadding;
-  }
-  
-  // 检查左边界
-  if (left < windowPadding) {
-    left = windowPadding;
-  }
-  
-  // 检查上边界
-  if (top < windowPadding) {
-    top = windowPadding;
-  }
-  
-  return {
-    left: `${left}px`,
-    top: `${top}px`,
-    maxHeight: `${props.maxHeight}px`
-  };
-});
+// 按菜单实际尺寸避开窗口边缘，offsetWidth/Height 不受入场缩放影响。
+watch(
+  [menuRef, () => props.x, () => props.y, () => props.menuItems, () => props.header, () => props.maxHeight],
+  ([el, x, y]) => {
+    if (!el) return;
+    const left = Math.min(x, window.innerWidth - el.offsetWidth - 10);
+    const top = Math.min(y, window.innerHeight - el.offsetHeight - 10);
+    el.style.left = `${Math.max(10, left)}px`;
+    el.style.top = `${Math.max(10, top)}px`;
+  },
+  { flush: 'post' },
+);
 </script>
 
 <style scoped>
 .context-menu {
   position: fixed;
-  background: var(--context-menu-bg, rgba(255, 255, 255, 0.4));
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  border: 1px solid var(--context-menu-border, rgba(255, 255, 255, 0.55));
-  border-radius: 12px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 rgba(255, 255, 255, 0.5);
   z-index: 100000;
-  min-width: 160px;
-  padding: 0;
-  font-size: 14px;
-  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(160px, 100vw - 20px);
+  max-width: calc(100vw - 20px);
+  overflow: hidden;
+  background: var(--bg-secondary, #fff);
+  border: 1px solid var(--context-menu-divider-bg, rgb(0 0 0 / 8%));
+  border-radius: 14px;
+  box-shadow: 0 2px 4px -1px var(--context-menu-shadow, rgb(0 0 0 / 10%)),
+              0 6px 16px -4px var(--context-menu-shadow, rgb(0 0 0 / 10%));
+  font-size: 13px;
+  user-select: none;
   transform-origin: top left;
 }
 
 .context-menu-body {
-  padding: 8px;
+  padding: 6px;
   overflow-y: auto;
-  max-height: inherit;
+  overscroll-behavior: contain;
   border-radius: inherit;
+}
+
+.context-menu-pop-leave-active {
+  pointer-events: none;
 }
 
 .context-menu-pop-enter-active,
@@ -345,31 +312,26 @@ const menuStyle = computed(() => {
   transform: translateY(0) scale(1);
 }
 
-/* 菜单标题样式 */
 .menu-header {
-  padding: 8px 12px 4px;
-  margin-left: 20px;
+  padding: 6px 10px 4px;
   font-size: 12px;
   font-weight: 500;
-  color: #6b7280;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-bottom: 4px;
-  background: none;
+  color: var(--text-secondary, #86868b);
+  overflow-wrap: anywhere;
 }
 
-/* 菜单项样式 */
-
 .menu-item {
-  border-radius: 8px;
   display: flex;
   align-items: center;
-  padding: 4px 8px;
-  color: var(--context-menu-item-text, #2d3748);
-  cursor: pointer;
-  transition: all 0.2s ease;
   gap: 8px;
-  min-height: 12px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 5px 10px;
+  line-height: 20px;
+  border-radius: 9px;
+  color: var(--text-primary, #1d1d1f);
+  cursor: pointer;
+  transition: background-color 120ms ease;
 }
 
 .menu-item:hover:not(.disabled) {
@@ -377,12 +339,11 @@ const menuStyle = computed(() => {
 }
 
 .menu-item.disabled {
-  color: var(--context-menu-item-disabled-text, #a0aec0);
+  color: var(--text-secondary, #86868b);
   cursor: not-allowed;
-  opacity: 0.6;
 }
 
-.menu-item.danger {
+.menu-item.danger:not(.disabled) {
   color: var(--context-menu-danger-text, #dc2626);
 }
 
@@ -400,63 +361,14 @@ const menuStyle = computed(() => {
   color: currentColor;
 }
 
-.menu-text {
-  flex: 1;
-}
-
-.menu-shortcut {
-  font-size: 12px;
-  color: var(--context-menu-shortcut-text, #a0aec0);
-  margin-left: auto;
+.menu-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .menu-divider {
   height: 1px;
-  background-color: var(--context-menu-divider-bg, #e2e8f0);
-  margin: 4px 0;
-}
-
-/* 深色主题支持 */
-[data-theme="dark"] .context-menu {
-  background: var(--context-menu-bg, #2d3748);
-  border-color: var(--context-menu-border, #4a5568);
-}
-
-[data-theme="dark"] .menu-header {
-  color: var(--context-menu-header-text, #a0aec0);
-}
-
-[data-theme="dark"] .menu-item {
-  color: var(--context-menu-item-text, #e2e8f0);
-}
-
-[data-theme="dark"] .menu-item:hover:not(.disabled) {
-  background-color: var(--context-menu-item-hover-bg, #4a5568);
-}
-
-[data-theme="dark"] .menu-item.disabled {
-  color: var(--context-menu-item-disabled-text, #718096);
-}
-
-
-
-[data-theme="dark"] .menu-shortcut {
-  color: var(--context-menu-shortcut-text, #718096);
-}
-
-[data-theme="dark"] .menu-divider {
-  background-color: var(--context-menu-divider-bg, #4a5568);
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .context-menu {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: #ffffff;
-  }
-
-  [data-theme="dark"] .context-menu {
-    background: #2d3748;
-  }
+  background-color: var(--context-menu-divider-bg, rgb(0 0 0 / 8%));
+  margin: 4px 5px;
 }
 </style>

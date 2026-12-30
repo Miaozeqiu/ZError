@@ -15,6 +15,7 @@ export type ChatToolContext = {
   cliDeleteCallId?: string
   attachment: () => AgentChatAttachment | null
   importGoalId?: string
+  setCampusDirectory?: (covers: Record<number, string>, fullResult?: string) => void
   checkpointImport?: (progress: {result_id:string;total:number;total_saved:number;remaining:number;complete:boolean;folderId:number}) => Promise<void>
   attachedFiles?: (includeHistory?: boolean) => AgentChatAttachment[]
   currentFileRanges?: () => string[]

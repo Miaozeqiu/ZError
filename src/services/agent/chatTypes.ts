@@ -30,6 +30,8 @@ export interface AgentQuizOptionQuote extends AgentQuizAttemptRef {
   text: string
 }
 
+export type AgentChatQuote = string | AgentQuizOptionQuote
+
 export interface AgentStudyEvalNote {
   status: 'running' | 'done' | 'empty' | 'failed'
   text: string
@@ -82,7 +84,7 @@ export interface AgentChatMessage {
   reasoning?: string
   reasoningDurationMs?: number
   kind?: 'watch' | 'tool'
-  /** 发给模型的用户正文；监控钩子的展示文案和模型文案不同时才写 */
+  /** 完整的模型输入，供含引用的消息和监控钩子回放。 */
   modelContent?: string
   attachments?: AgentChatAttachment[]
   steps: ImportTaskStep[]
@@ -91,6 +93,8 @@ export interface AgentChatMessage {
   todos?: AgentTodoItem[]
   quizAttempts?: AgentQuizAttempt[]
   quizAttemptRef?: AgentQuizAttemptRef
+  /** 引用按用户添加顺序存放，兼容旧对话的 quizOptionQuotes。 */
+  quotes?: AgentChatQuote[]
   quizOptionQuotes?: AgentQuizOptionQuote[]
   quizReported?: boolean
   studyEval?: AgentStudyEvalNote
@@ -134,6 +138,7 @@ export interface AgentSubagentJob {
 export interface AgentChatSession {
   id: string
   title: string
+  titleSource?: 'local' | 'model' | 'custom'
   messages: AgentChatMessage[]
   attachments?: AgentChatAttachment[]
   studySubjectId?: number

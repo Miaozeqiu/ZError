@@ -19,9 +19,16 @@ export const featureIconName = (kind: AgentFeatureIcon) => {
 
 export const activityIconName = (name: string) => {
   if (name === 'protect_credentials') return id('shield')
-  if (name === 'set_website_icon') return id('globe')
+  if (name === 'get_practice_history' || name === 'read_conversation_history') return id('clock')
+  if (name === 'get_file_info' || name === 'list_recent_wrong_questions') return id('receipt-text')
+  if (name === 'read_range' || name === 'read_agent_skill' || name === 'read_agent_skill_file') return id('book-open')
+  if (name === 'list_questions' || name === 'list_knowledge_questions') return id('list-checks')
+  if (name === 'save_questions' || name === 'add_practice_note') return id('notebook-pen')
+  if (name === 'create_folder') return id('folder-plus')
+  if (name === 'get_knowledge_graph') return id('share-2')
+  if (name === 'set_website_icon' || name.startsWith('browser_site_') && name.includes('__')) return id('globe')
   if (name === 'browser_set_checked') return id('list-checks')
-  if (name === 'web_search') return id('search')
+  if (name === 'web_search' || name === 'search_questions' || name === 'search_conversation_history') return id('search')
   if (name === 'browser_get_page' || name === 'browser_get_state') return id('eye')
   if (name === 'browser_navigate') return id('link')
   if (name === 'browser_reload') return id('refresh-cw')
@@ -32,7 +39,7 @@ export const activityIconName = (name: string) => {
   }
   if (name === 'browser_type' || name === 'browser_press') return id('keyboard')
   if (name === 'browser_scroll') return id('arrow-up-down')
-  if (name === 'browser_eval') return id('code-xml')
+  if (name === 'browser_eval' || name === 'run_file_script') return id('code-xml')
   if (name === 'browser_screenshot') return id('camera')
   if (name === 'browser_todo' || name === 'present_quiz') return id('list-checks')
   if (name === 'browser_task') return id('workflow')

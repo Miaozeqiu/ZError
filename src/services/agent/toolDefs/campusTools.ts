@@ -18,6 +18,7 @@ export const CAMPUS_TOOLS = [
         type: 'object',
         properties: {
           name: { type: 'string', description: '课程名关键词，可省略' },
+          offset: { type: 'integer', minimum: 0, description: '需要读取后续明细时传上次返回的 next_offset。只展示目录时无需翻页。' },
         },
       },
     },
@@ -57,6 +58,7 @@ export const CAMPUS_TOOLS = [
           course_id: { type: 'integer' },
           course_name: { type: 'string' },
           include_archived: { type: 'boolean' },
+          offset: { type: 'integer', minimum: 0, description: '需要读取后续明细时传上次返回的 next_offset。只展示目录时无需翻页。' },
         },
       },
     },

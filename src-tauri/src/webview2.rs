@@ -316,31 +316,65 @@ pub(crate) async fn set_browser_bounds(
     receive.await.map_err(|err| err.to_string())?
 }
 
+fn preview_region(
+    width: i32,
+    height: i32,
+    dpi: u32,
+) -> Result<windows::Win32::Graphics::Gdi::HRGN, String> {
+    use windows::Win32::Graphics::Gdi::CreateRoundRectRgn;
+
+    // Match the inner .browser-preview-screen, inside the 12px frame's 1px border.
+    const INNER_RADIUS: f64 = 11.0;
+    let diameter = ((2.0 * INNER_RADIUS * f64::from(dpi) / 96.0).round() as i32)
+        .min(width.min(height))
+        .max(1);
+    // GDI omits the last column and row of the supplied rounding rectangle.
+    // Extend only the clip, never the WebView's bounds or its page scale.
+    let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) };
+    if region.is_invalid() {
+        return Err("无法创建 Windows 浏览器预览的圆角区域".into());
+    }
+    Ok(region)
+}
+
+#[cfg(test)]
+#[test]
+fn preview_clip_fills_all_four_edges_at_windows_display_scales() {
+    use windows::Win32::{Foundation::RECT, Graphics::Gdi::{DeleteObject, GetRgnBox, PtInRegion}};
+
+    for (width, height, dpi) in [(131, 74, 96), (277, 156, 120), (281, 158, 120), (332, 186, 144), (442, 249, 192)] {
+        let region = preview_region(width, height, dpi).unwrap();
+        let mut bounds = RECT::default();
+        let right = width - 1;
+        let bottom = height - 1;
+        let (edges, corners) = unsafe {
+            GetRgnBox(region, &mut bounds);
+            let contains = |(x, y)| PtInRegion(region, x, y).as_bool();
+            let edges = [(0, height / 2), (right, height / 2), (width / 2, 0), (width / 2, bottom)].map(contains);
+            let corners = [(0, 0), (right, 0), (0, bottom), (right, bottom)].map(contains);
+            let _ = DeleteObject(region);
+            (edges, corners)
+        };
+        assert_eq!((bounds.left, bounds.top, bounds.right, bounds.bottom), (0, 0, width, height));
+        assert_eq!(edges, [true; 4], "{dpi} DPI");
+        assert_eq!(corners, [false; 4], "{dpi} DPI");
+    }
+}
+
 fn set_preview_region(host: HWND, preview: bool) -> Result<(), String> {
     use windows::Win32::{
         Foundation::RECT,
-        Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN},
+        Graphics::Gdi::{DeleteObject, SetWindowRgn, HRGN},
         UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::GetWindowRect},
     };
 
-    // Match the CSS preview radius in device pixels. The native child sits
-    // above that CSS container, so the HWND must apply its own clip.
-    const PREVIEW_RADIUS: f64 = 12.0;
     unsafe {
         let region = if preview {
             let mut bounds = RECT::default();
             GetWindowRect(host, &mut bounds).map_err(|err| err.to_string())?;
             let width = bounds.right - bounds.left;
             let height = bounds.bottom - bounds.top;
-            let dpi_scale = f64::from(GetDpiForWindow(host)) / 96.0;
-            let diameter = ((2.0 * PREVIEW_RADIUS * dpi_scale).round() as i32)
-                .min(width.min(height))
-                .max(1);
-            let region = CreateRoundRectRgn(0, 0, width, height, diameter, diameter);
-            if region.is_invalid() {
-                return Err("无法创建 Windows 浏览器预览的圆角区域".into());
-            }
-            region
+            preview_region(width, height, GetDpiForWindow(host))?
         } else {
             HRGN::default()
         };

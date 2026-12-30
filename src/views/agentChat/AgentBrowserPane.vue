@@ -18,13 +18,15 @@
       </button>
     </header>
 
-    <button v-if="!agentBrowserExpanded" class="browser-preview" type="button" aria-label="放大浏览器" @click="expandBrowser">
-      <span ref="previewHostRef" class="browser-preview-screen">
-        <span v-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
-          <Icon icon="lucide:monitor" width="28" height="28" />
-          <span>{{ error ? '浏览器未能打开' : '正在打开浏览器…' }}</span>
+    <button v-if="!agentBrowserExpanded" ref="previewButtonRef" class="browser-preview" type="button" aria-label="放大浏览器" @click="expandBrowser">
+      <span class="browser-preview-frame">
+        <span ref="previewHostRef" class="browser-preview-screen">
+          <span v-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
+            <Icon icon="lucide:monitor" width="28" height="28" />
+            <span>{{ error ? '浏览器未能打开' : '正在打开浏览器…' }}</span>
+          </span>
+          <span class="browser-preview-expand"><Icon icon="lucide:maximize-2" width="15" height="15" /></span>
         </span>
-        <span class="browser-preview-expand"><Icon icon="lucide:maximize-2" width="15" height="15" /></span>
       </span>
       <span class="browser-preview-caption" :title="currentAgentBrowser?.title || currentAgentBrowser?.url">
         <span class="browser-status-dot" :class="{ 'is-working': working }" />
@@ -90,6 +92,7 @@ import { invoke } from '@tauri-apps/api/core'
 import '../../utils/ui/agentIcons'
 import BrowserAgentWatchBar from '../../components/browser/BrowserAgentWatchBar.vue'
 import AgentTaskHistory from './AgentTaskHistory.vue'
+import { alignPreviewFrame } from './browserPreview'
 import { activeChat, activeChatId, ensureNewChatDraft } from '../../services/agent/chatStore'
 import {
   agentBrowserExpanded, agentBrowserHasTasks, bindChatBrowser, discardChatBrowser, createChatBrowserTab,
@@ -125,6 +128,7 @@ const browserFrameStyle = {
 }
 const hostRef = ref<HTMLElement | null>(null)
 const toggleRef = ref<HTMLButtonElement | null>(null)
+const previewButtonRef = ref<HTMLButtonElement | null>(null)
 const previewHostRef = ref<HTMLElement | null>(null)
 const address = ref('')
 const addressFocused = ref(false)
@@ -325,7 +329,8 @@ const syncView = () => {
         if (initializing) await nextTick()
         if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
         if (paneEntering.value) continue
-        const bounds = hostBounds(expanded ? hostRef.value : previewHostRef.value)
+        if (!expanded && isWindows) alignPreviewFrame(previewHostRef.value)
+        const bounds = expanded ? hostBounds(hostRef.value) : hostBounds(previewHostRef.value, 'preview')
         if (!bounds) continue
         const renderer = expanded ? bounds : hostBounds(hostRef.value)
         // 与展开样式的 clamp(16px, 7vw, 144px) 和 760px 窄窗规则对应。
@@ -335,7 +340,7 @@ const syncView = () => {
           ...browserInsets,
           ...(!expanded ? { preview: { ...previewInsets, rendererWidth: renderer?.width, rendererHeight: renderer?.height } } : {}),
         }
-        const key = `${id}:${expanded}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}:${renderer?.width},${renderer?.height}:${window.innerWidth},${window.innerHeight}`
+        const key = `${id}:${expanded}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}:${renderer?.width},${renderer?.height}:${window.innerWidth},${window.innerHeight},${window.devicePixelRatio}`
         if (key !== shownKey) {
           await setBrowserBounds(id, bounds)
           if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
@@ -374,10 +379,10 @@ watch([() => props.dismissed, agentBrowserHasTasks, verificationHandoffCount], (
 })
 watch(() => currentAgentBrowser.value?.url, syncAddress, { immediate: true })
 watch(() => currentAgentBrowser.value?.id, () => { addressFocused.value = false; syncAddress() })
-watch([hostRef, previewHostRef], () => {
+watch([hostRef, previewButtonRef], () => {
   resizeObserver?.disconnect()
   if (hostRef.value) resizeObserver?.observe(hostRef.value)
-  if (previewHostRef.value) resizeObserver?.observe(previewHostRef.value)
+  if (previewButtonRef.value) resizeObserver?.observe(previewButtonRef.value)
   updateBounds()
 }, { flush: 'post' })
 
@@ -396,7 +401,7 @@ onMounted(async () => {
   }
   resizeObserver = new ResizeObserver(updateBounds)
   if (hostRef.value) resizeObserver.observe(hostRef.value)
-  if (previewHostRef.value) resizeObserver.observe(previewHostRef.value)
+  if (previewButtonRef.value) resizeObserver.observe(previewButtonRef.value)
   window.addEventListener('resize', updateBounds)
   window.addEventListener('keydown', onKey)
   void syncView()
@@ -455,8 +460,28 @@ onUnmounted(() => {
 .browser-icon-button:active { transform: scale(.96); }
 .browser-icon-button:disabled { opacity: .4; cursor: default; }
 button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline-offset: 2px; }
-.browser-preview { display: flex; flex-shrink: 0; flex-direction: column; gap: 9px; padding: 0; border: none; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.browser-preview-screen { position: relative; width: 100%; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--border-primary, #e2e8f0) 55%, transparent); background: var(--bg-tertiary, #f1f2f4); box-shadow: 0 2px 7px #00000005; transition: box-shadow 160ms ease; }
+.browser-preview { display: flex; width: 100%; flex-shrink: 0; flex-direction: column; gap: 9px; padding: 0; border: none; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+/* The native child sits above CSS. Keep the entire stroke outside its 16:9 bounds. */
+.browser-preview-frame {
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--text-primary, #1d1d1f) 8%, transparent);
+  border-radius: 12px;
+  background: var(--bg-secondary, #fff);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 3%);
+  transition: box-shadow 160ms ease;
+}
+.browser-preview-screen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 11px;
+  background: var(--bg-tertiary, #f1f2f4);
+}
 .browser-preview-placeholder { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--text-secondary, #718096); font-size: 12px; }
 .browser-preview-expand { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--bg-secondary, #fff); color: var(--text-secondary, #718096); opacity: 0; transition: opacity 140ms ease; }
 .browser-preview:focus-visible .browser-preview-expand { opacity: 1; }
@@ -493,8 +518,8 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
 .browser-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .browser-dialog-actions button { padding: 5px 14px; border: 0; border-radius: 8px; cursor: pointer; background: var(--bg-secondary, #fff); color: inherit; }
 .browser-error button { padding: 0 4px; border: none; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
-@media (hover: hover) and (pointer: fine) { .browser-icon-button:hover:not(:disabled), .browser-tab-close:hover { background: var(--bg-tertiary, #eef0f3); } .browser-preview:hover .browser-preview-screen { box-shadow: 0 5px 18px #00000014; } .browser-preview:hover .browser-preview-expand { opacity: 1; } }
+@media (hover: hover) and (pointer: fine) { .browser-icon-button:hover:not(:disabled), .browser-tab-close:hover { background: var(--bg-tertiary, #eef0f3); } .browser-preview:hover .browser-preview-frame { box-shadow: 0 3px 10px rgb(0 0 0 / 7%); } .browser-preview:hover .browser-preview-expand { opacity: 1; } }
 @media (max-width: 1150px) { .agent-browser-pane { --browser-pane-width: var(--preview-medium-width); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-medium-padding); } }
 @media (max-width: 760px) { .agent-browser-pane { --browser-pane-width: var(--preview-compact-width); --browser-screen-inset: var(--browser-compact-inset); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-compact-padding); } .browser-preview-hint { display: none; } }
-@media (prefers-reduced-motion: reduce) { .browser-icon-button, .browser-preview-screen, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .browser-icon-button, .browser-preview-frame, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
 </style>

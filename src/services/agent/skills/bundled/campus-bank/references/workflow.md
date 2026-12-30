@@ -6,7 +6,7 @@
 
 1. `get_campus_status`（登录 / 绑定 / verified）
 2. `list_campus_courses` → `list_campus_papers` → `list_campus_questions`，或 `search_campus_questions(keyword)`
-3. 有试卷就必须 `list_campus_questions`，不能只看 paper 数量就说没题
+3. 只查看目录时在对应层级停下。每份试卷按 `paper_id` 独立展示，用平台 `tag` 和入学年份 `year` 区分同名作业，不能按名称、题数或平台推断重复。要看具体题目时再按选定的编号调用 `list_campus_questions`，不根据目录数量判断是否有题。
 4. list/search 会弹出浏览卡片，只供看题，不是作答。成功后不要再列出选项，也不要 `present_quiz`，除非用户明确说要练习、做题或订正
 
 课程下未放进试卷的题，用 `list_campus_uncategorized_questions` 分页查看。查重用 `check_campus_question_duplicate`，提供完整题干和原顺序选项；仅题干一致时，说明选项还未核对。

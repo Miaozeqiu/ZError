@@ -1,11 +1,11 @@
 import { shallowReactive } from 'vue'
-import type { AgentChatAttachment, AgentQuizOptionQuote } from './chatTypes'
+import type { AgentChatAttachment, AgentChatQuote } from './chatTypes'
 
 export interface PendingTurn {
   id: string
   text: string
   files?: AgentChatAttachment[]
-  quotes?: AgentQuizOptionQuote[]
+  quotes?: AgentChatQuote[]
   steer: boolean
 }
 

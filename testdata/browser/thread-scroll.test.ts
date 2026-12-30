@@ -112,6 +112,17 @@ describe('chat viewport ownership', () => {
     top = 1600; scroll.observe()
     expect(pinned).toBe(true)
   })
+  it('never scrolls backwards when the first frame predates a send in the same frame', () => {
+    height += 80
+    vi.mocked(performance.now).mockReturnValueOnce(22)
+    scroll.jump()
+    advance() // rAF timestamps the frame at 16 ms, before the send handler at 22 ms.
+    expect(top).toBe(1600)
+    advance()
+    expect(top).toBeGreaterThan(1600)
+    advance(16)
+    expect(top).toBe(1680)
+  })
   it('interrupts return-to-bottom animation on upward input and rejects already queued callbacks', () => {
     top = 800; scroll.observe(); scroll.jump()
     advance(3)

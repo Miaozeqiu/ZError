@@ -18,7 +18,7 @@ export const agentHandlers = {
     await modelConfigManager.ready; await context.assertActive()
     if (!modelConfigManager.getSelectedAgentModel()) throw new Error('请先使用 models select 选择 Agent 模型')
     const text = requiredText(p.text, 'text')
-    const session = p.sessionId !== undefined ? store.liveSession(requiredText(p.sessionId, 'sessionId')) : store.createChat({ title: text.slice(0, 40), activate: false })
+    const session = p.sessionId !== undefined ? store.liveSession(requiredText(p.sessionId, 'sessionId')) : store.createChat({ activate: false })
     if (!session) throw new Error('对话不存在')
     if (sessionBusy(session) || store.chatAborts.has(session.id)) throw new Error('对话正在运行，请等待或先停止')
     const messageId = crypto.randomUUID()
