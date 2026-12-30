@@ -173,6 +173,11 @@ jobs:
           test "$(readlink "$mount/Applications")" = /Applications
           ditto "$mount/ZError.app" "$RUNNER_TEMP/ZError-installed.app"
           test -x "$RUNNER_TEMP/ZError-installed.app/Contents/MacOS/zerror-cli"
+          frameworks="$RUNNER_TEMP/ZError-installed.app/Contents/Frameworks"
+          test -x "$frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework"
+          for name in 'ZError Helper' 'ZError Helper (Renderer)' 'ZError Helper (GPU)' 'ZError Helper (Plugin)'; do
+            test -x "$frameworks/$name.app/Contents/MacOS/$name"
+          done
           printf 'ZERROR_INSTALLED_CLI=%s\n' "$RUNNER_TEMP/ZError-installed.app/Contents/MacOS/zerror-cli" >> "$GITHUB_ENV"
       - name: Installed desktop functional regression
         # 使用临时的真实钥匙串，避免依赖 runner 的桌面登录和默认钥匙串状态。
@@ -187,7 +192,11 @@ jobs:
           security unlock-keychain -p "$keychain_password" "$ZERROR_CI_KEYCHAIN"
           security default-keychain -d user -s "$ZERROR_CI_KEYCHAIN"
           security list-keychains -d user -s "$ZERROR_CI_KEYCHAIN"
+          # 从安装包启动 CEF，防止开发 SDK、下载缓存或 WKWebView 掩盖 Helper 加载失败。
+          unset CEF_PATH ZERROR_USE_WK
+          test ! -d "$HOME/.local/share/cef"
           npm run test:release -- --phase desktop --start --cli "$ZERROR_INSTALLED_CLI" --output output/release-desktop
+          codesign --verify --deep --strict "$RUNNER_TEMP/ZError-installed.app"
       - name: Verify automatic macOS CLI setup
         run: |
           test -x "$HOME/.local/bin/zerror"

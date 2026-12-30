@@ -1,6 +1,7 @@
 //! macOS CEF 运行时：加载框架、helper 进程、外部消息泵、调试端口。
 #![cfg(target_os = "macos")]
 
+use crate::cef_paths::{enclosing_app, resolve_framework_binary, HELPER_NAMES};
 use cef::{self, *};
 use objc2::encode::Encode;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
@@ -252,17 +253,6 @@ fn downloaded_framework_dir() -> Option<PathBuf> {
   None
 }
 
-fn enclosing_app(path: &Path) -> Option<PathBuf> {
-  let mut cur = path.to_path_buf();
-  for _ in 0..8 {
-    if cur.extension().and_then(|e| e.to_str()) == Some("app") {
-      return Some(cur);
-    }
-    cur = cur.parent()?.to_path_buf();
-  }
-  None
-}
-
 fn main_app_plist() -> &'static str {
   r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -301,34 +291,19 @@ fn ensure_dev_app_bundle(app: &Path, exe: &Path) -> Result<(), String> {
   Ok(())
 }
 
-/// 主程序 .app：打包后是真 bundle；cargo 开发时造一份 target/debug/ZError.app。
+/// 仅主进程调用。安装包已签名，只有 cargo 裸二进制需要创建开发用的 .app 和 Helper。
 fn runtime_app_bundle() -> Result<PathBuf, String> {
   let exe = std::env::current_exe().map_err(|e| e.to_string())?;
   if let Some(app) = enclosing_app(&exe) {
-    let name = app.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if name.contains("Helper") {
-      if let Some(main) = app.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-        if main.extension().and_then(|e| e.to_str()) == Some("app") {
-          return Ok(main.to_path_buf());
-        }
-      }
-    } else {
-      return Ok(app);
-    }
+    return Ok(app.to_path_buf());
   }
   let app = exe
     .parent()
     .map(|p| p.join("ZError.app"))
     .ok_or_else(|| "无法解析开发用 .app".to_string())?;
   ensure_dev_app_bundle(&app, &exe)?;
+  ensure_dev_frameworks(&app.join("Contents/Frameworks"), &exe)?;
   Ok(app)
-}
-
-/// 运行时 Frameworks：必须在 Main.app/Contents/Frameworks，Mach 端口才能对上。
-fn runtime_frameworks_dir() -> Result<PathBuf, String> {
-  let dir = runtime_app_bundle()?.join("Contents/Frameworks");
-  std::fs::create_dir_all(&dir).map_err(|e| format!("创建 Frameworks 失败: {e}"))?;
-  Ok(dir)
 }
 
 fn helper_bundle_id(name: &str) -> &'static str {
@@ -383,17 +358,16 @@ fn write_helper_plist(dest: &Path, name: &str) -> Result<(), String> {
   std::fs::write(dest.join("Contents/Info.plist"), plist).map_err(|e| e.to_string())
 }
 
-fn ensure_runtime_layout(frameworks: &Path) -> Result<(), String> {
+fn ensure_dev_frameworks(frameworks: &Path, exe: &Path) -> Result<(), String> {
+  std::fs::create_dir_all(frameworks).map_err(|e| format!("创建 Frameworks 失败: {e}"))?;
   let dest_fw = frameworks.join("Chromium Embedded Framework.framework");
   if !dest_fw.is_dir() {
     let mut srcs = Vec::new();
     if let Some(d) = downloaded_framework_dir() {
       srcs.push(d.join("Chromium Embedded Framework.framework"));
     }
-    if let Ok(exe) = std::env::current_exe() {
-      if let Some(dir) = exe.parent().and_then(|p| p.parent()) {
-        srcs.push(dir.join("Frameworks/Chromium Embedded Framework.framework"));
-      }
+    if let Some(dir) = exe.parent().and_then(|p| p.parent()) {
+      srcs.push(dir.join("Frameworks/Chromium Embedded Framework.framework"));
     }
     let src = srcs
       .into_iter()
@@ -405,13 +379,7 @@ fn ensure_runtime_layout(frameworks: &Path) -> Result<(), String> {
       format!("链接 CEF 框架失败（{} → {}）: {e}", src.display(), dest_fw.display())
     })?;
   }
-  let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-  for name in [
-    "ZError Helper",
-    "ZError Helper (GPU)",
-    "ZError Helper (Plugin)",
-    "ZError Helper (Renderer)",
-  ] {
+  for name in HELPER_NAMES {
     let app = frameworks.join(format!("{name}.app"));
     write_helper_plist(&app, name)?;
     let bin = app.join("Contents/MacOS").join(name);
@@ -422,67 +390,13 @@ fn ensure_runtime_layout(frameworks: &Path) -> Result<(), String> {
         .unwrap_or(false);
     if replace {
       let _ = std::fs::remove_file(&bin);
-      if std::fs::hard_link(&exe, &bin).is_err() {
-        std::os::unix::fs::symlink(&exe, &bin)
+      if std::fs::hard_link(exe, &bin).is_err() {
+        std::os::unix::fs::symlink(exe, &bin)
           .map_err(|e| format!("链接 helper {name} 失败: {e}"))?;
       }
     }
   }
   Ok(())
-}
-
-fn framework_binary(frameworks: &Path) -> PathBuf {
-  frameworks
-    .join("Chromium Embedded Framework.framework")
-    .join("Chromium Embedded Framework")
-}
-
-fn frameworks_beside_helper(path: &Path) -> Option<PathBuf> {
-  if !path.to_string_lossy().contains("Helper.app") {
-    return None;
-  }
-  path
-    .parent()
-    .and_then(|p| p.parent())
-    .and_then(|p| p.parent())
-    .and_then(|p| p.parent())
-    .map(Path::to_path_buf)
-}
-
-fn candidate_framework_dirs() -> Vec<PathBuf> {
-  let mut dirs = Vec::new();
-  if let Some(arg0) = std::env::args_os().next() {
-    if let Some(dir) = frameworks_beside_helper(&PathBuf::from(arg0)) {
-      dirs.push(dir);
-    }
-  }
-  if let Ok(exe) = std::env::current_exe() {
-    if let Some(dir) = frameworks_beside_helper(&exe) {
-      dirs.push(dir);
-    }
-    if let Some(dir) = exe.parent() {
-      dirs.push(dir.join("ZError.app/Contents/Frameworks"));
-    }
-    if let Some(dir) = exe.parent().and_then(|p| p.parent()) {
-      dirs.push(dir.join("Frameworks"));
-    }
-  }
-  if let Some(dir) = downloaded_framework_dir() {
-    dirs.push(dir);
-  }
-  dirs
-}
-
-fn resolve_framework_binary() -> Result<PathBuf, String> {
-  for dir in candidate_framework_dirs() {
-    let bin = framework_binary(&dir);
-    if bin.is_file() {
-      return Ok(bin);
-    }
-  }
-  Err(
-    "没有找到 Chromium Embedded Framework。先运行 scripts/setup-cef-macos.sh".into(),
-  )
 }
 
 fn load_library_file(bin: &Path) -> Result<(), String> {
@@ -502,7 +416,9 @@ fn load_framework() -> Result<(), String> {
   if FRAMEWORK_LOADED.get().is_some() {
     return Ok(());
   }
-  let bin = resolve_framework_binary()?;
+  let exe = std::env::current_exe().ok();
+  let arg0 = std::env::args_os().next().map(PathBuf::from);
+  let bin = resolve_framework_binary(exe.as_deref(), arg0.as_deref(), downloaded_framework_dir)?;
   load_library_file(&bin)?;
   let _ = FRAMEWORK_LOADED.set(());
   Ok(())
@@ -568,14 +484,10 @@ pub fn initialize_browser_process(app: &tauri::AppHandle) -> Result<(), String> 
   bind_api_version();
 
   let app_bundle = runtime_app_bundle()?;
-  let runtime = runtime_frameworks_dir()?;
-  ensure_runtime_layout(&runtime)?;
+  let runtime = app_bundle.join("Contents/Frameworks");
   let helper = helper_exe(&runtime);
   if !helper.is_file() {
-    return Err(format!(
-      "缺少 helper：{}。请运行 scripts/setup-cef-macos.sh",
-      helper.display()
-    ));
+    return Err(format!("找不到浏览器 Helper：{}", helper.display()));
   }
   let framework_path = runtime.join("Chromium Embedded Framework.framework");
   let profile = profile_dir(app)?;

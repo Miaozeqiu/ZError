@@ -55,4 +55,14 @@ describe('release cannot bypass functional verification', () => {
       expect(steps[native]['continue-on-error']).not.toBe(true); expect(steps[desktop]['continue-on-error']).not.toBe(true)
     }
   })
+  it('macOS 安装回归隔离开发 SDK 和浏览器切换开关，并在运行后复核签名', () => {
+    const steps = workflow('build-desktop').jobs.macos.steps
+    const smoke = steps.find((s: any) => s.run?.includes('--phase desktop')).run as string
+    const launch = smoke.indexOf('npm run test:release')
+    expect(launch).toBeGreaterThan(0)
+    const beforeLaunch = smoke.slice(0, launch)
+    expect(beforeLaunch).toContain('unset CEF_PATH ZERROR_USE_WK')
+    expect(beforeLaunch).toContain('test ! -d "$HOME/.local/share/cef"')
+    expect(smoke.slice(launch)).toContain('codesign --verify --deep --strict "$RUNNER_TEMP/ZError-installed.app"')
+  })
 })
