@@ -5,8 +5,8 @@ import { startInstalledWebsiteSync } from './services/agent/websiteRepository';
 import { siteAccountsReady } from './services/agent/siteAccounts';
 import { modelConfigManager } from './services/model/config';
 import { settingsManager } from './services/app/settings';
-import { ref, onMounted, onUnmounted, computed, reactive } from "vue";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { ref, onMounted, onUnmounted, reactive } from "vue";
+import InputContextMenu from "./components/ui/InputContextMenu.vue";
 import AppHeader from "./views/AppHeader.vue";
 import Sidebar from "./views/Sidebar.vue";
 import UpdateDialog from "./components/ui/UpdateDialog.vue";
@@ -19,7 +19,6 @@ import { parseDifficulty, parseImportance, parseMastery } from "./utils/question
 import { initializationService } from "./services/app/initialization";
 import { initGlobalTheme } from "./composables/useTheme";
 import { useAppUpdate } from "./composables/useAppUpdate";
-import { useExclusiveMenu } from "./composables/useExclusiveMenu";
 import { agentBrowserExpanded } from './services/agent/agentBrowser';
 import { defineWorkspace, warmWorkspaces } from './services/ui/workspaceLoader';
 
@@ -163,186 +162,6 @@ const importTreeRef = ref<any>(null);
 const selectedImportFolderId = ref<number | null>(null);
 const selectedImportFolderName = ref("");
 const importing = ref(false);
-type EditableTarget = HTMLInputElement | HTMLTextAreaElement
-
-const inputContextMenuVisible = ref(false)
-useExclusiveMenu('global-input-context-menu', inputContextMenuVisible)
-const inputContextMenuX = ref(0)
-const inputContextMenuY = ref(0)
-const inputContextMenuTarget = ref<EditableTarget | null>(null)
-
-const supportedInputTypes = new Set(['', 'text', 'search', 'url', 'tel', 'password', 'email', 'number'])
-
-const isEditableTarget = (target: EventTarget | null): target is EditableTarget => {
-  if (target instanceof HTMLTextAreaElement) return true
-  if (target instanceof HTMLInputElement) return supportedInputTypes.has(target.type)
-  return false
-}
-
-const findEditableTarget = (target: EventTarget | null): EditableTarget | null => {
-  let current = target instanceof HTMLElement ? target : null
-  while (current) {
-    if (isEditableTarget(current)) return current
-    current = current.parentElement
-  }
-  return null
-}
-
-const getSelectionRange = (target: EditableTarget) => {
-  try {
-    const start = target.selectionStart ?? 0
-    const end = target.selectionEnd ?? start
-    return { start, end }
-  } catch {
-    return { start: 0, end: 0 }
-  }
-}
-
-const getSelectedText = (target: EditableTarget | null) => {
-  if (!target) return ''
-  const { start, end } = getSelectionRange(target)
-  return target.value.slice(start, end)
-}
-
-const focusTarget = (target: EditableTarget | null) => {
-  if (!target) return
-  target.focus()
-}
-
-const emitInputEvent = (target: EditableTarget) => {
-  target.dispatchEvent(new Event('input', { bubbles: true }))
-  target.dispatchEvent(new Event('change', { bubbles: true }))
-}
-
-const writeClipboardText = async (text: string) => {
-  await writeText(text)
-  return true
-}
-
-const readClipboardText = async () => {
-  try {
-    return await readText()
-  } catch {
-    return null
-  }
-}
-
-const replaceSelectedText = (target: EditableTarget, text: string) => {
-  focusTarget(target)
-  try {
-    const { start, end } = getSelectionRange(target)
-    target.setRangeText(text, start, end, 'end')
-  } catch {
-    target.value = text
-  }
-  emitInputEvent(target)
-}
-
-const hideInputContextMenu = () => {
-  inputContextMenuVisible.value = false
-  inputContextMenuTarget.value = null
-}
-
-const updateInputContextMenuPosition = (x: number, y: number) => {
-  const menuWidth = 150
-  const menuHeight = 164
-  inputContextMenuX.value = Math.min(x, window.innerWidth - menuWidth - 8)
-  inputContextMenuY.value = Math.min(y, window.innerHeight - menuHeight - 8)
-}
-
-const handleGlobalContextMenu = (event: MouseEvent) => {
-  const menuElement = event.target instanceof HTMLElement ? event.target.closest('.global-input-context-menu') : null
-  if (menuElement) return
-
-  const target = findEditableTarget(event.target)
-  if (!target || target.disabled) {
-    hideInputContextMenu()
-    return
-  }
-
-  event.preventDefault()
-  focusTarget(target)
-  inputContextMenuTarget.value = target
-  updateInputContextMenuPosition(event.clientX, event.clientY)
-  inputContextMenuVisible.value = true
-}
-
-const handleGlobalPointerDown = (event: MouseEvent) => {
-  const menuElement = event.target instanceof HTMLElement ? event.target.closest('.global-input-context-menu') : null
-  if (!menuElement) {
-    hideInputContextMenu()
-  }
-}
-
-const handleGlobalKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Escape') {
-    hideInputContextMenu()
-  }
-}
-
-const canCutInput = computed(() => {
-  const target = inputContextMenuTarget.value
-  return !!target && !target.readOnly && getSelectedText(target).length > 0
-})
-
-const canCopyInput = computed(() => getSelectedText(inputContextMenuTarget.value).length > 0)
-
-const canPasteInput = computed(() => {
-  const target = inputContextMenuTarget.value
-  return !!target && !target.readOnly && !target.disabled
-})
-
-const canSelectAllInput = computed(() => {
-  const target = inputContextMenuTarget.value
-  return !!target && target.value.length > 0
-})
-
-const handleInputCopy = async () => {
-  const target = inputContextMenuTarget.value
-  const text = getSelectedText(target)
-  if (!target || !text) return
-  focusTarget(target)
-  await writeClipboardText(text)
-  hideInputContextMenu()
-}
-
-const handleInputCut = async () => {
-  const target = inputContextMenuTarget.value
-  const text = getSelectedText(target)
-  if (!target || target.readOnly || !text) return
-  focusTarget(target)
-
-  try {
-    await writeText(text)
-  } catch {
-    return
-  }
-
-  const { start } = getSelectionRange(target)
-  replaceSelectedText(target, '')
-  try {
-    target.setSelectionRange(start, start)
-  } catch {}
-  hideInputContextMenu()
-}
-
-const handleInputPaste = async () => {
-  const target = inputContextMenuTarget.value
-  if (!target || target.readOnly || target.disabled) return
-  focusTarget(target)
-  const text = await readClipboardText()
-  if (text === null) return
-  replaceSelectedText(target, text)
-  hideInputContextMenu()
-}
-
-const handleInputSelectAll = () => {
-  const target = inputContextMenuTarget.value
-  if (!target) return
-  focusTarget(target)
-  target.select()
-  hideInputContextMenu()
-}
 
 const normalizeImportItems = (items: any): any[] => {
   const arr = Array.isArray(items) ? items : [];
@@ -434,11 +253,6 @@ onMounted(async () => {
   (window as any).__appImportDialogReady = true;
   window.addEventListener('navigate-tab', handleNavigateTab as EventListener)
   window.addEventListener('open-login', openLoginDialog)
-  document.addEventListener('contextmenu', handleGlobalContextMenu, true)
-  document.addEventListener('mousedown', handleGlobalPointerDown, true)
-  document.addEventListener('keydown', handleGlobalKeydown, true)
-  window.addEventListener('resize', hideInputContextMenu)
-  window.addEventListener('blur', hideInputContextMenu)
 });
 
 let stopWebsiteSync: (() => void) | undefined
@@ -465,11 +279,6 @@ onUnmounted(() => {
   stopWebsiteSync?.()
   window.removeEventListener('navigate-tab', handleNavigateTab as EventListener)
   window.removeEventListener('open-login', openLoginDialog)
-  document.removeEventListener('contextmenu', handleGlobalContextMenu, true)
-  document.removeEventListener('mousedown', handleGlobalPointerDown, true)
-  document.removeEventListener('keydown', handleGlobalKeydown, true)
-  window.removeEventListener('resize', hideInputContextMenu)
-  window.removeEventListener('blur', hideInputContextMenu)
   document.removeEventListener('scroll', pinAppViewport, true)
 })
 
@@ -571,18 +380,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <Transition name="context-menu-pop">
-    <div
-      v-if="inputContextMenuVisible"
-      class="global-input-context-menu"
-      :style="{ left: `${inputContextMenuX}px`, top: `${inputContextMenuY}px` }"
-    >
-      <button class="global-input-context-menu-item" :disabled="!canCutInput" @click="handleInputCut">剪切</button>
-      <button class="global-input-context-menu-item" :disabled="!canCopyInput" @click="handleInputCopy">复制</button>
-      <button class="global-input-context-menu-item" :disabled="!canPasteInput" @click="handleInputPaste">粘贴</button>
-      <button class="global-input-context-menu-item" :disabled="!canSelectAllInput" @click="handleInputSelectAll">全选</button>
-    </div>
-  </Transition>
+  <InputContextMenu />
 </template>
 
 <style scoped>
@@ -739,69 +537,6 @@ a {
 
 a:hover {
   color: #535bf2;
-}
-
-.global-input-context-menu {
-  position: fixed;
-  z-index: 100000;
-  min-width: 150px;
-  padding: 6px;
-  border-radius: 10px;
-  border: 1px solid var(--context-menu-border, rgba(255, 255, 255, 0.55));
-  background: var(--context-menu-bg, rgba(255, 255, 255, 0.42));
-  backdrop-filter: blur(40px) saturate(180%);
-  -webkit-backdrop-filter: blur(40px) saturate(180%);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 rgba(255, 255, 255, 0.5);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  transform-origin: top left;
-  overflow: visible;
-}
-
-.context-menu-pop-enter-active,
-.context-menu-pop-leave-active {
-  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.context-menu-pop-enter-from,
-.context-menu-pop-leave-to {
-  opacity: 0;
-  transform: translateY(-4px) scale(0.96);
-}
-
-.context-menu-pop-enter-to,
-.context-menu-pop-leave-from {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.global-input-context-menu-item {
-  border: none;
-  background: transparent;
-  color: var(--text-primary, #2d3748);
-  text-align: left;
-  padding: 9px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.global-input-context-menu-item:hover:not(:disabled) {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.06));
-}
-
-.global-input-context-menu-item:disabled {
-  color: var(--text-disabled, #a0aec0);
-  cursor: not-allowed;
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .global-input-context-menu {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: var(--bg-secondary, #ffffff);
-  }
 }
 
 h1 {

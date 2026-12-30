@@ -6,6 +6,11 @@ import "./styles/settings-form.css";
 import App from "./App.vue";
 import { initGlobalTheme } from "./composables/useTheme";
 
+// 仅拦截应用文档的原生右键菜单。捕获阶段取消默认动作，仍让组件处理选区、输入框和业务菜单。
+const preventWebviewMenu = (event: Event) => event.preventDefault();
+document.addEventListener('contextmenu', preventWebviewMenu, true);
+import.meta.hot?.dispose(() => document.removeEventListener('contextmenu', preventWebviewMenu, true));
+
 // 等待Tauri初始化完成
 async function initApp() {
   // 检查是否在Tauri环境中
@@ -45,22 +50,6 @@ async function initApp() {
     console.error('Failed to initialize theme system:', error);
   });
 
-  // 禁用webview默认右键菜单
-  document.addEventListener('DOMContentLoaded', () => {
-    document.addEventListener('contextmenu', (e) => {
-      // 检查是否点击在自定义右键菜单组件上
-      const target = e.target as Element;
-      const isCustomMenu = target.closest('.context-menu') || 
-                          target.closest('.menu-item') ||
-                          target.closest('[data-custom-menu]');
-      
-      // 如果不是自定义菜单组件，则阻止默认右键菜单
-      if (!isCustomMenu) {
-        e.preventDefault();
-      }
-    });
-  });
-  
   const stopWorkspaceEvents = installWorkspaceEventBuffer();
   const stopAgentRuntime = startAgentRuntime();
   window.addEventListener('beforeunload', stopAgentRuntime, { once: true });
