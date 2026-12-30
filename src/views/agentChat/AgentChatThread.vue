@@ -87,7 +87,8 @@
                   type="button"
                   :aria-expanded="processStates.get(message.id) ?? false"
                   :aria-controls="`${processPanelId}-${message.id}`"
-                  @click="toggleProcess(message.id)"
+                  @pointerdown.left="preparePanel($event, processStates, message.id)"
+                  @click="togglePanel($event, processStates, message.id)"
                 >
                   <span>{{ elapsed || '任务过程' }}</span>
                   <Icon class="reasoning-chevron" icon="lucide:chevron-right" width="14" height="14" aria-hidden="true" />
@@ -99,7 +100,7 @@
                   :id="section.process ? `${processPanelId}-${message.id}` : undefined"
                   :key="section.process ? 'process' : 'reply'"
                   class="thread-section"
-                  :class="{ 'is-process': section.process, 'is-open': section.process && processStates.get(message.id) }"
+                  :class="{ 'is-process disclosure-panel': section.process, 'is-open': section.process && processStates.get(message.id) }"
                   :inert="section.process && !processStates.get(message.id) || undefined"
                 >
                   <div class="thread-section-body">
@@ -109,18 +110,18 @@
                         <button
                           class="reasoning-toggle"
                           type="button"
-                          :aria-expanded="expandedReasoning.has(message.id)"
+                          :aria-expanded="expandedReasoning.get(message.id) ?? false"
                           :aria-controls="`${reasoningPanelId}-${message.id}`"
-                          @click="toggleReasoning(message.id)"
+                          @click="togglePanel($event, expandedReasoning, message.id)"
                         >
                           <span>{{ reasoningLabel(message.reasoningDurationMs) }}</span>
                           <Icon class="reasoning-chevron" icon="lucide:chevron-right" width="14" height="14" aria-hidden="true" />
                         </button>
                         <div
                           :id="`${reasoningPanelId}-${message.id}`"
-                          class="reasoning-panel"
-                          :class="{ 'is-open': expandedReasoning.has(message.id) }"
-                          :inert="expandedReasoning.has(message.id) ? undefined : true"
+                          class="reasoning-panel disclosure-panel"
+                          :class="{ 'is-open': expandedReasoning.get(message.id) }"
+                          :inert="!expandedReasoning.get(message.id) || undefined"
                         >
                           <div class="reasoning-clip">
                             <div class="reasoning-content">{{ message.reasoning }}</div>
@@ -135,7 +136,8 @@
                           type="button"
                           :aria-expanded="toolGroupStates.get(block.groupHead.key) ?? false"
                           :aria-controls="`${toolPanelId}-${block.key}`"
-                          @click="toggleToolGroup(block.groupHead.key)"
+                          @pointerdown.left="preparePanel($event, toolGroupStates, block.groupHead.key)"
+                          @click="togglePanel($event, toolGroupStates, block.groupHead.key)"
                         >
                           <span class="activity-icon" aria-hidden="true">
                             <Icon icon="lucide:wrench" width="14" height="14" />
@@ -151,7 +153,7 @@
                         <div
                           v-if="block.type === 'step'"
                           :id="block.groupHead ? `${toolPanelId}-${block.key}` : undefined"
-                          :class="{ 'tool-group-panel': block.groupHead, 'is-open': block.groupHead && toolGroupStates.get(block.groupHead.key) }"
+                          :class="{ 'tool-group-panel disclosure-panel': block.groupHead, 'is-open': block.groupHead && toolGroupStates.get(block.groupHead.key) }"
                           :inert="block.groupHead && !toolGroupStates.get(block.groupHead.key) || undefined"
                         >
                           <div :class="{ 'tool-group-content': block.groupHead }">
@@ -560,24 +562,18 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
       hasProcess,
     }
   }))
-const expandedReasoning = ref(new Set<string>())
+const expandedReasoning = ref(new Map<string, boolean>())
 const reasoningPanelId = useId()
-const toggleReasoning = (messageId: string) => {
-  const expanded = expandedReasoning.value
-  if (expanded.has(messageId)) expanded.delete(messageId)
-  else expanded.add(messageId)
+
+// 鼠标按下时先挂载折叠内容，避免首次解析 Markdown 占用展开的前几帧。
+const preparePanel = (event: PointerEvent, states: Map<string, boolean>, key: string) => {
+  if (event.pointerType === 'mouse' && !states.has(key)) states.set(key, false)
 }
 
-const toggleToolGroup = (key: string) => {
+const togglePanel = (event: MouseEvent, states: Map<string, boolean>, key: string) => {
   if (selectedChatText()) return
-  const states = toolGroupStates.value
   states.set(key, !states.get(key))
-}
-
-const toggleProcess = (id: string) => {
-  if (selectedChatText()) return
-  const states = processStates.value
-  states.set(id, !states.get(id))
+  void holdForDisclosure(event.currentTarget as HTMLButtonElement)
 }
 
 const onSearchResultsWheel = (event: WheelEvent) => {
@@ -614,7 +610,7 @@ const hideBrokenFavicon = (event: Event) => {
   image.style.display = 'none'
 }
 
-const { threadRef, threadBarRef, threadThumbRef, threadScroll, selectedChatText, selectionMenuVisible, selectionMenuX, selectionMenuY, selectionMenuItems, onSelectionMenuClick, onThreadContextMenu, hideSelectionMenu, onThreadPointerDown, updateThreadPinned, jumpThreadToBottom, onThreadWheel, onThreadTouchStart, onThreadTouchMove, onThreadScrollbarDown } = useThreadView({
+const { threadRef, threadBarRef, threadThumbRef, threadScroll, selectedChatText, holdForDisclosure, selectionMenuVisible, selectionMenuX, selectionMenuY, selectionMenuItems, onSelectionMenuClick, onThreadContextMenu, hideSelectionMenu, onThreadPointerDown, updateThreadPinned, jumpThreadToBottom, onThreadWheel, onThreadTouchStart, onThreadTouchMove, onThreadScrollbarDown } = useThreadView({
   chatId: activeChatId, pinned: threadPinned,
   contentStamp: () => {
     const last = activeChat.value?.messages.at(-1)
@@ -742,6 +738,7 @@ defineExpose({
   user-select: text;
 }
 
+.task-elapsed,
 .activity-icon,
 .search-results-chevron {
   -webkit-user-select: none;
@@ -909,6 +906,8 @@ defineExpose({
 .assistant-turn {
   --assistant-meta-color: color-mix(in srgb, var(--text-secondary, #86868b) 78%, var(--text-primary, #1d1d1f));
   --assistant-turn-gap: 10px;
+  --disclosure-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --disclosure-feedback: cubic-bezier(0.23, 1, 0.32, 1);
   display: flex;
   flex-direction: column;
   gap: var(--assistant-turn-gap);
@@ -925,9 +924,6 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: var(--assistant-turn-gap);
-  min-block-size: 0;
-  min-inline-size: 0;
-  overflow: clip;
 }
 
 .activity-entry {
@@ -943,31 +939,48 @@ defineExpose({
   gap: 8px;
 }
 
-.tool-group-panel,
-.thread-section.is-process {
+.disclosure-panel {
+  --panel-gap: 0px;
+  --open-duration: 240ms;
   display: grid;
-  grid-template-rows: 0fr;
-  margin-block-start: calc(-1 * var(--assistant-turn-gap));
+  grid-template-rows: 0px 0fr;
+  margin-block-start: calc(-1 * var(--panel-gap));
   min-inline-size: 0;
-  transition: grid-template-rows 160ms ease-out, margin-block-start 160ms ease-out;
+  opacity: 0;
+  transition: grid-template-rows 160ms var(--disclosure-ease), opacity 140ms var(--disclosure-ease);
 }
 
-.tool-group-panel.is-open,
-.thread-section.is-process.is-open {
-  grid-template-rows: 1fr;
-  margin-block-start: 0;
+/* 第一行收放外层 flex 间距，第二行按内容自然高度展开。 */
+.tool-group-panel,
+.thread-section.is-process {
+  --panel-gap: var(--assistant-turn-gap);
+}
+
+.disclosure-panel > * {
+  grid-row: 2;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: clip;
+}
+
+.disclosure-panel:has(> * > :nth-child(6)) {
+  --open-duration: 280ms;
+}
+
+.disclosure-panel.is-open {
+  grid-template-rows: var(--panel-gap) 1fr;
+  opacity: 1;
+  transition: grid-template-rows var(--open-duration) var(--disclosure-ease),
+    opacity 160ms var(--disclosure-feedback) 30ms;
 }
 
 .tool-group-content {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-block-size: 0;
-  min-inline-size: 0;
   margin-inline-start: 7px;
   padding-inline-start: 15px;
   border-inline-start: 1px solid color-mix(in srgb, var(--text-primary, #1d1d1f) 12%, transparent);
-  overflow: clip;
 }
 
 button.activity-line {
@@ -1004,7 +1017,11 @@ button.activity-line.is-group-toggle {
 .search-results-chevron {
   flex: 0 0 auto;
   margin-block-start: calc((var(--activity-line-height) - 14px) / 2);
-  transition: transform 160ms ease-out;
+}
+
+.search-results-chevron,
+.reasoning-chevron {
+  transition: transform 140ms var(--disclosure-feedback);
 }
 
 .is-group-toggle .search-results-chevron { margin-block-start: 0; }
@@ -1013,10 +1030,17 @@ button.activity-line.is-group-toggle {
   transform: rotate(90deg);
 }
 
+button:focus-visible + .disclosure-panel,
+button:focus-visible .reasoning-chevron,
+button:focus-visible .search-results-chevron {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .search-results-chevron,
-  .tool-group-panel,
-  .thread-section.is-process {
+  .reasoning-chevron,
+  .disclosure-panel,
+  .disclosure-panel.is-open {
     transition: none;
   }
 }
@@ -1463,36 +1487,10 @@ button.activity-line.is-group-toggle {
 
 .reasoning-chevron {
   flex: none;
-  transition: transform 160ms ease-out;
 }
 
 .reasoning-toggle[aria-expanded="true"] .reasoning-chevron {
   transform: rotate(90deg);
-}
-
-.reasoning-panel {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition: grid-template-rows 160ms ease-out, opacity 120ms ease-out;
-}
-
-.reasoning-panel.is-open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  transition-duration: 200ms, 160ms;
-}
-
-.reasoning-clip {
-  min-height: 0;
-  overflow: clip;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .reasoning-chevron,
-  .reasoning-panel {
-    transition: none;
-  }
 }
 
 .reasoning-content {

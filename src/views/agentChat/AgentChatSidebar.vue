@@ -217,6 +217,8 @@ onMounted(() => bind())
 
 .new-chat {
   flex-shrink: 0;
+  font-size: 14px;
+  font-weight: 450;
   color: var(--text-secondary, #718096);
 }
 
@@ -233,11 +235,11 @@ onMounted(() => bind())
 .chat-item-main {
   flex: 1;
   min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
 }
 
 .chat-item-name {
-  font-size: 14px;
-  font-weight: 450;
   line-height: 1.3;
   color: var(--text-primary, #2d3748);
   overflow: hidden;

@@ -368,6 +368,68 @@ it('folds completed progress above the final reply and keeps saved questions vis
   expect(thread().textContent).toContain(answer)
 })
 
+it('prepares a mouse disclosure while keeping the process inert until the click', async () => {
+  state.chat.value = { messages: [{
+    id: 'prepared', role: 'assistant', status: 'done', content: '完成', reasoning: '过程记录',
+    run: { status: 'completed', startedAt: 1000, updatedAt: 2000 }, steps: [],
+  }] }
+  await nextTick()
+  const button = thread().querySelector<HTMLButtonElement>('button.task-elapsed')!
+  const panel = document.getElementById(button.getAttribute('aria-controls')!)!
+  for (const pointerType of ['touch', 'mouse']) {
+    button.dispatchEvent(new PointerEvent('pointerdown', { pointerType, button: 0, bubbles: true }))
+    await nextTick()
+    expect(panel.textContent?.includes('过程记录')).toBe(pointerType === 'mouse')
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(panel.hasAttribute('inert')).toBe(true)
+    document.dispatchEvent(new PointerEvent('pointerup', { pointerType }))
+  }
+  const reasoning = panel.querySelector('.assistant-reasoning')
+  button.click()
+  await nextTick()
+  expect(panel.hasAttribute('inert')).toBe(false)
+  expect(panel.querySelector('.assistant-reasoning')).toBe(reasoning)
+})
+
+it('does not follow expanding panels and only resumes at the bottom after a reversal', async () => {
+  state.chat.value = { messages: [{
+    id: 'motion', role: 'assistant', status: 'done', content: '完成', reasoning: '过程记录', steps: [],
+  }] }
+  await nextTick()
+  const pane = thread()
+  let height = 600
+  Object.defineProperties(pane, {
+    scrollHeight: { get: () => height }, clientHeight: { value: 400 }, scrollTop: { value: 200, writable: true },
+  })
+  const toggle = pane.querySelector<HTMLButtonElement>('.reasoning-toggle')!
+  const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!
+  const opening = Promise.withResolvers<void>()
+  const closing = Promise.withResolvers<void>()
+  panel.getAnimations = vi.fn()
+    .mockReturnValueOnce([{ finished: opening.promise }])
+    .mockReturnValueOnce([{ finished: closing.promise }])
+  const resize = (size: number) => {
+    height = size
+    pane.dispatchEvent(new Event('scroll'))
+    return pinned
+  }
+  toggle.click()
+  await nextTick()
+  document.dispatchEvent(new Event('selectionchange'))
+  expect(resize(720)).toBe(false)
+  expect(pane.scrollTop).toBe(200)
+  toggle.click()
+  await nextTick()
+  opening.reject(new DOMException('Reversed', 'AbortError'))
+  expect(resize(600)).toBe(true)
+  await Promise.allSettled([opening.promise])
+  expect(resize(680)).toBe(false)
+  resize(600)
+  closing.resolve()
+  await Promise.allSettled([closing.promise])
+  expect(resize(650)).toBe(true)
+})
+
 it('only uses recorded timing and preserves unmarked historical replies', async () => {
   const olderRun = { ...newRun('older', 1000), startedAt: undefined }
   transitionRun(olderRun, 'running', 1200)
