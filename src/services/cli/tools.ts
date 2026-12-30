@@ -25,6 +25,7 @@ import { validateCliToolScope, type CliContext, type CliParams } from './contrac
 import { sessionBusy } from './tasks'
 import { requiredText } from './values'
 import { describeActivity } from '../agent/activity'
+import { cliToolTitle } from '../agent/chatTitle'
 import { redactObject } from '../security/secretRedaction'
 
 // A restored conversation with the same ID must take a new observation.
@@ -59,7 +60,7 @@ export async function startCliTool(p: CliParams<'tools.run'>, context: CliContex
   await context.assertActive()
   if (existing && store.liveSession(existing.id) !== existing) throw new Error('对话已删除，未启动任务')
   if (existing && (sessionBusy(existing) || store.chatAborts.has(existing.id))) throw new Error('对话正在运行')
-  const session = existing || store.createChat({ title: `CLI · ${p.name}`, activate: false })
+  const session = existing || store.createChat({ title: cliToolTitle(p.name, safeArgs), activate: false })
   const previous = [...session.messages].reverse().find(message => message.role === 'assistant' && message.run)?.run
   const messageId = crypto.randomUUID()
   session.messages.push({

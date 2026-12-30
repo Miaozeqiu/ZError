@@ -98,11 +98,21 @@ try {
   assert.equal((await call('questions.list', { folderId:second, page:1, pageSize:10 })).total, questions.length); checks.push('普通批量工具实际入库');
   // 本地模型返回受控工具调用，验证真实 Agent 的工具发现、上下文传递和结果引用，不消耗远程额度。
   const third = (await call('folders.add', { name:`Agent 导入回归 ${Date.now()}` })).id; folders.add(third);
-  let requests = 0;
+  let requests = 0, titles = 0;
+  const summaryTitle = 'Word 题库导入验证';
   modelServer = createServer(async (req, res) => {
     try {
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
-      const input = JSON.parse(Buffer.concat(chunks).toString()); requests++;
+      const input = JSON.parse(Buffer.concat(chunks).toString());
+      if (!input.tools?.length && input.messages[0]?.content?.includes('会话标题')) {
+        titles++;
+        assert.deepEqual(input.messages.map(m => m.role), ['system', 'user']);
+        assert.ok(!input.messages[1].content.includes(fixture) && !input.messages[1].content.includes('回归测试题'));
+        res.writeHead(200, {'Content-Type':'text/event-stream'});
+        res.end(`data: ${JSON.stringify({choices:[{index:0, delta:{role:'assistant',content:summaryTitle},finish_reason:'stop'}]})}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      requests++;
       assert.ok(requests <= 8, '模型调用不得无限循环');
       const results = input.messages.filter(message => message.role === 'tool').map(message => {
         try { return JSON.parse(message.content); } catch { return {}; }
@@ -139,6 +149,17 @@ try {
   const agentRows = await call('questions.list',{folderId:third,page:1,pageSize:1});
   assert.equal(agentRows.total,expected);
   checks.push('真实 Agent 回合经本地模型发现工具、读文件、脚本解析和保存（6 次模型请求）');
+  const deadline = Date.now() + 5000;
+  let snapshot;
+  do {
+    snapshot = (await call('agent.list')).find(item => item.id === agent.id);
+    if (snapshot?.title === summaryTitle) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  assert.equal(titles, 1);
+  assert.equal(snapshot?.title, summaryTitle);
+  assert.equal(snapshot.updatedAt, agent.updatedAt);
+  checks.push('侧栏标题独立概括一次，不包含文档内容，不改变任务时间');
   const report = { status:'passed', count:expected, checks, testedAt:new Date().toISOString() };
   await writeFile(resolve(output, 'desktop-import.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report, null, 2));

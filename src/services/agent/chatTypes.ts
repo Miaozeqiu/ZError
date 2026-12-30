@@ -134,6 +134,7 @@ export interface AgentSubagentJob {
 export interface AgentChatSession {
   id: string
   title: string
+  titleSource?: 'local' | 'model' | 'custom'
   messages: AgentChatMessage[]
   attachments?: AgentChatAttachment[]
   studySubjectId?: number

@@ -53,6 +53,8 @@ import { formatQuizOptionQuotes } from './quizAttemptText'
 import { contextSummaryPrompt, splitCompactedHistory } from './context'
 import { clipAgentDebug, logAgentDebug } from './debugLog'
 import { isFileAttachment, isImageAttachment } from './folderTokens'
+import { isTopicMessage, localChatTitle } from './chatTitle'
+import { summarizeChatTitle } from './chatTitleGeneration'
 import { buildModelHistory } from './modelHistory'
 import { additionalTopics, turnPromptScope } from './promptScope'
 import { browserWorkflowForTurn, topicInstructions, siteToolWorkflowInstructions } from './prompts'
@@ -164,13 +166,13 @@ export const sendChatMessage = async (
   })
 
   const live = liveSession(sessionId)
-  const titleText = (content || quizOptionQuotes?.[0]?.question || '').slice(0, 24)
+  let initialTitle: string | undefined
   if (live) {
-    if (live.title === '新对话' && !live.messages.length) {
-      live.title = attachments?.find(isFileAttachment)?.fileName
-        || attachments?.[0]?.folderPath
-        || attachments?.[0]?.fileName
-        || titleText
+    if (!live.parentId && !options?.kind && (live.titleSource === 'local' || (!live.titleSource && live.title === '新对话'))
+      && !live.messages.some(isTopicMessage)) {
+      initialTitle = localChatTitle(userMessage)
+      live.title = initialTitle
+      live.titleSource = 'local'
     }
     live.updatedAt = Date.now()
     if (changedGoal) live.todos = undefined
@@ -204,12 +206,15 @@ export const sendChatMessage = async (
     }
     const current = liveSession(sessionId)
     if (!current) return
-    if (current.title === titleText) current.title = (safeContent || quizOptionQuotes?.[0]?.question || '').slice(0, 24)
     content = safeContent
     patchMessage(sessionId, userMessage.id, {
       content,
       ...(quizOptionQuotes ? { quizOptionQuotes, modelContent: modelText() } : {}),
     })
+    if (initialTitle && current.titleSource === 'local' && current.title === initialTitle) {
+      initialTitle = localChatTitle({ ...userMessage, content, quizOptionQuotes })
+      current.title = initialTitle
+    }
     if (options?.kind !== 'watch') {
       await prepareTurn(abort.signal, () => attachStudyFromUserText(sessionId, content, abort.signal))
       rememberBrowserTaskIntent(sessionId, content, priorTask.goalHistory)
@@ -268,6 +273,8 @@ export const sendChatMessage = async (
       ? await prepareTurn(abort.signal, () => uninstalledBrowseTarget(content).catch(() => undefined)) : undefined
     const entryAvailable = () => Boolean(entry && isBrowserHome(peekAppBrowserUrl(liveBrowserId())))
     const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
+    const titleModel = initialTitle && isTopicMessage(userMessage)
+      ? modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.() : null
     const loop = await runAgentTurnLoop({
       sessionId,
       assistantId,
@@ -372,6 +379,9 @@ export const sendChatMessage = async (
     const finished = sessions.value
       .find((item) => item.id === sessionId)
       ?.messages.find((message) => message.id === assistantId)
+    if (finished && initialTitle && titleModel) {
+      void summarizeChatTitle(sessionId, { modelId: titleModel.id, title: initialTitle })
+    }
     if (finished && (!loop.taskOutcome || loop.taskOutcome === 'completed')) {
       const auto = shouldAutoEvalStudy(sessionId, finished)
       if (auto.yes) {

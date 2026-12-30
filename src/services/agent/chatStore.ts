@@ -6,6 +6,7 @@ import { interruptRun } from './core/run'
 import { computed, reactive, ref, watch } from 'vue'
 import { readSecureDocument } from '../security/secureStore'
 import { CHAT_HISTORY_LIMIT, createChatPersistence, disposableChatIds } from './chatPersistence'
+import { restoreChatTitle } from './chatTitle'
 import { browserControlState } from '../browser/control'
 import { saveTemporaryBrowsers } from '../browser/appBrowser'
 import type { ImportTaskStep } from '../app/importTasks'
@@ -31,6 +32,7 @@ export const activeId = ref<string | null>(null)
 export const newChatDraft = ref<AgentChatSession | null>(null)
 export const chatListCollapsed = ref(false)
 export const chatAborts = new Map<string, AbortController>()
+export const titleRequests = reactive(new Map<string, AbortController>())
 export const activeModelRequests = reactive(new Map<string, string>())
 export const composerAttachments = ref<AgentChatAttachment[]>([])
 
@@ -115,6 +117,7 @@ const loadPersisted = async () => {
       })),
     }))
     restored.forEach(chatDocuments.restore)
+    restored.forEach(restoreChatTitle)
     sessions.value = [...sessions.value, ...restored]
     const draftSelected = activeId.value === null && newChatDraft.value
     if (!draftSelected && !sessions.value.some(session => session.id === activeId.value)) {
@@ -230,6 +233,13 @@ export const patchSession = (sessionId: string, mutate: (session: AgentChatSessi
   const next = mutate(current)
   if (next !== current) Object.assign(current, next)
   if (current !== newChatDraft.value) persistSoon()
+}
+
+export const renameChat = (id: string, title: string) => {
+  const name = title.trim()
+  if (!name) return
+  titleRequests.get(id)?.abort()
+  patchSession(id, session => ({ ...session, title: name, titleSource: 'custom' }))
 }
 
 export const patchMessage = (sessionId: string, messageId: string, patch: Partial<AgentChatMessage>) => {
@@ -395,6 +405,7 @@ type NewChatOptions = Partial<Pick<AgentChatSession, 'title' | 'attachments' | '
 const makeChatSession = (init?: NewChatOptions): AgentChatSession => ({
   id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   title: init?.title || '新对话',
+  titleSource: init?.title && init.title !== '新对话' ? 'custom' : undefined,
   messages: [],
   attachments: init?.attachments,
   studySubjectId: Number(init?.studySubjectId) > 0 ? Number(init?.studySubjectId) : undefined,
@@ -445,7 +456,10 @@ export const attachFileToChat = (input: {
     attachment,
     ...(target.attachments || []).filter((item) => item.filePath !== attachment.filePath),
   ]
-  if (!target.title || target.title === '新对话') target.title = fileName
+  if (!target.titleSource && (!target.title || target.title === '新对话')) {
+    target.title = fileName
+    target.titleSource = 'local'
+  }
   target.updatedAt = Date.now()
   if (target !== newChatDraft.value) persist()
 }
@@ -523,7 +537,8 @@ export const ensureBrowserChat = (input: { browserId: string; title?: string }) 
   if (!browserId) return null
   const draft = newChatDraft.value
   if (draft?.browserId === browserId || draft?.browserIds?.includes(browserId)) {
-    patchSession(draft.id, current => ({ ...current, browserId, title: input.title || current.title }))
+    patchSession(draft.id, current => ({ ...current, browserId, title: input.title || current.title,
+      titleSource: input.title ? 'custom' : current.titleSource }))
     return draft
   }
   const keep = sessions.value.find((item) => !item.parentId
@@ -534,6 +549,7 @@ export const ensureBrowserChat = (input: { browserId: string; title?: string }) 
         ...current,
         browserId,
         title: input.title || current.title,
+        titleSource: input.title ? 'custom' : current.titleSource,
         updatedAt: Date.now(),
       }))
     }
@@ -562,6 +578,8 @@ const releaseQuizCache = (session: AgentChatSession) => {
 }
 
 const releaseChatMemory = (id: string) => {
+  titleRequests.get(id)?.abort()
+  titleRequests.delete(id)
   void import('@tauri-apps/api/core').then(({ invoke }) => invoke('revoke_agent_documents', {sessionId: id})).catch(() => {})
   void Promise.all([
     import('./toolShared').then(mod => mod.clearListedQuestions(id)),
@@ -606,6 +624,7 @@ export const clearBrowserChat = (browserId: string) => {
   releaseChatMemory(session.id)
   patchSession(session.id, (current) => ({
     ...current,
+    ...(current.titleSource && current.titleSource !== 'custom' ? { title: '新对话', titleSource: undefined } : {}),
     messages: [],
     todos: [],
     contextSummary: undefined,

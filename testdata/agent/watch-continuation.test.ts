@@ -28,6 +28,8 @@ vi.mock('../../src/services/model/config', () => ({
 vi.mock('../../src/services/model/protocol', () => ({ resolveRuntimeModelId: () => 'test-model',
   resolveExecutableModelJsCode: () => "async function processModel(input, config, fetch, signal) { return fetch('https://model.test', {signal, body: JSON.stringify({ tools: input.tools, messages: input.messages })}); }" }))
 vi.mock('../../src/services/security/secureFetch', () => ({ secureFetch: api.fetch }))
+// 此处的逐轮响应与请求次数专属主任务，独立的标题请求在 chat-first-send 和桌面导入回归中验证。
+vi.mock('../../src/services/agent/chatTitleGeneration', () => ({ summarizeChatTitle: vi.fn() }))
 vi.mock('../../src/services/study/graphStream', () => ({ studyGraphStream: { value: null }, finishStudyGraphStream: vi.fn() }))
 vi.mock('../../src/services/study/timelineSummary', () => ({ finalizeStudySessionSummary: vi.fn() }))
 vi.mock('../../src/services/agent/agentProfiles', () => ({ getActiveAgentProfile: () => ({}) }))
