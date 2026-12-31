@@ -62,6 +62,34 @@ const choose = async (row: Element, label: string) => {
 }
 
 describe('one settings card per website', () => {
+  it('opens the right website from its more button, toggles and restores keyboard focus', async () => {
+    const button = (id: string) => site(id).querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    const first = button('chaoxing')
+    const second = button('zjooc')
+    expect(first.getAttribute('aria-label')).toContain('学习通')
+    expect(first.querySelector('svg')).not.toBeNull()
+    const click = async (target: HTMLButtonElement) => {
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      await nextTick()
+      target.click()
+      await nextTick()
+    }
+    await click(first)
+    expect(first.getAttribute('aria-expanded')).toBe('true')
+    expect(menuItem('删除网站').getAttribute('aria-disabled')).toBe('true')
+    await click(first)
+    expect(first.getAttribute('aria-expanded')).toBe('false')
+    await click(first)
+    await click(second)
+    expect(first.getAttribute('aria-expanded')).toBe('false')
+    expect(second.getAttribute('aria-expanded')).toBe('true')
+    expect(menuItem('删除网站').getAttribute('aria-disabled')).toBe('false')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(document.activeElement).toBe(second)
+    expect(second.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('shows a single experience entry with the same label for repository websites', async () => {
     state.repository = true
     const { websiteRepositoryStates } = await import('../../src/services/agent/websiteRepository')
@@ -266,7 +294,8 @@ describe('one settings card per website', () => {
 
   it('offers actions for the selected website and requires confirmation to delete it', async () => {
     const portal = site('menhu.haou.edu.cn')
-    expect(portal.querySelector('button')).toBeNull()
+    expect(portal.querySelectorAll('button')).toHaveLength(1)
+    expect(portal.querySelector('button')?.getAttribute('aria-haspopup')).toBe('menu')
     await openMenu(portal)
     expect(menuItem('账号密码')).toBeDefined()
     expect(menuItem('操作经验')).toBeDefined()
