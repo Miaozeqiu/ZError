@@ -49,7 +49,7 @@
 
   <!-- OCS配置对话框 -->
 
-  <OCSConfigDialog v-if="showOCSConfig" :visible="showOCSConfig" :current-port="configuredPort" @close="showOCSConfig = false"
+  <OCSConfigDialog v-if="showOCSConfig" :visible="showOCSConfig" :current-port="serverRunning ? serverPort ?? configuredPort : configuredPort" @close="showOCSConfig = false"
     @test="testOCSConnection" />
 
   <ModelWarningDialog :visible="showNoModelDialog" @close="showNoModelDialog = false"

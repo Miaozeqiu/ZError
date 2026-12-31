@@ -15,7 +15,7 @@
           >
             <AgentChatFeatureCards
               v-if="showFeatureCards"
-              :active-subject-id="activeChat?.studySubjectId"
+              @course="emit('course')"
               @import="emit('import')"
               @organize="emit('organize')"
               @explain="emit('explain')"
@@ -326,6 +326,7 @@
                             v-if="!block.catalogOriginal || stepPanelStates.get(block.key)"
                             :key="block.key"
                             custom-id="agent-chat"
+                            :courses="block.process ? undefined : siteCourses.get(message.id)"
                             mode="chat"
                             :content="block.content"
                             :final="message.status !== 'streaming'"
@@ -433,6 +434,7 @@ import AgentThinking from './AgentThinking.vue'
 import AgentChatFeatureCards from './AgentChatFeatureCards.vue'
 import AgentQuizCard from './AgentQuizCard.vue'
 import AgentCampusCatalog from './AgentCampusCatalog.vue'
+import { coursesByMessage } from '../../services/agent/siteCourses'
 import AgentQuizReview from './AgentQuizReview.vue'
 import AgentQuoteCard from './AgentQuoteCard.vue'
 import {
@@ -513,6 +515,7 @@ const homeworkByMessage = computed(() => {
 })
 
 const emit = defineEmits<{
+  course: []
   import: []
   organize: []
   explain: []
@@ -571,6 +574,7 @@ const hasTurnFooter = (message: AgentChatMessage) => Boolean(
   || (message.status === 'streaming' && (loginRequest.value || waitingForWebsiteVerification.value || message.awaitingVideo))
   || waitingForReply(message)
 )
+const siteCourses = computed(() => coursesByMessage(activeChat.value?.messages || []))
 const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || [], hasTurnFooter)
   .map(({ message, timeline, receipt }) => ({
     message,
@@ -939,10 +943,12 @@ defineExpose({
   font-weight: 600;
   line-height: 1.55;
   color: var(--chat-user-bubble-text, #0d274a);
+  -webkit-text-stroke: 0.2px currentColor;
   white-space: pre-wrap;
 }
 
 :deep(.folder-mention) {
+  -webkit-text-stroke: 0;
   display: inline-block;
   vertical-align: middle;
   height: 18px;
@@ -1124,6 +1130,8 @@ button:focus-visible .search-results-chevron {
 }
 
 .assistant-text {
+  /* 中文 Windows 的默认 monospace 可能把整段英文代码也交给新宋体。 */
+  --chat-code-font: 'SFMono-Regular', Menlo, Consolas, 'Cascadia Mono', 'Liberation Mono', 'Microsoft YaHei UI', 'PingFang SC', monospace;
   color: var(--chat-assistant-text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   font-size: 15px;
@@ -1438,8 +1446,9 @@ button:focus-visible .search-results-chevron {
   border-radius: 8px;
   background: var(--code-bg, color-mix(in srgb, var(--text-primary, #2d3748) 5.5%, var(--bg-secondary, #fff)));
   color: var(--code-fg, var(--text-primary, #2d3748));
-  font-size: 12px;
-  line-height: 1.55;
+  font-family: var(--chat-code-font);
+  font-size: 13px;
+  line-height: 1.6;
   white-space: pre;
 }
 
@@ -1459,12 +1468,12 @@ button:focus-visible .search-results-chevron {
   position: absolute;
   top: 6px;
   right: 10px;
-  font-family: inherit;
-  font-size: 10px;
+  font-family: system-ui, sans-serif;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1;
-  color: color-mix(in srgb, var(--text-primary, #2d3748) 42%, transparent);
+  color: var(--assistant-meta-color);
   pointer-events: none;
   user-select: none;
 }
@@ -1473,11 +1482,17 @@ button:focus-visible .search-results-chevron {
 .assistant-text :deep(.markstream-pre__code),
 .assistant-text :deep(pre code.hljs) {
   display: block;
+  font-family: var(--chat-code-font);
   font-size: inherit;
   line-height: inherit;
   background: transparent;
   padding: 0;
   white-space: inherit;
+}
+
+.assistant-text :deep(pre code.language-json) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .assistant-text :deep(hr),
@@ -1496,6 +1511,7 @@ button:focus-visible .search-results-chevron {
 
 .assistant-text :deep(:not(pre) > code) {
   color: var(--chat-assistant-text);
+  font-family: var(--chat-code-font);
   font-size: 0.875em;
   padding: 1px 5px;
   border-radius: 4px;

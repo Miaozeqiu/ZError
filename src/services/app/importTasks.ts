@@ -26,6 +26,7 @@ export interface ImportTaskStep {
   previewCount?: number
   /** 课程编号对应的封面，仅用于对话展示，不回放给模型。 */
   campusCovers?: Record<number, string>
+  siteCourseCovers?: Record<string, string>
   /** 仅当模型收到的是分段结果时，单独保留供卡片检索的完整目录。 */
   campusCatalogResult?: string
   status: ImportTaskStepStatus

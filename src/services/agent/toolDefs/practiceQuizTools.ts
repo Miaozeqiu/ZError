@@ -4,6 +4,46 @@ export const PRACTICE_QUIZ_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'get_question_server_config',
+      description: '只读本机题库配置，包括服务状态、端口、OCS 接口、局域网设置、答题模型和自动入库。用户明确要完整配置或可复制的 JSON 时传 include_json=true。无法查看外部 OCS 是否已粘贴配置。',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: { include_json: { type: 'boolean' } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'question_server',
+      description: 'ZError 本机题库 HTTP 服务（OCS 连接）。用户说“启动题库服务”默认指这里。直接 start 或 stop 即返回核实后的状态，无需先查询。仅按用户明确要求启停，查状态、地址或端口用 status。与校园题库无关。',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['action'],
+        properties: { action: { type: 'string', enum: ['status', 'start', 'stop'] } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_question',
+      description: '修改本地题库中已有的一道题，保留题号、文件夹和练习记录。只传要改的字段。用用户指定或 list_questions / search_questions 查到的本地题目 ID，重名时先核对。不可使用校园题库 ID、网页题号或练习序号。已自动读回核实，成功后无需再查。新增用 save_questions。',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['question_id'],
+        properties: {
+          question_id: { type: 'integer', minimum: 1 },
+          folder_id: { type: 'integer', minimum: 0, description: '已知所属文件夹时传入核对，根目录为 0' },
+          question: { type: 'string', description: '新题干' },
+          options: { type: 'string', description: '完整新选项，每行一项。仅明确清空选项时传空字符串' },
+          answer: { type: 'string', description: '新答案' },
+          question_type: { type: 'string', description: '新题型' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'move_questions',
       description: '把指定题目移到另一个文件夹。必须用 question_ids（来自 list_questions / search_questions），或用 keyword 在源文件夹里匹配。不要用这个工具移动整个文件夹，移动文件夹请用 move_folder。一次最多 50 道。',
       parameters: {

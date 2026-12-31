@@ -35,6 +35,7 @@ export type ToolReceipt = SiteResult & {
   folderId?: number
   total?: number
   total_saved?: number
+  updated?: number
   remaining?: number
   denied?: boolean
 }
@@ -70,7 +71,7 @@ export function toolReceipt(input: unknown): ToolReceipt {
   if (action && (action.kind === 'logout' || action.kind === 'account_hover') && typeof action.origin === 'string' && typeof action.browserId === 'string') {
     receipt.accountAction = { kind: action.kind, origin: action.origin, browserId: action.browserId, ...(typeof action.locator === 'string' ? { locator: action.locator } : {}) }
   }
-  for (const key of ['observed_at', 'folderId', 'total', 'total_saved', 'remaining'] as const) {
+  for (const key of ['observed_at', 'folderId', 'total', 'total_saved', 'updated', 'remaining'] as const) {
     if (typeof value[key] === 'number') receipt[key] = value[key]
   }
   const repository = fields(value.repository)

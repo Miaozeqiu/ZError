@@ -3,7 +3,16 @@
     <AgentChatSidebar />
 
     <div class="chat-workspace workspace-panel">
-      <section ref="fileDropTarget" class="chat-main" @dragenter="fileDrop.enter" @dragover="fileDrop.over" @dragleave="fileDrop.leave" @drop="fileDrop.drop" :style="{ '--chat-composer-height': `${composerHeight}px` }">
+      <section
+        ref="fileDropTarget"
+        class="chat-main"
+        :class="{ 'is-table-drag': tableDrag, 'is-table-drop': tableDrag?.over }"
+        :style="{ '--chat-composer-height': `${composerHeight}px` }"
+        @dragenter="fileDrop.enter"
+        @dragover="fileDrop.over"
+        @dragleave="fileDrop.leave"
+        @drop="fileDrop.drop"
+      >
         <Transition name="file-drop">
           <div v-if="fileDrop.hovering.value" class="file-drop-overlay" :class="{ 'is-unsupported': !fileDrop.supported.value }" role="status" aria-live="polite">
             <span class="file-drop-label">{{ fileDrop.message.value }}</span>
@@ -15,6 +24,7 @@
           :show-feature-cards="showFeatureCards"
           :file-manager-label="fileManagerLabel"
           @import="startImportFromCard"
+          @course="startCourseFromCard"
           @organize="startOrganizeFromCard"
           @explain="startExplainFromCard"
           @quiz="startQuizFromCard"
@@ -76,6 +86,11 @@
             <AgentApprovalBar v-if="approvalPending" :key="approvalPending.id" :request="approvalPending" />
           </template>
         </AgentChatComposer>
+        <Teleport to="body">
+          <div v-if="tableDrag" class="table-drag" aria-hidden="true" :style="{ left: tableDrag.x + 'px', top: tableDrag.y + 'px' }">
+            {{ tableDrag.over ? '松开引用' : tableDrag.label }}
+          </div>
+        </Teleport>
       </section>
 
       <AgentChatWritePane
@@ -188,6 +203,7 @@ import { pendingTurns, cancelQueuedTurn } from '../services/agent/turnInbox'
 import { resumeQueuedTurn } from '../services/agent/chatLoop'
 import { useComposerAttachments } from './agentChat/useComposerAttachments'
 import { useAgentFileDrop } from './agentChat/useAgentFileDrop'
+import { useTableQuotes } from './agentChat/useTableQuotes'
 import { AGENT_DOCUMENT_EXTENSIONS as DOCUMENT_EXTS } from '../services/agent/attachmentFiles'
 import AgentChatSidebar from './agentChat/AgentChatSidebar.vue'
 import AgentChatThread from './agentChat/AgentChatThread.vue'
@@ -362,6 +378,11 @@ const startOrganizeFromCard = () => {
 
 const fillComposer = async (text: string) => {
   await composerCompRef.value?.fillComposer(text)
+}
+
+const startCourseFromCard = () => {
+  if (draft.value.trim()) return composerCompRef.value?.focusComposer()
+  void fillComposer('帮我完成网课：')
 }
 
 const startExplainFromCard = () => {
@@ -539,6 +560,8 @@ const addQuote = (input: AgentChatQuote) => {
   composerCompRef.value?.focusComposer()
 }
 
+const tableDrag = useTableQuotes(fileDropTarget, () => props.active ? activeChatId.value : null, addQuote)
+
 const removeQuote = (index: number) => {
   quotes.value.splice(index, 1)
   composerCompRef.value?.focusComposer()
@@ -695,6 +718,33 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   background: var(--bg-secondary, #fff);
 }
 
+.chat-main.is-table-drag :deep(.composer-box) {
+  outline: 1px dashed color-mix(in srgb, var(--text-secondary) 50%, transparent);
+  outline-offset: 3px;
+}
+
+.chat-main.is-table-drop :deep(.composer-box) {
+  outline: 1px solid var(--text-secondary);
+}
+
+.table-drag {
+  position: fixed;
+  z-index: 12000;
+  pointer-events: none;
+  user-select: none;
+  max-width: 220px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  padding: 7px 12px;
+  color: var(--text-primary);
+  font-size: 13px;
+  background: var(--bg-secondary);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+}
 
 .image-preview-overlay {
   position: fixed;

@@ -1,6 +1,7 @@
 import { packageWaitFor, registerPackageWait, savePackageCheckpoint } from './submissionWait'
 import { registerWebsiteServices } from './services'
 import type { ChatToolContext } from '../toolContext'
+import { takeCourseCovers } from '../siteCourses'
 import { installedWebsiteRuntimeTool, websiteRuntimeAuthorityActive, onWebsiteRepositoryChanged } from '../websiteRepository'
 import { getAgentPolicy } from '../agentPolicy'
 import { getBrowserState, onAppBrowserClosed } from '../../browser/appBrowser'
@@ -234,6 +235,8 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
       resume()
     }
     result = { ...result, observed, read_only: readOnly }
+    const covers = takeCourseCovers(name, result.result)
+    if (covers) ctx.setCourseCovers?.(covers)
     if (!checkpointWritten) return JSON.stringify(await redactNative(result))
     const workflowPending = (result.result as Record<string, unknown>).workflowPending === true
     if (!workflowPending) await websiteCheckpoints.remove(ctx.sessionId, checkpointId)

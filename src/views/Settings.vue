@@ -340,18 +340,38 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   margin: 0;
 }
 
-.page-switch-enter-active,
-.page-switch-leave-active {
-  transition: opacity 120ms ease-out;
-}
-
 .page-switch-leave-active {
   pointer-events: none;
 }
 
-.page-switch-enter-from,
-.page-switch-leave-to {
-  opacity: 0;
+@media (prefers-reduced-motion: no-preference) {
+  .page-switch-enter-active {
+    z-index: 1;
+    transition: opacity 200ms var(--workspace-ease), transform 240ms var(--workspace-ease);
+  }
+
+  .page-switch-enter-from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  .page-switch-leave-active {
+    transition: opacity 120ms var(--workspace-ease);
+  }
+
+  .page-switch-leave-to {
+    opacity: 0;
+  }
+
+  /* 分组稍后跟上，整页仍在同一段过渡内完成。 */
+  .page-switch-enter-active :deep(.settings-group:nth-child(n + 2)) {
+    transition: opacity 160ms var(--workspace-ease) 30ms, transform 200ms var(--workspace-ease) 30ms;
+  }
+
+  .page-switch-enter-from :deep(.settings-group:nth-child(n + 2)) {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

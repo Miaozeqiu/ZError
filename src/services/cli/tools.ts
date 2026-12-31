@@ -106,6 +106,7 @@ async function runTool(sessionId: string, assistantId: string, call: { id: strin
         invokeHostTool: (name, args) => host(name, args),
       })
       if (tool.id === call.id && (call.name === 'delete_folder' || call.name === 'delete_subject')) ctx.cliDeleteCallId = call.id
+      if (tool.id === call.id && call.name === 'question_server') ctx.questionServerAction = activityArgs.action
       return executeChatTool({ call: tool, ctx })
     }))
   }

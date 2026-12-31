@@ -71,7 +71,10 @@ export const estimateAgentContext = (
   const messages = session?.messages || []
   const recovery = turnRecovery(messages, recoveryMode(draftText))
   const taskText = goalTextFrom([...recovery.goalHistory, { content: draftText }])
-  const tools = modelAgentTools(available, session, { content: taskText, attachments }, installedWebsiteRuntimeTool, browserUrl, modelHasVision(model))
+  const scope = turnPromptScope(taskText, session, attachments, getEnabledSkillCatalog(), browserUrl)
+  const tools = scope.topics.has('guideOnly') ? [] : scope.topics.has('configOnly')
+    ? available.filter(t => t.function.name === 'get_question_server_config')
+    : modelAgentTools(available, session, { content: taskText, attachments }, installedWebsiteRuntimeTool, browserUrl, modelHasVision(model))
   const latest = session?.messages.at(-1)
   const workflow = session?.browserId && !sameBrowser
     ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [],
@@ -80,7 +83,7 @@ export const estimateAgentContext = (
   const summaryText = contextSummaryPrompt(summary)
   const summaryTokens = estimateTextTokens(summaryText)
   const system = turnSystemContext({
-    ...turnPromptScope(taskText, session, attachments, getEnabledSkillCatalog(), browserUrl),
+    ...scope,
     overlay: (getActiveAgentProfile()?.systemOverlay || '').trim(),
     platforms, summary: summaryText, recovery: recoveryPrompt(recovery, kept), environment: '',
   })

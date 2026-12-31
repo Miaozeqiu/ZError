@@ -5,8 +5,10 @@ import { LOAD_AGENT_TOOLS } from './toolDiscovery'
 import type { SkillCatalogEntry } from './agentSkills'
 import { isReadOnlyReviewGoal } from './taskGoals'
 import { plainWebPage } from './plainWebPage'
+import { productHelp } from './productHelp'
 
 export type PromptTopic = 'file' | 'study' | 'quiz' | 'campus' | 'navigation' | 'provider' | 'history'
+  | 'questionService' | 'courseHelp' | 'bankHelp' | 'guideOnly' | 'configOnly'
 
 // Only select predefined guidance here. Text and discovery never grant permission.
 export function promptTopics(text: string, session?: AgentChatSession | null,
@@ -14,6 +16,14 @@ export function promptTopics(text: string, session?: AgentChatSession | null,
   const goal = goalId && session?.messages.find(item => item.role === 'user' && item.id === goalId)
   const task = goal ? [goal.modelContent || goal.content, text].join('\n') : text
   const topics = new Set<PromptTopic>()
+  const help = productHelp(task, session?.messages)
+  if (help.server) topics.add('questionService')
+  if (help.course) topics.add('courseHelp')
+  if (help.bank) topics.add('bankHelp')
+  if ((help.guideOnly || help.configOnly) && !attachments.length) {
+    topics.add(help.guideOnly ? 'guideOnly' : 'configOnly')
+    return topics
+  }
   // A stop before the first token leaves a marker in the transcript but
   // nothing to retrieve. Do not send the model looking for a missing reply.
   if (session?.messages.some(message => message.role === 'assistant' && message.status !== 'streaming'
@@ -32,6 +42,7 @@ export function promptTopics(text: string, session?: AgentChatSession | null,
 export function turnPromptScope(text: string, session: AgentChatSession | null | undefined,
   attachments: AgentChatAttachment[] | undefined, catalog: SkillCatalogEntry[], url: string) {
   const topics = promptTopics(text, session, attachments)
+  if (topics.has('guideOnly') || topics.has('configOnly')) return { topics, catalog: [] }
   if (session?.browserId && plainWebPage({ url, text, hasAttachments: !!attachments?.length })
     && isReadOnlyReviewGoal(text) && !topics.has('file') && !topics.has('study') && !/校园|campus/i.test(text)
     && !catalog.some(item => (item.name && text.includes(item.name)) || (item.id && text.includes(item.id)))) {

@@ -8,6 +8,7 @@ import { cachedPageSnap, PAGE_SNAP_FRESH_MS } from '../browser/engine/pageSnap'
 import { taskGoalText } from './taskGoals'
 import { clickExclusion, excludedControls } from './clickExclusion'
 import { visualObservationHint } from './visualObservation'
+import { productHelp, requestedServerAction } from './productHelp'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
@@ -26,7 +27,8 @@ const groups: Record<string, string[]> = {
   导入模板: templateTools,
   目录: ['list_folders', 'get_folder_info', 'create_folder', 'rename_folder', 'move_folder', 'delete_folder'],
   本地查题: ['list_questions', 'search_questions'],
-  本地存题: ['move_questions', 'save_questions', 'update_question_metrics'],
+  本机题库服务: ['question_server', 'get_question_server_config'],
+  本地存题: ['move_questions', 'save_questions', 'update_question', 'update_question_metrics'],
   练习错题: ['list_recent_wrong_questions', 'get_practice_history', 'add_practice_note', 'present_quiz'],
   应用内校园题库课程: ['get_campus_status', 'list_campus_courses', 'create_campus_course', 'rename_campus_course'],
   校园试卷: ['list_campus_papers', 'create_campus_paper', 'update_campus_paper', 'set_campus_paper_archived', 'reorder_campus_paper_questions'],
@@ -104,6 +106,21 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const last = active ? messages.at(-2) : latest
   const user = draft || (last?.role === 'user' ? last : undefined)
   const goal = (!draft && active?.run?.recoveredFrom && taskGoalText(messages, active.id)) || user?.content || ''
+  const help = productHelp(goal, messages)
+  const serverAction = requestedServerAction(user?.content || '', messages)
+  if (serverAction) selected.add('question_server')
+  else if (help.server) selected.add('get_question_server_config')
+  const localBank = /本机|本地|folder_id/i.test(goal)
+  const campusBank = /校园题库|校库|campus_question_id/i.test(goal)
+  if ((!campusBank || localBank) && /题库\s*(?:HTTP\s*)?服务|(?:OCS|本机题库|本地题库).{0,10}(?:端口|地址|启动|开启|停止|关闭|状态)|(?:启动|开启|停止|关闭).{0,8}(?:OCS|本机题库|本地题库)/i.test(goal)) {
+    selected.add('question_server')
+  }
+  const editQuestion = /(?:改|修正|更正|纠正|编辑|更新|更换|清空).{0,30}(?:题|答案|选项)|(?:题|答案|选项).{0,40}(?:编辑|改|更正|纠正|更新|换成|清空)/.test(goal)
+  if (editQuestion && (localBank || (!campusBank && !/网页|作业|测验|试卷|考试|练习|答题卡/.test(goal)))) {
+    selected.add('search_questions')
+    selected.add('list_questions')
+    selected.add('update_question')
+  }
   const excluded = session?.browserId && clickExclusion(goal)
   const clicksExcluded = !!(excluded && (excluded('') || (observedControls && excludedControls(excluded, observedControls).only)))
   const visualHint = vision && active && session?.browserId && !siteTools.length

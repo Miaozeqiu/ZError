@@ -235,12 +235,16 @@ export const sendChatMessage = async (
       initialTitle = localChatTitle({ ...userMessage, content, ...quoteFields() })
       current.title = initialTitle
     }
-    if (options?.kind !== 'watch') {
+    const promptBody = modelText()
+    const taskText = recovery ? taskGoalText(current.messages, assistantId) || promptBody : promptBody
+    const { topics, catalog } = turnPromptScope(taskText, current, attachments, getEnabledSkillCatalog(), peekAppBrowserUrl(current.browserId))
+    const localHelp = topics.has('guideOnly') || topics.has('configOnly')
+    if (!localHelp && options?.kind !== 'watch') {
       await prepareTurn(abort.signal, () => attachStudyFromUserText(sessionId, content, abort.signal))
       rememberBrowserTaskIntent(sessionId, content, priorTask.goalHistory)
       streamSubjectId = Number(String(content).match(/subject_id\s*=\s*(\d+)/)?.[1] || liveSession(sessionId)?.studySubjectId)
     }
-    await prepareTurn(abort.signal, () => claimBrowserForNewMessage({
+    if (!localHelp) await prepareTurn(abort.signal, () => claimBrowserForNewMessage({
       sessionId, browserId: liveSession(sessionId)?.browserId, kind: options?.kind, signal: abort.signal,
     }))
 
@@ -252,11 +256,8 @@ export const sendChatMessage = async (
     const browserId = String(sessions.value.find((item) => item.id === sessionId)?.browserId || '').trim()
     const isBrowserChat = Boolean(browserId)
     const profile = getActiveAgentProfile()
-    const promptBody = modelText()
-    const taskText = recovery ? taskGoalText(current.messages, assistantId) || promptBody : promptBody
-    const { topics, catalog } = turnPromptScope(taskText, current, attachments, getEnabledSkillCatalog(), peekAppBrowserUrl(browserId))
     const overlay = String(profile.systemOverlay || '').trim()
-    const [studyPrefix, browserPrefix] = await prepareTurn(abort.signal, () => Promise.all([
+    const [studyPrefix, browserPrefix] = localHelp ? ['', ''] : await prepareTurn(abort.signal, () => Promise.all([
       studyStatePrefix(sessionId), isBrowserChat ? browserStatePrefix(sessionId) : Promise.resolve(''),
       websiteRepositoryHosts().catch(() => undefined),
     ]))
@@ -287,14 +288,18 @@ export const sendChatMessage = async (
     ]))
     // 引文只作参考，不据此自动进入登录页。
     const loginText = quotes ? content : promptBody
-    const entry = !checkpoint && !options?.kind && (!currentUrl || isBrowserHome(currentUrl))
+    const entry = !localHelp && !checkpoint && !options?.kind && (!currentUrl || isBrowserHome(currentUrl))
       ? await prepareTurn(abort.signal, async () => requestsLogin(loginText)
         ? installedLoginEntry(loginText).catch(() => undefined)
         : installedBrowseEntry(content).catch(() => undefined)) : undefined
-    const shortcutHost = !entry && !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
+    const shortcutHost = !localHelp && !entry && !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
       ? await prepareTurn(abort.signal, () => uninstalledBrowseTarget(content).catch(() => undefined)) : undefined
     const entryAvailable = () => Boolean(entry && isBrowserHome(peekAppBrowserUrl(liveBrowserId())))
-    const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
+    const currentTools = () => {
+      if (topics.has('guideOnly')) return []
+      const available = availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
+      return topics.has('configOnly') ? available.filter(t => t.function.name === 'get_question_server_config') : available
+    }
     const titleModel = initialTitle && isTopicMessage(userMessage)
       ? modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.() : null
     const loop = await runAgentTurnLoop({
@@ -309,8 +314,9 @@ export const sendChatMessage = async (
       systemPrompt: turnSystemPrompt,
       tools: currentTools(),
       deferTools: true,
+      openingQuestionConfig: topics.has('configOnly') ? { includeJson: /JSON|完整配置|粘贴|复制|原文|配置代码|(?:给我|发我|贴出).{0,12}配置/i.test(taskText) } : undefined,
       hasWebsiteEntry: entry && !attachments?.length ? entryAvailable : undefined,
-      openingPage: browserId && currentUrl && !checkpoint && !changedGoal && !options?.kind && !options?.steer &&
+      openingPage: !localHelp && browserId && currentUrl && !checkpoint && !changedGoal && !options?.kind && !options?.steer &&
         !quotes && asksAboutPage({
           url: currentUrl, text: content, hasAttachments: !!attachments?.length || !!current.attachments?.length,
           hasPriorContext: !!history.length || !!compacted.summary || !!overlay,
@@ -318,6 +324,7 @@ export const sendChatMessage = async (
         ? { id: browserId, url: currentUrl } : undefined,
       liveTools: currentTools,
       liveContext: async () => {
+        if (localHelp) return ''
         const current = sessions.value.find(item => item.id === sessionId)
         const id = liveBrowserId()
         const assistant = current?.messages.find(message => message.id === assistantId)

@@ -437,6 +437,7 @@ body {
 }
 
 .content-area {
+  --workspace-ease: cubic-bezier(0.23, 1, 0.32, 1);
   margin-bottom: 100px;
   min-width: 0;
   height: 100%;
@@ -482,6 +483,21 @@ html[data-window-backdrop="mica"] .app-container {
 .content-view > * {
   width: 100%;
   height: 100%;
+}
+
+/* 首次异步挂载和 v-show 再次显示都从实际页面开始。保持原生浏览器的坐标不变。 */
+@media (prefers-reduced-motion: no-preference) {
+  .content-view > :not(.workspace-loading) {
+    transition:
+      opacity 200ms var(--workspace-ease),
+      background-color 200ms ease, color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+  }
+
+  @starting-style {
+    .main-content:not(:has(> .sidebar .nav-item:focus-visible)) .content-view > :not(.workspace-loading) {
+      opacity: 0.18;
+    }
+  }
 }
 
 .workspace-loading {

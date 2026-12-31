@@ -201,7 +201,7 @@ export const bindQuestionListDetail = (ctx: QuestionListCtx) => {
       }
       await databaseService.updateQuestion(updatedQuestion.id, {
         question: updatedQuestion.question,
-        options: updatedQuestion.options || null,
+        options: updatedQuestion.options,
         answer: updatedQuestion.answer,
         question_type: updatedQuestion.question_type,
         importance: updatedQuestion.importance,

@@ -51,6 +51,7 @@ import { parseToolArgs } from '../toolArgs'
 import { createBrowserControlGate } from '../browserControlGate'
 import { browserControlRevision, userControlsBrowser } from '../../browser/control'
 import { openingObservation } from '../openingObservation'
+import { questionConfigReply } from '../questionConfigReply'
 import { createWebReplyReview, imageUnavailableHint } from '../replyReview'
 import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { createWatchContinuation } from '../watchContinuation'
@@ -72,6 +73,7 @@ export type RunAgentTurnLoopInput = {
   deferTools?: boolean
   hasWebsiteEntry?: () => boolean
   openingPage?: { id: string; url: string }
+  openingQuestionConfig?: { includeJson: boolean }
   liveTools?: () => unknown[] | Promise<unknown[]>
   liveContext?: () => string | Promise<string>
   maxRounds: number
@@ -667,6 +669,16 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
       return []
     })
     if (pendingWorkflows.length) startupContext = `【网站流程检查点】${JSON.stringify(pendingWorkflows.map(({ id, name, browserId }) => ({ id, name, browserId })))}。结合用户本轮目标决定是否使用 browser_workflows 恢复或丢弃；恢复须先读取实际页面，不能重复已完成的提交。`
+    // 每轮从宿主读取一次，保留正常工具回执，不能用上一轮的端口或运行状态代答。
+    if (input.openingQuestionConfig && role === 'parent' && !parentSessionId) {
+      const snapshot = await hostTool('get_question_server_config', { include_json: input.openingQuestionConfig.includeJson })
+      abort.signal.throwIfAborted()
+      if (snapshot.ok !== true) throw new Error('读取本机题库配置失败，请重试')
+      const text = questionConfigReply(snapshot)
+      modelOptions.onTurnTranscript?.([{ role: 'assistant', content: text }])
+      await run.finish('completed')
+      return { text, aborted: false }
+    }
     const finalText = await runTextModel(modelPrompt, (delta) => {
       // 登录进度已通过工具状态和输入卡呈现，工具轮的模型旁白留在运行记录。
       if (quietLogin || abort.signal.aborted || liveMessage()?.status !== 'streaming') return

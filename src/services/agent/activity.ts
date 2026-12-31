@@ -629,6 +629,22 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
             : `写入了${target}到「${folder}」`,
     }
   }
+  if (name === 'get_question_server_config') {
+    return { label: status === 'running' ? '正在查看本机题库配置' : status === 'failed' ? '读取本机题库配置失败' : '查看了本机题库配置' }
+  }
+  if (name === 'question_server') {
+    const action = extra?.action || args?.action
+    const running = extra?.running ?? args?.running
+    const verb = action === 'start' ? '启动' : action === 'stop' ? '停止' : '查询'
+    return { label: status === 'running' ? '正在' + verb + '本机题库服务'
+      : status === 'failed' ? verb + '本机题库服务失败'
+        : typeof running !== 'boolean' ? '本机题库服务状态未知'
+          : running ? '本机题库服务正在运行' : '本机题库服务已停止' }
+  }
+  if (name === 'update_question') {
+    return { label: status === 'running' ? '正在修改本地题目' : status === 'failed' ? '修改本地题目失败'
+      : extra?.updated === 0 ? '题目内容无需修改' : '已修改本地题目' }
+  }
   if (name === 'update_question_metrics') {
     const count = extra?.updated ?? (Array.isArray(args?.question_ids) ? args.question_ids.length : args?.question_id ? 1 : 0)
     return {

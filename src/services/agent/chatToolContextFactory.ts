@@ -2,6 +2,7 @@ import type { ModelToolCall } from '../model/runner'
 import type { ChatToolContext } from './toolContext'
 import { isFileAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
+import { requestedServerAction } from './productHelp'
 
 type ContextInput = Pick<ChatToolContext, 'sessionId' | 'assistantId' | 'abort' | 'browserEpoch' | 'role' | 'parentSessionId' | 'parentAssistantId' | 'parentStepId' | 'jobId' | 'onBrowserNavigation' | 'invokeHostTool'> & {
   call: ModelToolCall
@@ -16,9 +17,13 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
   const [store, { scheduleStudyProgressEval }] = await Promise.all([import('./chatStore'), import('./chatStudy')])
   if (input.abort.aborted) throw new DOMException('已停止', 'AbortError')
   const target = input.parentSessionId || input.sessionId
-  if (!store.liveSession(target)) throw new Error('对话已删除，不能继续执行工具')
+  const session = store.liveSession(target)
+  if (!session) throw new Error('对话已删除，不能继续执行工具')
   const messageId = input.parentAssistantId || input.assistantId
+  const messages = session.messages
+  const user = input.call.name === 'question_server' ? messages[messages.findIndex(m => m.id === messageId) - 1] : undefined
   return {
+    questionServerAction: user?.role === 'user' && !user.kind ? requestedServerAction(user.content, messages) : undefined,
     sessionId: input.sessionId, assistantId: input.assistantId, abort: input.abort,
     browserEpoch: input.browserEpoch, role: input.role,
     parentSessionId: input.parentSessionId, parentAssistantId: input.parentAssistantId,
@@ -33,6 +38,9 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
     browserId: () => store.liveSession(target)?.browserId || store.liveSession(input.sessionId)?.browserId || '',
     attachment: () => store.sessionAttachment(target), folders: () => store.sessionFolders(target),
     importGoalId: store.liveSession(target)?.messages.find(row => row.id === messageId)?.run?.goalMessageId || messageId,
+    setCourseCovers: siteCourseCovers => {
+      if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { siteCourseCovers })
+    },
     setCampusDirectory: (campusCovers, campusCatalogResult) => {
       if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { campusCovers, campusCatalogResult })
     },

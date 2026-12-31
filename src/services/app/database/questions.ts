@@ -450,13 +450,13 @@ export async function updateQuestion(questionId: number, updateData: { question?
     const question = mockAIResponses.find(q => q.id === questionId);
     if (!question) throw new Error('题目不存在');
     if (updateData.question) question.question = updateData.question;
-    if (updateData.options) question.options = updateData.options;
+    if (updateData.options != null) question.options = updateData.options;
     if (updateData.answer) question.answer = updateData.answer;
     if (updateData.question_type) question.question_type = updateData.question_type;
     if (updateData.importance != null) question.importance = updateData.importance;
     if (updateData.mastery != null) question.mastery = updateData.mastery;
     if (updateData.difficulty != null) question.difficulty = updateData.difficulty;
-    if (updateData.question || updateData.options || updateData.answer || updateData.question_type) {
+    if (updateData.question || updateData.options != null || updateData.answer || updateData.question_type) {
       question.is_pending_correction = false;
     }
     return;
@@ -467,7 +467,7 @@ export async function updateQuestion(questionId: number, updateData: { question?
     await invoke('update_question', {
       id: questionId,
       question: updateData.question || null,
-      options: updateData.options || null,
+      options: updateData.options ?? null,
       answer: updateData.answer || null,
       questionType: updateData.question_type || null,
       importance: updateData.importance ?? null,

@@ -340,7 +340,7 @@ onMounted(() => bind())
   gap: 6px;
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
 }
 
@@ -373,7 +373,7 @@ onMounted(() => bind())
   color: var(--text-primary);
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   user-select: text;
 }
 
@@ -388,7 +388,7 @@ onMounted(() => bind())
 }
 
 .chat-item-name {
-  line-height: 1.3;
+  line-height: 18px;
   color: var(--text-primary, #2d3748);
   overflow: hidden;
   text-overflow: ellipsis;

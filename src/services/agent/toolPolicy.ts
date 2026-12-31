@@ -1,7 +1,7 @@
 // 同一条回复里的建目录、写题、核对结果有先后关系。没有写入时各读操作仍可并行。
 const bankWrites = new Set([
   'save_questions', 'create_folder', 'rename_folder', 'move_folder', 'delete_folder', 'move_questions',
-  'update_question_metrics', 'add_practice_note',
+  'update_question', 'update_question_metrics', 'add_practice_note',
   // 出题可能写入生成题。切换学习科目和图谱修改会影响新题的关联目标。
   'present_quiz', 'link_questions_to_knowledge', 'attach_study_subject', 'detach_study_subject',
   'create_subject', 'rename_subject', 'delete_subject', 'merge_subjects', 'split_subject',
@@ -28,6 +28,7 @@ function toolBatchLocks(names: string[]) {
   const bankWrite = names.some(changesQuestionBank)
   return (name: string) => {
     if (registering) return 'credential-registration'
+    if (name === 'question_server' || name === 'get_question_server_config') return 'question-server'
     // Resolve the tool directory after the preceding navigation or installation.
     // Other local reads can still run while the repository is being downloaded.
     if (isBrowserSessionTool(name) || name === 'load_agent_tools'

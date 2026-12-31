@@ -18,6 +18,29 @@ const writeParent = async (args: { parent_id?: number; parent_name?: string }, a
 }
 
 export const folderToolHandlers: Record<string, ChatToolHandler> = {
+  get_question_server_config: async ({ args }) => {
+    const { readQuestionServerConfig } = await import('../../questionServer/control')
+    return JSON.stringify({ ok: true, ...await readQuestionServerConfig(args.include_json === true) })
+  },
+
+  question_server: async ({ args, ctx }) => {
+    const { action } = args
+    if (action !== 'status' && action !== 'start' && action !== 'stop') {
+      return JSON.stringify({ ok: false, error: '请选择 status、start 或 stop' })
+    }
+    if (action !== 'status' && ctx.questionServerAction !== action) {
+      return JSON.stringify({ ok: false, denied: true, error: '本轮未明确要求该启停操作，服务未变更。查询配置只用 get_question_server_config。' })
+    }
+    const { readQuestionServer, controlQuestionServer } = await import('../../questionServer/control')
+    const before = await readQuestionServer()
+    const change = action !== 'status' && before.running !== (action === 'start')
+    const state = change ? await controlQuestionServer(action, () => ctx.abort.throwIfAborted()) : before
+    if (action !== 'status' && state.running !== (action === 'start')) {
+      return JSON.stringify({ ok: false, action, ...state, error: '本机题库服务状态与请求不符' })
+    }
+    return JSON.stringify({ ok: true, action, changed: change, ...state })
+  },
+
   list_folders: async () => {
     const folders = await databaseService.getFolders()
     const stats = await databaseService.getFolderStats()
@@ -212,7 +235,35 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
     })
   },
 
-
+  update_question: async ({ args, ctx }) => {
+    const id = args.question_id
+    if (!Number.isSafeInteger(id) || id <= 0) return JSON.stringify({ error: '需要有效的本地 question_id' })
+    const fields = ['question', 'options', 'answer', 'question_type'] as const
+    const keys = fields.filter(key => Object.hasOwn(args, key))
+    if (!keys.length) return JSON.stringify({ error: '请提供需要修改的题干、选项、答案或题型' })
+    const patch: Partial<Record<typeof fields[number], string>> = {}
+    for (const key of keys) {
+      if (typeof args[key] !== 'string' || (key !== 'options' && !args[key].trim())) {
+        return JSON.stringify({ error: key + ' 需为有效文字，只有选项可以清空' })
+      }
+      patch[key] = args[key].trim()
+    }
+    const [before] = await databaseService.getQuestionsByIds([id])
+    if (before?.id !== id || (args.folder_id != null && args.folder_id !== (before.folder_id ?? 0))) {
+      return JSON.stringify({ error: '没有在指定范围内找到这道本地题目，未修改' })
+    }
+    const changed = keys.filter(key => (before[key] ?? '') !== patch[key])
+    if (changed.length) {
+      ctx.abort.throwIfAborted()
+      await databaseService.updateQuestion(id, patch)
+      notifyFoldersChanged(before.folder_id)
+      const [after] = await databaseService.getQuestionsByIds([id])
+      if (after?.id !== id || keys.some(key => (after[key] ?? '') !== patch[key])) {
+        return JSON.stringify({ ok: false, question_id: id, error: '写入后未核实题目内容，请重新读取后再处理' })
+      }
+    }
+    return JSON.stringify({ ok: true, question_id: id, folder_id: before.folder_id ?? 0, updated: changed.length ? 1 : 0, changed })
+  },
 
   update_question_metrics: async ({ args }) => {
     const ids = parseQuestionIds(args)

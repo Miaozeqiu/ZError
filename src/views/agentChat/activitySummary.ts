@@ -26,6 +26,9 @@ const actions = new Map<string, string>([
   ['move_folder', '移动了文件夹'],
   ['delete_folder', '删除了文件夹'],
   ['save_questions', '写入了题目'],
+  ['update_question', '修改了本地题目'],
+  ['question_server', '核对了本机题库服务'],
+  ['get_question_server_config', '查看了本机题库配置'],
   ['move_questions', '移动了题目'],
   ['add_practice_note', '添加了练习备注'],
   ['update_question_metrics', '更新了题目指标'],
@@ -57,6 +60,10 @@ export function activitySummary(group: { entries: { step: ImportTaskStep }[]; fa
       || receipt?.noProgress || receipt?.result?.noProgress || receipt?.pageLoadTimedOut || receipt?.result?.pageLoadTimedOut) continue
     if (name === 'save_questions' && !(receipt?.complete && receipt.total_saved
       && receipt.total_saved === receipt.total && receipt.remaining === 0)) continue
+    if (name === 'update_question' && receipt?.updated === 0) {
+      viewed.add('本地题目')
+      continue
+    }
     const topic = topics.get(name)
     const action = actions.get(name)
     if (topic) viewed.add(topic)
