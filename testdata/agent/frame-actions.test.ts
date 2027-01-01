@@ -12,7 +12,7 @@ import { cachedPageSnap, rememberPageSnap } from '../../src/services/browser/eng
 const base = () => ({
   browserId: 'frames-b', sessionId: 'frames-s', loop: {}, policy: { permissionMode: 'explore' },
   navigation: siteNavigationFor('https://example.com'), currentUrl: async () => 'https://example.com', graphUrlOf: async () => '', graphNodeId: () => '', isShellNode: () => false,
-  cssSelectorFromArgs, looksLikeCssSelector, rememberLoginTyped: vi.fn(),
+  cssSelectorFromArgs, looksLikeCssSelector,
   observeAfterClick: async (_id: string, body: unknown) => body, formatMissRefsHint: () => '',
 })
 
@@ -164,7 +164,12 @@ describe('Agent frame 动作', () => {
   })
   it('拒绝将变量当普通文字填写，或与明文混填', async () => {
     const protocol = vi.fn(), fill = vi.fn()
-    for (const args of [{ selector: '#pwd', text: '{{secret:site/zjooc/password}}' }, { selector: '#pwd', text: 'literal', secret_ref: '{{secret:site/zjooc/password}}' }]) {
+    const { UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
+    for (const args of [{ selector: '#pwd', text: '{{secret:site/zjooc/password}}' },
+      { selector: '#pwd', text: UNBOUND_SITE_CREDENTIAL },
+      { selector: '#pwd', text: 'literal', secret_ref: '{{secret:site/zjooc/password}}' },
+      ...['', false, 'fake', '{{secret:model/x/apiKey}}', '{{secret:site/pending-test/password}}',
+        '{{secret:site/zjooc/account/extra}}', '{{secret:site/zjooc/password}}text'].map(secret_ref => ({ selector: '#pwd', secret_ref }))]) {
       const result = await handleActTools({ ...base(), name: 'browser_type', args, callProtocol: protocol, fillByLocator: fill })
       expect(JSON.parse(result!).ok).toBe(false)
     }
@@ -188,6 +193,15 @@ describe('Agent frame 动作', () => {
     expect(click).toHaveBeenCalledWith('frames-b', expect.objectContaining({ frameId: 'video', loaderId: 'doc-1' }))
     expect(protocol).not.toHaveBeenCalled()
   })
+
+  it.each([['searchbox', 'Bücher', true], ['textbox', '如何查找我的订单', false]])(
+    '填写后的搜索提示依据控件语义 %s %s', async (role, name, search) => {
+      const result = await handleActTools({ ...base(), name: 'browser_type', args: { ref: 'e3', text: 'abc' },
+        resolveRefLocator: async () => ({ by: 'css', value: '#entry', name, role }),
+        fillByLocator: async () => ({ ok: true, filled: true }), typedResult: (body: unknown) => JSON.stringify(body) })
+      expect(Boolean(JSON.parse(result!).searchField)).toBe(search)
+    },
+  )
 
   it('填写使用目标节点回执，不再跨框查同名输入框', async () => {
     const written = { ok: true, filled: true, length: 3, text: 'abc' }

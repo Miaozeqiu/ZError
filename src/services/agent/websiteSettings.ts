@@ -2,6 +2,7 @@ import { agentSkillsState, getSkillFileContent, listSkillFiles, parseSkillFrontm
 import { removeWebsiteAccounts, siteAccountsState } from './siteAccounts'
 import { BUILTIN_WEBSITES, defaultWebsiteDomains, websiteDomains, normalizeWebsiteHost, websiteAccountId, websitePrimaryHost, websiteIdentityForHost, loadWebsiteIdentities, saveWebsiteIdentity, removeWebsiteIdentity, websiteIdentityState } from './websiteIdentity'
 import { createSkillMarkdown } from './skillFormat'
+import { resolveWebsiteSkillTarget } from './websiteSkillTarget'
 import { migrateWebsiteSkillOverrides, removeWebsiteSkillOverrides } from './websiteDataMigration'
 import { builtinWebsiteIcons } from './websiteIcons'
 import { websiteIdentityLocked, hasWebsiteRepository, websiteRepositoryHosts, removeWebsiteRepository, websiteRepositoryStates } from './websiteRepository'
@@ -31,20 +32,26 @@ export const listWebsiteSettings = async (): Promise<WebsiteSettingsItem[]> => {
   await loadWebsiteIdentities()
   await migrateWebsiteSkillOverrides()
   const installed = await websiteRepositoryHosts()
-  const [chaoxingFiles, learnedFiles] = await Promise.all([listSkillFiles('chaoxing'), listSkillFiles('site-learn')])
+  const sites = BUILTIN_WEBSITES.map(site => ({
+    site, skillId: resolveWebsiteSkillTarget('site-learn', `sites/${site.host}/SKILL.md`).skillId,
+  }))
+  const skillIds = new Set(['site-learn', ...sites.map(item => item.skillId)])
+  const localFiles = new Map(await Promise.all([...skillIds].map(async id =>
+    [id, await listSkillFiles(id, { localOnly: true })] as const)))
+  const learnedFiles = localFiles.get('site-learn')!
   const rows = new Map<string, WebsiteSettingsItem>()
   const enabled = agentSkillsState.items.find(item => item.id === 'site-learn')?.enabled ?? true
-  for (const site of BUILTIN_WEBSITES) {
+  for (const { site, skillId } of sites) {
     const identity = websiteIdentityForHost(site.host)!
-    const siteFiles = site.id === 'chaoxing' ? chaoxingFiles : learnedFiles.filter(path => path.startsWith(`sites/${site.host}/`))
+    const siteFiles = skillId === 'site-learn' ? learnedFiles.filter(path => path.startsWith(`sites/${site.host}/`)) : localFiles.get(skillId)!
     if (!installed.includes(site.host) && !siteFiles.length && !siteAccountsState.rows[site.id] && !identity.iconDataUrl && !identity.credentialsApproved) continue
     rows.set(site.id, {
-      ...site, name: identity.name, domains: websiteDomains(identity), builtin: true, skillId: site.id === 'chaoxing' ? 'chaoxing' : 'site-learn',
-      siteHost: site.id === 'chaoxing' ? undefined : site.host,
+      ...site, name: identity.name, domains: websiteDomains(identity), builtin: true, skillId,
+      siteHost: skillId === 'site-learn' ? site.host : undefined,
       iconUrl: websiteIcon(site.host, builtinWebsiteIcons[site.host]),
       ...(hasWebsiteRepository(site.host) ? { repositoryHost: site.host } : {}),
       files: siteFiles,
-      enabled: site.id === 'chaoxing' ? (agentSkillsState.items.find(item => item.id === site.id)?.enabled ?? true) : enabled,
+      enabled: agentSkillsState.items.find(item => item.id === skillId)?.enabled ?? true,
     })
   }
   const hosts = new Set(learnedFiles.map(path => path.match(/^sites\/([^/]+)\//)?.[1]).filter((host): host is string => Boolean(host)))
@@ -59,10 +66,13 @@ export const listWebsiteSettings = async (): Promise<WebsiteSettingsItem[]> => {
     const id = websiteAccountId(host)
     if (rows.has(id)) continue
     const files = learnedFiles.filter(path => path.startsWith(`sites/${host}/`))
-    const main = files.includes(`sites/${host}/SKILL.md`) ? await getSkillFileContent('site-learn', `sites/${host}/SKILL.md`) : null
     const identity = websiteIdentityForHost(host)
-    const recordedName = main ? parseSkillFrontmatter(main.content).displayName : ''
-    const name = identity?.name !== host ? identity?.name || host : recordedName || host
+    let name = identity?.name || host
+    const mainPath = `sites/${host}/SKILL.md`
+    if (name === host && files.includes(mainPath)) {
+      const main = await getSkillFileContent('site-learn', mainPath, { localOnly: true })
+      if (main) name = parseSkillFrontmatter(main.content).displayName || host
+    }
     rows.set(id, { id, name, host, skillId: 'site-learn', siteHost: host, files, builtin: false, enabled, domains: identity ? websiteDomains(identity) : [host],
       iconUrl: websiteIcon(host),
       ...(hasWebsiteRepository(host) ? { repositoryHost: host } : {}) })

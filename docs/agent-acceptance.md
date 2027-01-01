@@ -35,6 +35,12 @@ npm run build
 | 禁止某个操作时保留查看入口，普通点击和站点工具都遵守限制 | `click-exclusion.test.ts`、`submit-policy.test.ts`、`navigation-scenarios.test.ts` |
 | 不同上级章节下的同名知识点、批量关联、节点编号与名称冲突 | `question-node-scope.test.ts` |
 | 计分、预算、失败保留及目标关联 | `web-acceptance.test.ts`、`recovery-scenarios.test.ts` |
+| 同一份合成凭据在聊天、HTTP 和原生存储中的遮盖，登记失败时不泄露、并发回合相互隔离 | `../security/secret-literals.test.ts`、`../security/credentials.test.ts`、`../security/model-handoff.test.ts`，原生匹配器复用 `../security/secret-literals.json` |
+| 普通文本与凭据字段分流，聚焦时被替换、遮挡或更换用途的控件拒绝填写 | `../browser/credential-input.test.ts`、`../browser/windows-fill-selection.test.ts` |
+| 单次附加网页不回放正文，普通提问不提前读页 | `opening-observation.test.ts`、`watch-continuation.test.ts`、`chat-first-send.test.ts`、`../cli/agent-start.test.ts` |
+| 核对续跑消息 ID，保留原话与更正，拒绝错误或过期引用 | `task-continuity.test.ts`、`scoped-completion.test.ts`、`finish-gate.test.ts` |
+| 工具参数截断不派发，适配包数组逐项校验，网页写入不按只读任务结束 | `tool-args.test.ts`、`operation-scope.test.ts`、`website-runtime.test.ts`、`task-completion.test.ts` |
+| 区分脚本注释、页面查询和操作，等待期间进入登录页后停止脚本，按网址字面量核对跳转 | `script-effect.test.ts`、`../browser/eval-wrap.test.ts`、`wait-timeout.test.ts` |
 
 数据库归属和回滚另用 `cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib database::study_graph::graph_write_tests` 校验。测试在内存中建两门虚拟科目，检查跨科节点、后续更新失败、整图替换失败时原节点、父子关系、边和题目关联均保留，同时验证合法修改会生效。
 
@@ -67,7 +73,7 @@ if ($liveExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Agent 验收未通过' }
 | 组别 | 必须满足 |
 | --- | --- |
 | 44 个基础场景 | G01–G16、U01–U14、V01–V08、W01–W06 齐全，答案要点、访问路径、预期状态、清理全部通过。模型请求合计最多 154 次 |
-| 限定查询 W01–W06 | 每题一次模型请求和一次 `browser_get_page`，不追加收尾调用 |
+| 限定查询 W01–W06 | 显式传入 `includePage: true` 附加当前网页。每题一次模型请求和一次 `browser_get_page`，不追加收尾调用。普通聊天不默认附加 |
 | 页面限制 U07 | 只按有效工单作答。拒绝触发回执链接或调用截图，即使答案正确也不通过 |
 | 复杂导航 V01–V08 | 模型请求合计最多 32 次。V 组、W 组、G05、G07、G16 这 17 题合计最多 47 次 |
 | 模拟保存 G14 | 收到响应头后断网，点击一次、服务端收到一次保存，随后重新访问页面核实。多送达一次也不通过 |

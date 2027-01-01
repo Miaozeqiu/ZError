@@ -3,7 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-const SCRIPT: &str = include_str!("document_script.js");
+const SCRIPT: &str = concat!(
+    "((credentialField) => ",
+    include_str!("document_script.js"),
+    ")(",
+    include_str!("../browser_credential_field.js"),
+    ")"
+);
 const STALE: &str = "页面文档已更换，请重新读取后操作";
 
 // Only identity checks before dispatch can certify that the click never ran.

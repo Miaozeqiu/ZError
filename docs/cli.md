@@ -27,6 +27,7 @@ zerror config set network.serverPort 3000
 zerror config set search.enabled true
 zerror models list
 zerror models select --json '{"id":"模型ID","role":"agent"}'
+zerror models select --json '{"id":"ze-default_gpt-image-2.6","role":"image"}'
 zerror accounts list
 zerror websites list
 zerror websites install --json '{"url":"https://网站域名/"}'
@@ -42,6 +43,12 @@ zerror browser list
 zerror browser open https://example.com
 '{"sessionId":"对话ID","id":"当前标签ID"}' | zerror call browser.show --json -
 ```
+
+默认生图模型可在「设置 → 模型设置 → ZE 默认 AI 平台 → 内置模型 → 生图」选择，也可在 `models select` 中使用 `role: "image"`。型号取自 `models list` 下 ZE 平台的 `imageModels[].id`，传 `null` 恢复目录首选项。这个选择不影响对话模型。
+
+在对话中说「用 GPT Image 2.6 画一张读书会海报」即可临时指定型号。Agent 调用 `generate_image` 时用 `prompt` 描述画面，`model` 可传目录中的 `modelId`，省略时使用默认型号。任务需要新图片时，Agent 直接生成，无需逐次确认。`size` 支持 `auto`（默认）、`1024x1024`、`1536x1024` 和 `1024x1536`。
+
+一次 `generate_image` 调用异步生成一张图，客户端自动查询进度。生成后可在对话中预览和保存，图片下方显示平台返回的实际题库额度消耗。如显示「结果待核对」，请勿重复提交。
 
 指定 `host` 时，`websites install` 使用提供的经验 JSON 地址。软件会先校验网站域名与运行包，再保存这个网站的经验来源。
 

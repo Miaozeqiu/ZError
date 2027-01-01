@@ -10,6 +10,8 @@
 
 ## 题目
 
+- 改本地题干、选项、答案或题型用 `update_question`。根据用户提供的本地题目 ID 或 `search_questions` / `list_questions` 的结果确认目标。遇到同名题先核对文件夹和原文。仅传需要修改的字段，不能用重新入库代替编辑。
+
 - `list_questions`：一次最多 40 道，多的翻页。可按重要性/掌握度/难度筛
 - `search_questions`：按题干关键词找 Id
 - 把某几道题挪到别的文件夹：先确认题目 Id，再 `move_questions`。不要把整个文件夹当题目移动；挪文件夹用 `move_folder`。一次不要超过 50 道

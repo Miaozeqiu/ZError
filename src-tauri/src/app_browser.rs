@@ -470,6 +470,12 @@ fn handle_title_change(app: &AppHandle, id: &str, url: String, title: String) {
   emit_state(app, id, url, Some(title));
 }
 
+// Wry 创建 WebView2 子窗口时默认可见，focused(false) 只禁止抢焦点。
+// 后台页以原尺寸在父窗口外初始化，避免异步安装处理器时遮住对话。
+fn initial_browser_x(x: f64, width: f64, hidden: bool) -> f64 {
+  if cfg!(windows) && hidden { -width.max(1.0) - 1.0 } else { x.max(0.0) }
+}
+
 #[tauri::command]
 pub async fn browser_open(
   app: AppHandle,
@@ -584,7 +590,7 @@ pub async fn browser_open(
 
   let webview = match window.add_child(
     builder,
-    LogicalPosition::new(x.max(0.0), y.max(0.0)),
+    LogicalPosition::new(initial_browser_x(x, width, hidden.unwrap_or(false)), y.max(0.0)),
     LogicalSize::new(width.max(1.0), height.max(1.0)),
   ) {
     Ok(webview) => webview,
@@ -613,6 +619,13 @@ pub async fn browser_open(
       let _ = webview.close();
       return Err(error);
     }
+    // apply_bounds 会把子窗口移回可视区，先隐藏再定位。
+    if hidden.unwrap_or(false) {
+      if let Err(error) = webview.hide() {
+        let _ = webview.close();
+        return Err(error.to_string());
+      }
+    }
     if let Err(error) = apply_bounds(&webview, &id, (x, y, width, height), false).await {
       let _ = webview.close();
       return Err(error);
@@ -631,6 +644,9 @@ pub async fn browser_open(
   }
   }).map_err(|err| err.to_string())?;
   if hidden.unwrap_or(false) {
+    #[cfg(windows)]
+    mark_hidden(&id);
+    #[cfg(not(windows))]
     hide_webview(&webview, &id);
   } else {
     webview.show().map_err(|err| err.to_string())?;
@@ -1750,6 +1766,16 @@ async fn linux_file_action(app: &AppHandle, id: &str, args: &serde_json::Value) 
 #[cfg(test)]
 mod tests {
   use super::popup_should_drop;
+  #[cfg(windows)]
+  #[test]
+  fn background_browser_starts_outside_the_chat_viewport() {
+    for width in [0.0_f64, 223.5, 960.0, 1920.0] {
+      let x = super::initial_browser_x(20.0, width, true);
+      assert!(x + width.max(1.0) < 0.0);
+      assert_eq!(super::initial_browser_x(20.0, width, false), 20.0);
+    }
+  }
+
   #[cfg(windows)]
   #[test]
   fn blank_tab_does_not_get_an_https_prefix() {

@@ -1,57 +1,44 @@
 import type { AgentChatAttachment, AgentChatMessage, AgentChatSession } from './chatTypes'
-import { isFileAttachment } from './folderTokens'
+import { isFileAttachment, isFolderAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
-import { LOAD_AGENT_TOOLS } from './toolDiscovery'
-import type { SkillCatalogEntry } from './agentSkills'
-import { isReadOnlyReviewGoal } from './taskGoals'
-import { plainWebPage } from './plainWebPage'
+import { agentToolGroup, LOAD_AGENT_TOOLS } from './toolDiscovery'
 
-export type PromptTopic = 'file' | 'study' | 'quiz' | 'campus' | 'navigation' | 'provider' | 'history'
+export type PromptTopic = 'file' | 'study' | 'quiz' | 'campus' | 'navigation' | 'history'
 
-// Only select predefined guidance here. Text and discovery never grant permission.
-export function promptTopics(text: string, session?: AgentChatSession | null,
-  attachments: AgentChatAttachment[] = [], goalId?: string) {
-  const goal = goalId && session?.messages.find(item => item.role === 'user' && item.id === goalId)
-  const task = goal ? [goal.modelContent || goal.content, text].join('\n') : text
+const skillTopics = new Map<string, PromptTopic>([
+  ['campus-bank', 'campus'], ['question-import', 'file'], ['quiz-practice', 'quiz'],
+  ['knowledge-graph', 'study'], ['folder-admin', 'study'],
+])
+const groupTopics = new Map<string, PromptTopic>([
+  ['文件', 'file'], ['导入模板', 'file'], ['练习错题', 'quiz'],
+  ['目录', 'study'], ['本地查题', 'study'], ['本地存题', 'study'],
+  ['科目', 'study'], ['查看图谱', 'study'], ['编辑图谱', 'study'],
+  ['应用内校园题库课程', 'campus'], ['校园试卷', 'campus'], ['校园题目', 'campus'],
+])
+
+// Initial guidance follows attached resources, the current session and a
+// linked unfinished task. Free text belongs to the model, not this selector.
+export function promptTopics(session?: AgentChatSession | null, attachments: AgentChatAttachment[] = [],
+  prior?: { goalHistory: AgentChatMessage[]; recoveryMessage?: AgentChatMessage }, message?: AgentChatMessage) {
   const topics = new Set<PromptTopic>()
-  // A stop before the first token leaves a marker in the transcript but
-  // nothing to retrieve. Do not send the model looking for a missing reply.
-  if (session?.messages.some(message => message.role === 'assistant' && message.status !== 'streaming'
-    && (message.status === 'done' || message.content?.trim() || message.steps?.length || message.transcript?.length))) topics.add('history')
-  if (attachments.some(isFileAttachment) || /导入|入库|附件|文档|文件解析|import\b|\.pdf\b|\.docx?\b/i.test(task)) topics.add('file')
-  if (session?.studySubjectId || /知识点|图谱|科目|题库|目录|文件夹|subject_id|folder_id|knowledge[ _-]graph/i.test(task)) topics.add('study')
-  if (/出题|出.{0,6}道题|练习|做题|刷题|错题|讲评|下一题|再来一题|订正|测验|选择题|判断题|quiz/i.test(task)) topics.add('quiz')
-  if (/校园|校库|作业|批阅|试卷|上传.{0,8}题|campus|homework/i.test(task)) topics.add('campus')
-  if (session?.browserId || /网页|网站|浏览器|官网|登录|网址|刷课|https?:|browser_|browse|login/i.test(task)) topics.add('navigation')
-  if (/api[ _-]?(?:key|token)|密钥|令牌|provider_id|access[ _-]?token|\bsk-[\w-]+/i.test(task)) topics.add('provider')
+  if (session?.messages.some(item => item.role === 'assistant' && item.status !== 'streaming'
+    && (item.status === 'done' || item.content?.trim() || item.steps?.length || item.transcript?.length))) topics.add('history')
+  if (session?.browserId) topics.add('navigation')
+  if (session?.studySubjectId) topics.add('study')
+  const resources = [...attachments, ...(prior?.goalHistory.flatMap(item => item.attachments || []) || [])]
+  if (resources.some(isFileAttachment)) topics.add('file')
+  if (resources.some(isFolderAttachment)) topics.add('study')
+  if (message?.quizAttemptRef || message?.quizOptionQuotes?.length || message?.quotes?.some(q => typeof q !== 'string')) topics.add('quiz')
+  if (prior?.recoveryMessage?.steps) recordTopics(topics, prior.recoveryMessage.steps)
   return topics
 }
 
-// The word "homework" on a normal page does not establish which service
-// owns it. Keep the registry available without advertising unrelated sites.
-export function turnPromptScope(text: string, session: AgentChatSession | null | undefined,
-  attachments: AgentChatAttachment[] | undefined, catalog: SkillCatalogEntry[], url: string) {
-  const topics = promptTopics(text, session, attachments)
-  if (session?.browserId && plainWebPage({ url, text, hasAttachments: !!attachments?.length })
-    && isReadOnlyReviewGoal(text) && !topics.has('file') && !topics.has('study') && !/校园|campus/i.test(text)
-    && !catalog.some(item => (item.name && text.includes(item.name)) || (item.id && text.includes(item.id)))) {
-    topics.delete('campus')
-    topics.delete('quiz')
-    return { topics, catalog: [] }
-  }
-  return { topics, catalog }
-}
-
-// Follow newly discovered capabilities within a turn, including a browser opened
-// mid-task. Do not classify arbitrary web content, tool arguments or error text.
-export function additionalTopics(initial: ReadonlySet<PromptTopic>, steps: AgentChatMessage['steps'], browser: boolean) {
-  const extra = new Set<PromptTopic>()
-  if (browser) extra.add('navigation')
+function recordTopics(topics: Set<PromptTopic>, steps: AgentChatMessage['steps']) {
   const record = (name: string) => {
-    if (name.includes('_campus_') || name === 'campus-bank') extra.add('campus')
-    if (/^(?:get_file_info|read_range|run_file_script|save_questions|question-import)$/.test(name)) extra.add('file')
-    if (/quiz|practice|recent_wrong_questions/.test(name)) extra.add('quiz')
-    if (/knowledge|subject|folder|study_progress/.test(name)) extra.add('study')
+    const group = agentToolGroup(name)
+    const topic = group && groupTopics.get(group)
+    if (topic) topics.add(topic)
+    if (name === 'save_questions') topics.add('file')
   }
   for (const step of steps) {
     if (step.status !== 'done' || step.kind !== 'tool') continue
@@ -59,9 +46,19 @@ export function additionalTopics(initial: ReadonlySet<PromptTopic>, steps: Agent
       const loaded = parseToolArgs(step.result || '').loaded
       if (Array.isArray(loaded)) for (const name of loaded) if (typeof name === 'string') record(name)
     } else if (step.name === 'read_agent_skill') {
-      record(String(parseToolArgs(step.arguments || '').skill_id || ''))
+      const skillId = parseToolArgs(step.arguments || '').skill_id
+      const topic = typeof skillId === 'string' && skillTopics.get(skillId)
+      if (topic) topics.add(topic)
     } else record(step.name)
   }
+}
+
+// Only foreground tools and successfully loaded capabilities can add guidance.
+// Third-party tool names, arbitrary arguments and page content are never searched.
+export function additionalTopics(initial: ReadonlySet<PromptTopic>, steps: AgentChatMessage['steps'], browser: boolean) {
+  const extra = new Set<PromptTopic>()
+  if (browser) extra.add('navigation')
+  recordTopics(extra, steps)
   for (const topic of initial) extra.delete(topic)
   return extra
 }

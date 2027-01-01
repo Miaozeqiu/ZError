@@ -172,6 +172,7 @@ import AgentHomeworkProgress from './AgentHomeworkProgress.vue'
 import AgentHomeworkQuestionIndex from './AgentHomeworkQuestionIndex.vue'
 import StudyMermaidGraph from '../../components/study/StudyMermaidGraph.vue'
 import { useCustomScrollbar } from '../../composables/useCustomScrollbar'
+import { prefersReducedMotion } from '../../services/ui/motion'
 import type { AgentQuizAttempt, AgentQuizOptionQuote } from '../../services/agent/chat'
 import type { HomeworkProgress } from '../../services/agent/homeworkProgress'
 import type { ImportTaskStep } from '../../services/app/importTasks'
@@ -261,7 +262,7 @@ const goToHomeworkOrder = (order: number) => {
     pinnedHomeworkScroll = body.scrollTop
   }
   pinnedHomeworkScroll = from
-  if (Math.abs(target - from) < 1 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+  if (Math.abs(target - from) < 1 || prefersReducedMotion()) {
     write(target)
     return
   }
@@ -785,7 +786,7 @@ onUnmounted(() => {
   color: var(--color-success, #166534);
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .write-pane-enter-active,
   .write-pane-leave-active,
   .write-pane-enter-active .write-pane-inner,

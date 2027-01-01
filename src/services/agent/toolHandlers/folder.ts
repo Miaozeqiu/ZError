@@ -1,5 +1,6 @@
 import { databaseService } from '../../app/database'
 import { parseDifficulty, parseImportance, parseMastery } from '../../../utils/question/questionMetrics'
+import { requestAgentApproval } from '../agentApproval'
 import type { ChatToolHandler } from '../toolContext'
 import {
   notifyFoldersChanged,
@@ -17,7 +18,53 @@ const writeParent = async (args: { parent_id?: number; parent_name?: string }, a
   return parent
 }
 
+async function serverConfig(action: 'config' | 'ocs_json') {
+  const { readQuestionServerConfig } = await import('../../questionServer/control')
+  return JSON.stringify({ ok: true, action, changed: false, ...await readQuestionServerConfig(action === 'ocs_json') })
+}
+
 export const folderToolHandlers: Record<string, ChatToolHandler> = {
+  // Compatibility with existing CLI calls and saved conversations.
+  get_question_server_config: ({ args }) => serverConfig(args.include_json === true ? 'ocs_json' : 'config'),
+
+  question_server: async ({ args, ctx, call }) => {
+    const { action } = args
+    if (action === 'config' || action === 'ocs_json') return serverConfig(action)
+    if (action !== 'status' && action !== 'start' && action !== 'stop') {
+      return JSON.stringify({ ok: false, error: '请选择 status、config、ocs_json、start 或 stop' })
+    }
+    const { readQuestionServer, controlQuestionServer } = await import('../../questionServer/control')
+    const before = await readQuestionServer()
+    if (action === 'status' || before.running === (action === 'start')) {
+      return JSON.stringify({ ok: true, action, changed: false, ...before })
+    }
+    // 只信任 CLI 直接发起的同一次工具调用。模型生成的参数不能代替用户确认。
+    const cli = ctx.cliServerCall
+    if (!cli || !call.id || cli.id !== call.id || cli.action !== action) {
+      const allowed = !cli && !ctx.parentSessionId && !ctx.jobId && ctx.sessionId && await requestAgentApproval({
+        sessionId: ctx.sessionId, kind: 'question_server', serverAction: action, signal: ctx.abort,
+        title: action === 'start' ? '启动本机题库服务？' : '停止本机题库服务？',
+        detail: action === 'start' ? '将监听已配置的端口。若已开启局域网访问，同一网络的设备也能连接。'
+          : '停止后，OCS 等客户端将无法查题，当前请求会中断。',
+      })
+      if (!allowed) return JSON.stringify({ ok: false, action, denied: true, changed: false, ...before,
+        error: '未获确认，未执行本次操作。请勿重复请求。' })
+      // While a card is open, another session or the desktop controls can
+      // change the service. Do not replay a start/stop already carried out.
+      ctx.abort.throwIfAborted()
+      const current = await readQuestionServer()
+      if (current.running === (action === 'start')) {
+        return JSON.stringify({ ok: true, action, changed: false, ...current })
+      }
+    }
+    ctx.abort.throwIfAborted()
+    const state = await controlQuestionServer(action, () => ctx.abort.throwIfAborted())
+    if (state.running !== (action === 'start')) {
+      return JSON.stringify({ ok: false, action, ...state, error: '本机题库服务状态与请求不符' })
+    }
+    return JSON.stringify({ ok: true, action, changed: true, ...state })
+  },
+
   list_folders: async () => {
     const folders = await databaseService.getFolders()
     const stats = await databaseService.getFolderStats()
@@ -212,7 +259,35 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
     })
   },
 
-
+  update_question: async ({ args, ctx }) => {
+    const id = args.question_id
+    if (!Number.isSafeInteger(id) || id <= 0) return JSON.stringify({ error: '需要有效的本地 question_id' })
+    const fields = ['question', 'options', 'answer', 'question_type'] as const
+    const keys = fields.filter(key => Object.hasOwn(args, key))
+    if (!keys.length) return JSON.stringify({ error: '请提供需要修改的题干、选项、答案或题型' })
+    const patch: Partial<Record<typeof fields[number], string>> = {}
+    for (const key of keys) {
+      if (typeof args[key] !== 'string' || (key !== 'options' && !args[key].trim())) {
+        return JSON.stringify({ error: key + ' 需为有效文字，只有选项可以清空' })
+      }
+      patch[key] = args[key].trim()
+    }
+    const [before] = await databaseService.getQuestionsByIds([id])
+    if (before?.id !== id || (args.folder_id != null && args.folder_id !== (before.folder_id ?? 0))) {
+      return JSON.stringify({ error: '没有在指定范围内找到这道本地题目，未修改' })
+    }
+    const changed = keys.filter(key => (before[key] ?? '') !== patch[key])
+    if (changed.length) {
+      ctx.abort.throwIfAborted()
+      await databaseService.updateQuestion(id, patch)
+      notifyFoldersChanged(before.folder_id)
+      const [after] = await databaseService.getQuestionsByIds([id])
+      if (after?.id !== id || keys.some(key => (after[key] ?? '') !== patch[key])) {
+        return JSON.stringify({ ok: false, question_id: id, error: '写入后未核实题目内容，请重新读取后再处理' })
+      }
+    }
+    return JSON.stringify({ ok: true, question_id: id, folder_id: before.folder_id ?? 0, updated: changed.length ? 1 : 0, changed })
+  },
 
   update_question_metrics: async ({ args }) => {
     const ids = parseQuestionIds(args)

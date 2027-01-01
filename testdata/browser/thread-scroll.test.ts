@@ -27,7 +27,6 @@ describe('chat viewport ownership', () => {
       frames.set(++sequence, callback); return sequence
     })
     vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-    vi.stubGlobal('matchMedia', () => ({ matches: false }))
     height = 2000; top = 1600; pinned = true
     pane = document.createElement('div')
     Object.defineProperties(pane, {
@@ -37,7 +36,19 @@ describe('chat viewport ownership', () => {
     scroll = createThreadScroll(() => pane, value => { pinned = value })
     scroll.observe()
   })
-  afterEach(() => { scroll.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  afterEach(() => { scroll.dispose(); delete document.documentElement.dataset.motion; vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  it('uses the app motion mode for return-to-bottom, even when Windows requests less motion', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    document.documentElement.dataset.motion = 'on'
+    top = 800; scroll.observe(); scroll.jump()
+    advance(2)
+    expect(top).toBeGreaterThan(800)
+    expect(top).toBeLessThan(1600)
+    document.documentElement.dataset.motion = 'reduced'
+    scroll.jump()
+    expect(top).toBe(1600)
+  })
 
   it('keeps the jump hidden during a click at the bottom and resumes streaming on release', () => {
     scroll.hold()
@@ -149,6 +160,33 @@ describe('chat viewport ownership', () => {
     scroll.hold(); top = 800; scroll.observe(); scroll.jump(false)
     expect(top).toBe(1700)
     expect(pinned).toBe(true)
+  })
+  it('positions a longer conversation and a new stop notice before paint without duplicate writes', () => {
+    scroll.reset()
+    height = 4000
+    scroll.syncLayout()
+    expect(top).toBe(3600)
+    height += 34
+    scroll.changed()
+    scroll.syncLayout()
+    expect(top).toBe(3634)
+    advance()
+    expect(writes).toEqual([3600, 3634])
+  })
+  it('keeps the reader in place and leaves an explicit jump in control during layout', () => {
+    top = 900
+    height += 34
+    scroll.syncLayout()
+    expect(top).toBe(900)
+    expect(pinned).toBe(false)
+    scroll.jump()
+    advance(2)
+    const partial = top
+    scroll.syncLayout()
+    expect(top).toBe(partial)
+    expect(top).toBeLessThan(1634)
+    advance(20)
+    expect(top).toBe(1634)
   })
   it('reset follows a new conversation and disposed work cannot change its position', () => {
     scroll.input(-20); top = 1580; scroll.observe()

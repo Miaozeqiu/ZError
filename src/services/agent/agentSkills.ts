@@ -8,7 +8,7 @@ import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatte
 import { normalizeWebsiteHost, websitePrimaryHost } from './websiteIdentity'
 import { isBuiltinRuntimeSkillFile, WEBSITE_RUNTIME_FILE_HINT } from './skillRuntimeFiles'
 import { resolveWebsiteSkillTarget } from './websiteSkillTarget'
-import { ensureChaoxingRepository, listChaoxingRepositoryFiles, readChaoxingRepositoryFile,
+import { ensureChaoxingRepository, readChaoxingRepositoryFile,
   writeChaoxingRepositoryFile, websiteRepositoryState, onWebsiteRepositoryChanged, CHAOXING_REPOSITORY,
   websiteRepositoryHosts, listWebsiteRepositoryFiles, readWebsiteRepositoryFile, writeWebsiteRepositoryFile, writeWebsiteRepositorySupplement, repositoryForHost, websiteRepositoryStates, repositorySourceFor } from './websiteRepository'
 import { WEBSITE_REPOSITORY_READ_ONLY, websiteRepositoryTarget, resolveWebsiteRepositoryTarget } from './websiteRepositoryTarget'
@@ -40,6 +40,14 @@ const TEXT_SKILL_EXTENSIONS = new Set([
 const LEGACY_CHAOXING_SKILL_IDS = ['chaoxing-login', 'chaoxing-study', 'chaoxing-homework'] as const
 
 const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
+  'app-help': {
+    name: '使用帮助',
+    catalogHint: 'OCS、刷课和题库',
+    description: '了解本机题库、OCS 配置、网课学习和题目管理。',
+    triggerHint: '咨询 ZError 用法时按需查阅，个人配置直接调用 question_server。',
+    defaultEnabled: true,
+    scope: 'learning',
+  },
   chaoxing: {
     editable: true,
     name: '学习通',
@@ -75,7 +83,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'quiz-practice': {
     name: '练习与讲评',
-    catalogHint: '出题和订正',
+    catalogHint: '出题用 present_quiz',
     description: '出练习题、讲评作答、复习错题，以及查看练习记录。',
     triggerHint: '用户要出题、练习、订正或讲评时，先 read_agent_skill(quiz-practice)。',
     defaultEnabled: true,
@@ -83,7 +91,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'folder-admin': {
     name: '题库文件夹',
-    catalogHint: '整理和移动',
+    catalogHint: '移动和改题',
     description: '查看、新建、重命名、移动或删除题库文件夹，以及移动题目、改指标、挂知识点。',
     triggerHint: '用户要整理文件夹、挪题或改题目指标时，先 read_agent_skill(folder-admin)。',
     defaultEnabled: true,
@@ -331,10 +339,17 @@ const removeLegacySkillOverrideFile = async (id: string) => {
   }
 }
 
-export const listSkillFiles = async (id: string): Promise<string[]> => {
+// 设置列表只消费已校验的本地快照。实际打开经验或调用工具仍走原有更新策略。
+type SkillReadOptions = { localOnly?: boolean }
+
+export const listSkillFiles = async (id: string, options: SkillReadOptions = {}): Promise<string[]> => {
   const item = skillItemOf(id)
   if (!item) return []
-  if (id === 'chaoxing') return (await listChaoxingRepositoryFiles()).sort((a, b) => a === SKILL_MAIN_FILE ? -1 : b === SKILL_MAIN_FILE ? 1 : a.localeCompare(b, 'en'))
+  const repository = websiteRepositoryTarget(id, SKILL_MAIN_FILE)
+  if (repository) {
+    const files = options.localOnly ? await repositoryForHost(repository.host).list() : await listWebsiteRepositoryFiles(repository.host)
+    return files.sort((a, b) => a === SKILL_MAIN_FILE ? -1 : b === SKILL_MAIN_FILE ? 1 : a.localeCompare(b, 'en'))
+  }
   const files = new Set<string>()
   if (item.builtin) {
     for (const path of listBundledSkillFiles(id)) files.add(path)
@@ -349,10 +364,10 @@ export const listSkillFiles = async (id: string): Promise<string[]> => {
   if (id === 'site-learn') for (const host of await websiteRepositoryHosts()) {
     if (host === 'chaoxing.com') continue
     for (const path of files) if (path.startsWith(`sites/${host}/`)) files.delete(path)
-    for (const path of await listWebsiteRepositoryFiles(host)) files.add(`sites/${host}/${path}`)
+    const paths = options.localOnly ? await repositoryForHost(host).list() : await listWebsiteRepositoryFiles(host)
+    for (const path of paths) files.add(`sites/${host}/${path}`)
   }
   return [...files].filter((path) => !isParserScriptPath(path) && (!item.builtin || isBuiltinRuntimeSkillFile(path))
-    && !(id === 'chaoxing' && path.startsWith('sites/'))
     && !(id === 'site-learn' && /^sites\/[^/]+\//.test(path) && path.split('/')[1] !== websitePrimaryHost(path.split('/')[1]))).sort((a, b) => {
     if (a === SKILL_MAIN_FILE) return -1
     if (b === SKILL_MAIN_FILE) return 1
@@ -418,12 +433,14 @@ const buildItems = async (config: SkillConfigFile): Promise<AgentSkillItem[]> =>
   const items: AgentSkillItem[] = []
   const hosts = await websiteRepositoryHosts().catch(() => [])
   for (const [id, def] of Object.entries(BUILTIN_SKILLS)) {
-    if (id === 'chaoxing' && !hosts.includes('chaoxing.com')) continue
+    const repository = websiteRepositoryTarget(id, SKILL_MAIN_FILE)
+    if (repository && !hosts.includes(repository.host)) continue
     const row = config.skills[id]
-    const customized = await hasSkillOverride(id)
+    const localMain = repository ? await repositoryForHost(repository.host).read(repository.path) : null
+    const customized = repository ? Boolean(websiteRepositoryStates[repository.host]?.changedPaths.length) : await hasSkillOverride(id)
     let name = def.name
     let description = def.description
-    const markdown = id === 'chaoxing' ? await readStoredSkillMarkdown(id) : (customized ? await readSkillOverride(id) : null) || readBundledSkillFile(id, SKILL_MAIN_FILE)
+    const markdown = localMain ? localMain.content : (customized ? await readSkillOverride(id) : null) || readBundledSkillFile(id, SKILL_MAIN_FILE)
     if (markdown) {
       const parsed = parseSkillFrontmatter(markdown)
       if (parsed.displayName) name = parsed.displayName
@@ -821,7 +838,7 @@ export const getSkillDocument = async (id: string, siteHost?: string): Promise<S
   }
 }
 
-export const getSkillFileContent = async (id: string, relativePath: string): Promise<SkillFileContent | null> => {
+export const getSkillFileContent = async (id: string, relativePath: string, options: SkillReadOptions = {}): Promise<SkillFileContent | null> => {
   const item = skillItemOf(id)
   if (!item) return null
   const path = normalizeSkillRelativePath(relativePath || SKILL_MAIN_FILE)
@@ -829,10 +846,12 @@ export const getSkillFileContent = async (id: string, relativePath: string): Pro
   const repository = await resolveWebsiteRepositoryTarget(id, path)
   if (repository) {
     if (!isRepositoryPath(repository.path)) return null
-    const file = await readWebsiteRepositoryFile(repository.host, repository.path)
+    const file = options.localOnly
+      ? await repositoryForHost(repository.host).read(repository.path)
+      : await readWebsiteRepositoryFile(repository.host, repository.path)
     return file.content == null ? null : { id, path, content: file.content, readonly: false, repositoryVersion: file.version }
   }
-  const files = await listSkillFiles(id)
+  const files = await listSkillFiles(id, options)
   if (!files.includes(path)) return null
   let content = ''
   if (path === SKILL_MAIN_FILE) {

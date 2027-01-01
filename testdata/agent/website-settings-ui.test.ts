@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 
 const state = vi.hoisted(() => ({} as Record<string, any>))
+const catalog = vi.hoisted(() => ({ list: vi.fn(), install: vi.fn() }))
 const actions = vi.hoisted(() => ({ remember: vi.fn(), forget: vi.fn(), deleteWebsite: vi.fn(), website: vi.fn(), native: vi.fn(), preview: vi.fn(), importRepository: vi.fn(), saveExperienceUrl: vi.fn() }))
 vi.mock('../../src/services/agent/websiteRepository', async original => ({
   ...await original<typeof import('../../src/services/agent/websiteRepository')>(), previewWebsiteRepository: actions.preview, importWebsiteRepository: actions.importRepository, setWebsiteExperienceUrl: actions.saveExperienceUrl,
+  listOpenWebsiteRepositories: catalog.list, installWebsiteExperience: catalog.install,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: actions.native }))
 vi.mock('../../src/services/agent/agentSkills', () => ({ agentSkillsState: { items: [] } }))
@@ -36,6 +38,11 @@ let root: HTMLDivElement
 beforeEach(async () => {
   vi.clearAllMocks()
   actions.native.mockReset()
+  catalog.list.mockReset().mockResolvedValue([
+    { id: 'chaoxing', host: 'chaoxing.com', name: '学习通' },
+    { id: 'zjooc', host: 'zjooc.cn', name: '在浙学' },
+  ])
+  catalog.install.mockReset()
   state.icon = undefined
   state.repository = false
   state.accounts.rows = { chaoxing: { account: 'cx-user', password: 'cx-secret', note: '' }, zjooc: { account: 'zj-user', password: 'zj-secret', note: '' } }
@@ -62,6 +69,34 @@ const choose = async (row: Element, label: string) => {
 }
 
 describe('one settings card per website', () => {
+  it('opens the right website from its more button, toggles and restores keyboard focus', async () => {
+    const button = (id: string) => site(id).querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    const first = button('chaoxing')
+    const second = button('zjooc')
+    expect(first.getAttribute('aria-label')).toContain('学习通')
+    expect(first.querySelector('svg')).not.toBeNull()
+    const click = async (target: HTMLButtonElement) => {
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      await nextTick()
+      target.click()
+      await nextTick()
+    }
+    await click(first)
+    expect(first.getAttribute('aria-expanded')).toBe('true')
+    expect(menuItem('删除网站').getAttribute('aria-disabled')).toBe('true')
+    await click(first)
+    expect(first.getAttribute('aria-expanded')).toBe('false')
+    await click(first)
+    await click(second)
+    expect(first.getAttribute('aria-expanded')).toBe('false')
+    expect(second.getAttribute('aria-expanded')).toBe('true')
+    expect(menuItem('删除网站').getAttribute('aria-disabled')).toBe('false')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await nextTick()
+    expect(document.activeElement).toBe(second)
+    expect(second.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('shows a single experience entry with the same label for repository websites', async () => {
     state.repository = true
     const { websiteRepositoryStates } = await import('../../src/services/agent/websiteRepository')
@@ -266,7 +301,8 @@ describe('one settings card per website', () => {
 
   it('offers actions for the selected website and requires confirmation to delete it', async () => {
     const portal = site('menhu.haou.edu.cn')
-    expect(portal.querySelector('button')).toBeNull()
+    expect(portal.querySelectorAll('button')).toHaveLength(1)
+    expect(portal.querySelector('button')?.getAttribute('aria-haspopup')).toBe('menu')
     await openMenu(portal)
     expect(menuItem('账号密码')).toBeDefined()
     expect(menuItem('操作经验')).toBeDefined()
@@ -313,6 +349,37 @@ describe('one settings card per website', () => {
     await nextTick()
     expect(root.querySelector('[data-editor-path]')?.getAttribute('data-editor-path')).toBe('sites/zjooc.cn/SKILL.md')
   })
+  it('lists Open repositories on demand, distinguishing registered sites from saved accounts', async () => {
+    expect(catalog.list).not.toHaveBeenCalled()
+    root.querySelector<HTMLButtonElement>('.import-repository-button')!.click()
+    const row = (host: string) => document.querySelector<HTMLElement>(`[data-open-host="${host}"]`)!
+    await vi.waitFor(() => expect(row('chaoxing.com')?.textContent).toContain('已安装'))
+    expect(document.querySelector('.open-catalog [title="刷新"]')).toBeNull()
+    expect(row('chaoxing.com').querySelector('button')).toBeNull()
+    const install = row('zjooc.cn').querySelector('button')!
+    expect(install.textContent).toBe('安装')
+    expect(catalog.install).not.toHaveBeenCalled()
+    catalog.install.mockRejectedValueOnce(new Error('下载失败')).mockResolvedValueOnce({ host: 'zjooc.cn' })
+    install.click()
+    install.click()
+    await vi.waitFor(() => expect(row('zjooc.cn').textContent).toContain('下载失败'))
+    expect(catalog.install).toHaveBeenCalledExactlyOnceWith('https://zjooc.cn')
+    row('zjooc.cn').querySelector('button')!.click()
+    await vi.waitFor(() => expect(row('zjooc.cn').textContent).not.toContain('下载失败'))
+    expect(catalog.install).toHaveBeenCalledTimes(2)
+    expect(actions.preview).not.toHaveBeenCalled()
+  })
+
+  it('allows a catalog retry and keeps the GitHub input usable while Open is unavailable', async () => {
+    catalog.list.mockRejectedValueOnce(new Error('Open 目录读取失败'))
+    root.querySelector<HTMLButtonElement>('.import-repository-button')!.click()
+    await vi.waitFor(() => expect(document.querySelector('.open-catalog [role="alert"]')?.textContent).toContain('读取失败'))
+    expect(document.querySelector<HTMLInputElement>('#repository-import-url')?.disabled).toBe(false)
+    document.querySelector<HTMLButtonElement>('.open-catalog .retry')!.click()
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-open-host]')).toHaveLength(2))
+    expect(catalog.list).toHaveBeenLastCalledWith(true)
+  })
+
   it('previews a repository icon and domain before an explicit import, preserving saved accounts', async () => {
     const candidate = { website: { version: 1, id: 'portal', name: '示例门户', host: 'portal.example.com', icon: 'assets/icon.png' },
       source: { owner: 'owner', name: 'website', branch: 'main', root: 'skills/portal', url: 'https://github.com/owner/website' },

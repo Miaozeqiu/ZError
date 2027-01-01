@@ -1,3 +1,4 @@
+use crate::secret_browser::{InputPurpose, CREDENTIAL_INPUT};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -118,16 +119,18 @@ async fn evaluate(
     Ok(result["result"].clone())
 }
 
-async fn describe_input(webview: &Webview, object: &str) -> Result<Value, String> {
+async fn describe_input(
+    webview: &Webview,
+    object: &str,
+    purpose: InputPurpose,
+) -> Result<Value, String> {
     let result = cdp(
         webview,
         "Runtime.callFunctionOn",
         json!({
             "objectId": object, "returnByValue": true, "silent": true,
-            "functionDeclaration": r#"function () {
-          if (!(this instanceof HTMLInputElement)) return null;
-          return { origin: this.ownerDocument.location.origin, type: this.type };
-        }"#
+            "functionDeclaration": CREDENTIAL_INPUT,
+            "arguments": [{"value": purpose}]
         }),
     )
     .await?;
@@ -145,27 +148,14 @@ struct InputCall<'a> {
     object_id: &'a str,
     return_by_value: bool,
     silent: bool,
-    arguments: (Argument<&'a str>, Argument<&'a str>, Argument<&'a str>),
+    arguments: (
+        Argument<InputPurpose>,
+        Argument<&'a str>,
+        Argument<&'a str>,
+        Argument<&'a str>,
+    ),
     function_declaration: &'static str,
 }
-
-const WRITE_INPUT: &str = r#"function (value, origin, type) {
-    const valid = () => this instanceof HTMLInputElement && this.isConnected
-        && this.ownerDocument === document && location.origin === origin && this.type === type
-        && !this.matches(':disabled') && !this.readOnly && this.getClientRects().length > 0
-        && this.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        && !this.closest('[inert],[aria-hidden="true"]');
-    if (!valid()) return false;
-    this.focus();
-    if (!valid()) return false;
-    const r = this.getBoundingClientRect();
-    if (document.elementFromPoint(r.left+r.width/2, r.top+r.height/2) !== this) return false;
-    this.setAttribute('data-zerror-private', 'true');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(this, value);
-    this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    this.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-}"#;
 
 async fn write_input(
     webview: &Webview,
@@ -173,17 +163,19 @@ async fn write_input(
     value: &str,
     origin: &str,
     input_type: &str,
+    purpose: InputPurpose,
 ) -> Result<bool, String> {
     let params = InputCall {
         object_id: object,
         return_by_value: true,
         silent: true,
         arguments: (
-            Argument { value },
+            Argument { value: purpose },
             Argument { value: origin },
             Argument { value: input_type },
+            Argument { value },
         ),
-        function_declaration: WRITE_INPUT,
+        function_declaration: CREDENTIAL_INPUT,
     };
     let payload = Zeroizing::new(serde_json::to_string(&params).map_err(|_| CDP_ERROR)?);
     let result =
@@ -262,7 +254,10 @@ async fn fill_input(
     reference: &str,
     dispatched: &mut bool,
 ) -> Result<Value, String> {
-    let info = describe_input(webview, object).await?;
+    let info = describe_input(webview, object, InputPurpose::Site).await?;
+    if info.is_null() {
+        return Err("请选择可编辑的账号或登录密码输入框".into());
+    }
     let origin = info["origin"].as_str().ok_or("无法验证登录输入框的来源")?;
     let input_type = info["type"]
         .as_str()
@@ -287,7 +282,9 @@ async fn fill_input(
     .map_err(|_| "无法读取登录凭据")??;
     crate::secret_browser::mark(id, &doc.loader);
     *dispatched = true;
-    let filled = write_input(webview, object, secret.as_str(), origin, input_type).await?;
+    let filled = write_input(
+        webview, object, secret.as_str(), origin, input_type, InputPurpose::Site,
+    ).await?;
     Ok(json!({"ok": filled, "filled": filled, "dispatched": filled}))
 }
 
@@ -354,7 +351,9 @@ pub(crate) async fn login_action(app: &AppHandle, id: &str, args: &Value) -> Res
             return Err(STALE.into());
         }
         if let Some(code) = code {
-            let filled = write_input(&webview, object, code, &origin, "text").await?;
+            let filled = write_input(
+                &webview, object, code, &origin, "text", InputPurpose::VerificationCode,
+            ).await?;
             return Ok(json!({"ok":filled, "filled":filled, "dispatched":filled}));
         }
         crate::webview2_input::click_object(&webview, object).await

@@ -173,7 +173,7 @@ interface Props {
 
 interface Emits {
   (e: 'close'): void
-  (e: 'save', platform: Omit<AIPlatform, 'id' | 'isBuiltIn'>): void
+  (e: 'save', platform: Omit<AIPlatform, 'id' | 'enabled'>): void
 }
 
 const props = defineProps<Props>()
@@ -417,7 +417,6 @@ const handleSubmit = () => {
     baseUrl: formData.value.baseUrl,
     apiProtocol: formData.value.apiProtocol,
     icon: formData.value.icon || undefined,
-    enabled: props.platform?.enabled ?? true
   }
   if (!isEditing.value || formData.value.apiKey !== initialApiKey) {
     platformData.apiKey = formData.value.apiKey

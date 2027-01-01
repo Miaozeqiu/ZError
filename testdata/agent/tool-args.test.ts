@@ -1,27 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import { parseToolArgs } from '../../src/services/agent/toolArgs'
 
-describe('parseToolArgs 修坏 JSON', () => {
-  it('漏了嵌套左括号：{"handle": kind": "step"…}}', () => {
-    const args = parseToolArgs('{"handle": kind": "step", "label": "4.3.1缝制工序分析"}}')
-    expect(args.handle).toEqual({ kind: 'step', label: '4.3.1缝制工序分析' })
+describe('工具参数和历史回执按完整的 JSON 对象读取', () => {
+  it.each([
+    '{"handle": kind": "step", "label": "4.3.1缝制工序分析"}}',
+    '{"handle": {"kind": "control", "name": "play"}',
+    '{"kind": "step", "index": 2, oops',
+    '{"action":"start","changed":true,',
+    '{"action":"status"}{"action":"stop"}',
+    'Error: {"watching":true,"result_id":"unverified"}',
+    '说明文字 {"loaded":["browser_click"]}',
+    '[{"subject_id":42}]', '"quoted"', 'false', 'null', '',
+  ])('不拼接、修补或从残片提取字段 %s', raw => {
+    expect(parseToolArgs(raw)).toEqual({})
   })
 
-  it('少一个右括号也补齐', () => {
-    const args = parseToolArgs('{"handle": {"kind": "control", "name": "play"}')
-    expect(args.handle).toEqual({ kind: 'control', name: 'play' })
+  it('合法 JSON 的字段仅保留在原来的层级，包括导图、题目和工具结果', () => {
+    const nested = { subject_id: 9, add: ['a]b'], nodes: [{ id: 3 }], outline: 'a', mermaid: 'graph {}' }
+    const args = { handle: { kind: 'step', ...nested }, results: [nested], note: JSON.stringify(nested) }
+    expect(parseToolArgs(JSON.stringify(args))).toEqual(args)
+    expect(parseToolArgs(JSON.stringify({ ...args, ...nested }))).toEqual({ ...args, ...nested })
   })
 
-  it('完全拼不回来时至少捞出顶层标量', () => {
-    const args = parseToolArgs('{"kind": "step", "label": "4.3.2成衣缝制设备", "index": 2, oops')
-    expect(args.kind).toBe('step')
-    expect(args.label).toBe('4.3.2成衣缝制设备')
-    expect(args.index).toBe(2)
-  })
-
-  it('正常 JSON 不动，嵌套字段不会漏到顶层', () => {
-    const args = parseToolArgs('{"handle": {"kind": "step", "label": "a"}, "op": "click"}')
-    expect(args).toEqual({ handle: { kind: 'step', label: 'a' }, op: 'click' })
-    expect(args.kind).toBeUndefined()
+  it('不改动字符串中的标点、空格、括号或转义符', () => {
+    const args = { text: '  }{ ,, ,} {, ] ] 密码 ·  ', code: 'return { msg: "a,b" }', path: 'a\\b\\c' }
+    expect(parseToolArgs(JSON.stringify(args))).toEqual(args)
   })
 })

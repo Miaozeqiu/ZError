@@ -5,6 +5,8 @@ import { withoutSubagentTools } from './subagent/enabled'
 import { BROWSER_PRIMITIVE_TOOLS } from './toolDefs/browserPrimitiveTools'
 import { WEB_SEARCH_TOOLS } from './toolDefs/webSearchTools'
 import { CHAT_TOOLS } from './toolDefs/chatTools'
+import { imageGenerationTool } from './toolDefs/imageTools'
+import type { ModelSettings } from '../model/configTypes'
 import { campusWriteDenial } from './campusPolicy'
 import { getSearchProvider, type SearchSettings } from '../searchProviders'
 
@@ -47,7 +49,7 @@ export const assembleBrowserTools = (input?: {
 }
 
 /** 普通对话也能操作浏览器，共享工具（搜索、Skill）只声明一次。 */
-export const assembleAgentTools = (url = '', startupHost?: string) => {
-  const tools = [...CHAT_TOOLS, ...assembleBrowserTools({ url, startupHost, role: 'parent' })]
+export const assembleAgentTools = (url = '', startupHost?: string, settings?: ModelSettings) => {
+  const tools = [...CHAT_TOOLS, ...imageGenerationTool(settings), ...assembleBrowserTools({ url, startupHost, role: 'parent' })]
   return [...new Map(tools.map(tool => [tool.function.name, tool])).values()]
 }

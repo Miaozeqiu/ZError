@@ -6,8 +6,8 @@
     @after-enter="finishPaneEnter"
     @enter-cancelled="finishPaneEnter"
   >
-  <aside v-show="visible" class="agent-browser-pane"
-    :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS, 'blur-workspace': isWindows && visible && agentBrowserExpanded }"
+  <aside v-show="paneVisible" class="agent-browser-pane" :inert="obscured || undefined"
+    :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS, 'blur-workspace': isWindows && nativeVisible && agentBrowserExpanded }"
     :style="browserFrameStyle" aria-label="浏览器工作区">
     <div class="browser-pane-inner">
     <header class="browser-pane-head" :data-tauri-drag-region="agentBrowserExpanded ? '' : undefined">
@@ -21,7 +21,9 @@
     <button v-if="!agentBrowserExpanded" ref="previewButtonRef" class="browser-preview" type="button" aria-label="放大浏览器" @click="expandBrowser">
       <span class="browser-preview-frame">
         <span ref="previewHostRef" class="browser-preview-screen">
-          <span v-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
+          <img v-if="frozenPreview" class="browser-preview-still" :src="frozenPreview" alt="" draggable="false" />
+          <span v-else-if="obscured" class="browser-preview-placeholder"><Icon icon="lucide:monitor" width="28" height="28" /></span>
+          <span v-else-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
             <Icon icon="lucide:monitor" width="28" height="28" />
             <span>{{ error ? '浏览器未能打开' : '正在打开浏览器…' }}</span>
           </span>
@@ -65,15 +67,15 @@
       <div v-if="loading" class="browser-loading" role="progressbar" aria-label="网页加载中" />
       <div ref="hostRef" class="browser-host" :aria-readonly="!canInteract"><span v-if="busy" class="browser-opening">正在打开浏览器…</span></div>
     </div>
-    <div v-if="agentBrowserExpanded" class="browser-control-dock" role="group" aria-label="浏览器操作权">
+    <div v-if="agentBrowserExpanded && (shownId || !currentBrowserSessionIdle)" class="browser-control-dock" role="group" aria-label="浏览器操作权">
       <div class="browser-control-pill" :class="{ 'is-controlling': displayedUserControl }">
         <template v-if="displayedUserControl">
           <span class="browser-control-status" role="status"><Icon icon="lucide:square-mouse-pointer" width="18" height="18" />你正在控制</span>
-          <button class="browser-stop-control" type="button" :disabled="controlBusy" @click="changeControl">停止</button>
+          <button class="browser-stop-control" type="button" :disabled="controlBusy" @click="changeControl('agent')">停止</button>
         </template>
         <template v-else>
           <span class="browser-view-button"><Icon icon="lucide:eye" width="14" height="14" />仅观看</span>
-          <button class="browser-claim-button" type="button" :disabled="controlBusy || !currentAgentBrowser" @click="changeControl">取得控制权</button>
+          <button class="browser-claim-button" type="button" :disabled="controlBusy || !currentAgentBrowser" @click="changeControl('user')">取得控制权</button>
         </template>
       </div>
     </div>
@@ -86,7 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import { invoke } from '@tauri-apps/api/core'
 import '../../utils/ui/agentIcons'
@@ -96,14 +98,14 @@ import { alignPreviewFrame } from './browserPreview'
 import { activeChat, activeChatId, ensureNewChatDraft } from '../../services/agent/chatStore'
 import {
   agentBrowserExpanded, agentBrowserHasTasks, bindChatBrowser, discardChatBrowser, createChatBrowserTab,
-  currentAgentBrowser, currentAgentBrowsers, ensureAgentBrowser,
+  currentAgentBrowser, currentAgentBrowsers, currentBrowserSessionIdle, ensureAgentBrowser,
   refreshAgentBrowsers, startAgentBrowserWorkspace, suspendAgentBrowsers,
 } from '../../services/agent/agentBrowser'
 import {
   browserAudioMuted, browserHomeUrl, goBackBrowserView,
   goForwardBrowserView, hideAllBrowserViews, hostBounds, hostnameOf, isBrowserHome, listenBrowserLoad,
   navigateBrowserView, normalizeBrowserUrl, patchAppBrowser, reloadBrowserView,
-  setBrowserAudioMuted, setBrowserBounds, setBrowserZoom, showBrowserView,
+  screenshotBrowserView, setBrowserAudioMuted, setBrowserBounds, setBrowserZoom, showBrowserView,
 } from '../../services/browser/appBrowser'
 import { isTauriEnvironment } from '../../services/app/environmentDetector'
 import { browserCapabilities, type BrowserCapabilities } from '../../services/browser/capabilities'
@@ -137,12 +139,35 @@ const busy = ref(false)
 const capabilities = ref<BrowserCapabilities>({ secureFill: false, secureFillInFrames: false, audioMute: false, snapshotViaScript: false, pageScriptActions: false, cdpInput: false, nativeGtkInput: false, nativeAppKitHover: false })
 const audioBusy = ref(false)
 const loading = ref(false)
-const controlBusy = ref(false)
+const controlTargets = shallowReactive(new Map<string, 'agent' | 'user'>())
+const controlBusy = computed(() => controlTargets.has(activeChatId.value || ''))
 const closingTabId = ref('')
 const shownId = ref('')
-const visible = computed(() => props.active && !props.obscured)
+// 原生网页不能盖住弹窗。侧栏保留布局，全屏浏览器仍需整体让出弹窗层级。
+const nativeVisible = computed(() => props.active && !props.obscured)
+const paneVisible = computed(() => props.active && (!agentBrowserExpanded.value || !props.obscured))
 const userInControl = computed(() => userControlsBrowser(activeChatId.value || ''))
 const verificationPending = computed(() => awaitingBrowserVerification(currentAgentBrowser.value?.id))
+const frozenPreview = ref('')
+
+// 只在遮挡开始时取一帧，不等待截图才隐藏原生窗口，也不把图片写入会话。
+watch(
+  [() => props.obscured, paneVisible, activeChatId, () => currentAgentBrowser.value?.id,
+    () => currentAgentBrowser.value?.url, verificationPending] as const,
+  ([covered, inPane, chat, id, url, verifying], [wasCovered, , previousChat, previousId, previousUrl], onCleanup) => {
+    const samePage = chat === previousChat && id === previousId && url === previousUrl
+    // 关闭弹窗后保留这一帧，直到同一网页重新显示。
+    if (!covered && inPane && !verifying && samePage) return
+    frozenPreview.value = ''
+    if (!covered || wasCovered || !inPane || verifying || !samePage || !id || id !== shownId.value) return
+    let current = true
+    onCleanup(() => { current = false })
+    void screenshotBrowserView(id).then(shot => {
+      if (current && (!shot.url || shot.url === url)) frozenPreview.value = shot.image
+    }).catch(() => { /* 受保护页面保留占位图标。 */ })
+  },
+)
+
 const canInteract = computed(() => agentBrowserExpanded.value && userInControl.value && !controlBusy.value)
 type WebDialog = { id: string; origin: string; kind: string; message: string; defaultText: string }
 const dialog = ref<WebDialog | null>(null)
@@ -150,7 +175,7 @@ const dialogText = ref('')
 // 选中标签早于原生操作权注册。只向已显示且仍由用户控制的标签查询弹窗。
 const dialogTabId = computed(() => {
   const id = shownId.value
-  return visible.value && canInteract.value && id === currentAgentBrowser.value?.id && id !== closingTabId.value ? id : ''
+  return nativeVisible.value && canInteract.value && id === currentAgentBrowser.value?.id && id !== closingTabId.value ? id : ''
 })
 watch(dialogTabId, (id, _, onCleanup) => {
   dialog.value = null
@@ -176,9 +201,8 @@ const answerDialog = async (accept: boolean) => {
   } catch (error) { if (stillActive()) showError(error) }
 }
 // 按钮立即显示目标状态；实际操作权仍由原生切换和页面同步完成后确认。
-const controlTarget = ref<{ sessionId: string; owner: 'agent' | 'user' } | null>(null)
-const displayedUserControl = computed(() => controlTarget.value?.sessionId === activeChatId.value
-  ? controlTarget.value.owner === 'user' : userInControl.value)
+const displayedUserControl = computed(() => controlBusy.value
+  ? controlTargets.get(activeChatId.value || '') === 'user' : userInControl.value)
 const paneEntering = ref(false)
 const muted = computed(() => browserAudioMuted.value[currentAgentBrowser.value?.id || ''] ?? true)
 const zoomPercent = computed(() => Math.round((currentAgentBrowser.value?.zoom || 1) * 100))
@@ -191,37 +215,32 @@ let syncFlight: Promise<void> | undefined
 let syncAgain = false
 let disposed = false
 let shownKey = ''
-let takeFlight: Promise<void> | undefined
 
 const showError = (value: unknown) => { error.value = value instanceof Error ? value.message : String(value) }
 const requireSession = () => activeChatId.value || ensureNewChatDraft().id
-const takeControl = async () => {
-  if (userInControl.value) return takeFlight
-  if (takeFlight) return takeFlight
-  const sessionId = requireSession()
-  const currentId = currentAgentBrowser.value?.id
-  takeFlight = (async () => {
-    const id = currentId || await ensureAgentBrowser(sessionId)
-    await setBrowserControl(id, sessionId, 'user')
-  })().finally(() => { takeFlight = undefined })
-  return takeFlight
-}
 const requireUserControl = () => {
   if (!canInteract.value) throw new Error('浏览器当前仅供观看，请先取得控制权')
 }
-const changeControl = async () => {
-  if (controlBusy.value || !agentBrowserExpanded.value) return
-  const returning = userInControl.value && !!currentAgentBrowser.value
-  controlTarget.value = { sessionId: requireSession(), owner: returning ? 'agent' : 'user' }
-  controlBusy.value = true
+const changeControl = async (target: 'agent' | 'user' | 'idle') => {
+  const sessionId = activeChatId.value
+  const id = currentAgentBrowser.value?.id
+  if (!sessionId || !id || controlBusy.value || !agentBrowserExpanded.value) return
+  controlTargets.set(sessionId, target === 'agent' ? 'agent' : 'user')
   try {
-    if (returning && currentAgentBrowser.value) {
-      await setBrowserControl(currentAgentBrowser.value.id, requireSession(), 'agent')
-    } else await takeControl()
-    error.value = ''
-  } catch (value) { showError(value) }
-  finally { controlTarget.value = null; controlBusy.value = false }
+    if (target === 'idle') await setBrowserControl(id, sessionId, 'user', 'idle')
+    else await setBrowserControl(id, sessionId, target)
+    if (sessionId === activeChatId.value) error.value = ''
+  } catch (value) { if (sessionId === activeChatId.value) showError(value) }
+  finally { controlTargets.delete(sessionId) }
 }
+// 只在展开或任务结束时交还，不能在用户点「停止」后又立即自动接管。
+const idleExpandedSession = computed(() => {
+  if (!nativeVisible.value || !agentBrowserExpanded.value || !currentBrowserSessionIdle.value) return null
+  return shownId.value && shownId.value === currentAgentBrowser.value?.id ? activeChatId.value : null
+})
+watch(idleExpandedSession, sessionId => {
+  if (sessionId && !userInControl.value) void changeControl('idle')
+}, { flush: 'post' })
 const selectTab = async (id: string) => {
   try { requireUserControl(); bindChatBrowser(requireSession(), id) } catch (value) { showError(value) }
 }
@@ -306,7 +325,7 @@ const syncView = () => {
     do {
       syncAgain = false
       if (disposed) break
-      if (!visible.value) {
+      if (!nativeVisible.value) {
         shownKey = ''
         shownId.value = ''
         await hideAllBrowserViews().catch(() => undefined)
@@ -327,7 +346,7 @@ const syncView = () => {
         }
         const id = currentId && shownId.value === currentId ? currentId : await ensureAgentBrowser(sessionId)
         if (initializing) await nextTick()
-        if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
+        if (disposed || !nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
         if (paneEntering.value) continue
         if (!expanded && isWindows) alignPreviewFrame(previewHostRef.value)
         const bounds = expanded ? hostBounds(hostRef.value) : hostBounds(previewHostRef.value, 'preview')
@@ -343,18 +362,19 @@ const syncView = () => {
         const key = `${id}:${expanded}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}:${renderer?.width},${renderer?.height}:${window.innerWidth},${window.innerHeight},${window.devicePixelRatio}`
         if (key !== shownKey) {
           await setBrowserBounds(id, bounds)
-          if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
+          if (disposed || !nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
           if (paneEntering.value) continue
           // 位置更新不能反复 show/提升原生层级，也不能重新打开标签页。
           if (shownId.value !== id) await showBrowserView(id)
           shownId.value = id
           shownKey = key
           // 用户若在等待原生调用时收起或切换了对话，马上隐藏，禁止旧任务晚到后重新显示。
-          if (!visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) syncAgain = true
+          if (!nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) syncAgain = true
         }
         error.value = ''
       } catch (value) { showError(value) }
       finally { if (initializing) busy.value = false }
+      if (nativeVisible.value) frozenPreview.value = ''
     } while (syncAgain)
   })().finally(() => { syncFlight = undefined })
   return syncFlight
@@ -371,9 +391,9 @@ const updateBounds = () => {
   boundsRaf = window.requestAnimationFrame(() => { boundsRaf = 0; void syncView() })
 }
 const onKey = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && agentBrowserExpanded.value && visible.value && !(event.target instanceof HTMLInputElement)) collapseBrowser()
+  if (event.key === 'Escape' && agentBrowserExpanded.value && nativeVisible.value && !(event.target instanceof HTMLInputElement)) collapseBrowser()
 }
-watch([visible, agentBrowserExpanded, () => currentAgentBrowser.value?.id, activeChatId], () => { shownKey = ''; error.value = ''; void nextTick(syncView) })
+watch([nativeVisible, agentBrowserExpanded, () => currentAgentBrowser.value?.id, activeChatId], () => { shownKey = ''; error.value = ''; void nextTick(syncView) })
 watch([() => props.dismissed, agentBrowserHasTasks, verificationHandoffCount], () => {
   suspendAgentBrowsers(() => props.dismissed)
 })
@@ -482,6 +502,7 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
   border-radius: 11px;
   background: var(--bg-tertiary, #f1f2f4);
 }
+.browser-preview-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .browser-preview-placeholder { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--text-secondary, #718096); font-size: 12px; }
 .browser-preview-expand { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--bg-secondary, #fff); color: var(--text-secondary, #718096); opacity: 0; transition: opacity 140ms ease; }
 .browser-preview:focus-visible .browser-preview-expand { opacity: 1; }
@@ -521,5 +542,5 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
 @media (hover: hover) and (pointer: fine) { .browser-icon-button:hover:not(:disabled), .browser-tab-close:hover { background: var(--bg-tertiary, #eef0f3); } .browser-preview:hover .browser-preview-frame { box-shadow: 0 3px 10px rgb(0 0 0 / 7%); } .browser-preview:hover .browser-preview-expand { opacity: 1; } }
 @media (max-width: 1150px) { .agent-browser-pane { --browser-pane-width: var(--preview-medium-width); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-medium-padding); } }
 @media (max-width: 760px) { .agent-browser-pane { --browser-pane-width: var(--preview-compact-width); --browser-screen-inset: var(--browser-compact-inset); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-compact-padding); } .browser-preview-hint { display: none; } }
-@media (prefers-reduced-motion: reduce) { .browser-icon-button, .browser-preview-frame, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
+:where(html[data-motion="reduced"]) { .browser-icon-button, .browser-preview-frame, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
 </style>

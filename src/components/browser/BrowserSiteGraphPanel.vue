@@ -150,6 +150,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { abstractionMenuOpen } from '../../services/browser/abstractions'
+import { prefersReducedMotion } from '../../services/ui/motion'
 import SiteGraphPageSketch from './SiteGraphPageSketch.vue'
 import {
   applyMeasuredGraphHeights,
@@ -268,8 +269,6 @@ let camRaf = 0
 let resize: ResizeObserver | null = null
 let resizeTimer = 0
 
-const prefersReduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
 const stopCamera = () => {
   camT = 1
   if (!camRaf) return
@@ -299,7 +298,7 @@ const stepCam = (now: number) => {
 }
 
 const animateCamera = (x: number, y: number, scale: number) => {
-  if (prefersReduced()) {
+  if (prefersReducedMotion()) {
     stopCamera()
     setCamera(x, y, scale)
     return
@@ -931,7 +930,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .graph-node:active,
   .graph-detail-close:active {
     transform: none;

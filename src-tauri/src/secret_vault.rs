@@ -9,6 +9,8 @@ mod credentials;
 pub use credentials::*;
 mod documents;
 use documents::Documents;
+mod redaction;
+use redaction::Redactor;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
@@ -414,8 +416,18 @@ fn write_progress(
 fn token(id: &str) -> String {
     format!("{{{{secret:{}}}}}", id)
 }
+pub(crate) const SECRET_PREFIX: &str = "{{secret:";
+
+// Accept one complete, non-empty handle. Callers decide whether a trailing
+// suffix is allowed (text, header) or the handle must occupy the whole field.
+pub(crate) fn reference_at_start(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(SECRET_PREFIX)?;
+    let end = rest.find(['{', '}'])?;
+    (end > 0 && rest[end..].starts_with("}}")).then(|| &text[..SECRET_PREFIX.len() + end + 2])
+}
+
 fn token_id(value: &str) -> Option<&str> {
-    value.strip_prefix("{{secret:")?.strip_suffix("}}")
+    (reference_at_start(value)? == value).then(|| &value[SECRET_PREFIX.len()..value.len() - 2])
 }
 fn origin(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
@@ -465,112 +477,6 @@ fn account_changed(v: &Vault, site: &str, value: &str) -> bool {
     v.secrets
         .get(&id)
         .is_some_and(|old| old.value != value && token(&id) != value)
-}
-// Build the matcher once for this immutable vault snapshot, not once per
-// string in a potentially large chat transcript. Never cache past mutations.
-struct Redactor<'a> {
-    vault: &'a Vault,
-    entries: Vec<(String, String)>,
-    matcher: Option<regex::Regex>,
-    unbound_site_credentials: bool,
-}
-impl<'a> Redactor<'a> {
-  fn new(v: &'a Vault) -> Self {
-    let mut entries: Vec<(String, String)> = v
-        .secrets
-        .iter()
-        .map(|(id, s)| (s.value.clone(), token(id)))
-        .chain(v.retired.iter().cloned())
-        .filter(|(s, _)| !s.is_empty())
-        .collect();
-    entries.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
-    let matcher = if entries.is_empty() { None } else { Some(regex::Regex::new(
-        &entries
-            .iter()
-            .map(|(value, _)| regex::escape(value))
-            .collect::<Vec<_>>()
-            .join("|"),
-    ).expect("escaped credential literals")) };
-    Self { vault: v, entries, matcher, unbound_site_credentials: false }
-  }
-  fn text(&self, text: &str) -> String {
-    static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
-    let re = TOKENS.get_or_init(|| regex::Regex::new(r"\{\{secret:[^{}]+\}\}").unwrap());
-    let replace = |part: &str| {
-        if self.entries.is_empty() {
-            return part.to_owned();
-        }
-        self.matcher
-            .as_ref()
-            .unwrap()
-            .replace_all(part, |caps: &regex::Captures| {
-                let matched = caps.get(0).unwrap();
-                let value = matched.as_str();
-                if value.len() <= 3
-                    && (part[..matched.start()]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-                        || part[matched.end()..]
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
-                {
-                    return value.to_string();
-                }
-                // 新输入的相同密码不能自动继承旧网站的归属或填写授权。
-                if self.unbound_site_credentials && self.entries.iter().any(|(source, reference)|
-                    source == value && reference.starts_with("{{secret:site/")) {
-                    return "[已隐藏的网站凭据，请在目标网站的安全登录表单中重新填写]".into();
-                }
-                self.entries
-                    .iter()
-                    .find(|(source, _)| source == value)
-                    .unwrap()
-                    .1
-                    .clone()
-            })
-            .into_owned()
-    };
-    let mut out = String::new();
-    let mut start = 0;
-    for m in re.find_iter(text) {
-        out.push_str(&replace(&text[start..m.start()]));
-        out.push_str(
-            self.vault.aliases
-                .get(m.as_str())
-                .map(String::as_str)
-                .unwrap_or(m.as_str()),
-        );
-        start = m.end();
-    }
-    out.push_str(&replace(&text[start..]));
-    out
-  }
-  fn value(&self, data: &mut Value) {
-    match data {
-        Value::String(s) => {
-            if matches!(s.trim_start_matches([' ', '\n', '\r', '\t']).as_bytes().first(), Some(b'{' | b'[')) {
-                if let Ok(mut nested) = serde_json::from_str::<Value>(s) {
-                    self.value(&mut nested);
-                    *s = nested.to_string();
-                    return;
-                }
-            }
-            if self.matcher.as_ref().is_some_and(|matcher| matcher.is_match(s)) {
-                *s = self.text(s);
-            }
-        }
-        Value::Array(rows) => rows.iter_mut().for_each(|row| self.value(row)),
-        Value::Object(rows) => rows
-            .iter_mut()
-            .filter(|(key, _)| {
-                !["id", "name", "role", "tool_call_id", "source_message_id"].contains(&key.as_str())
-            })
-            .for_each(|(_, row)| self.value(row)),
-        _ => {}
-    }
-  }
 }
 fn redact_text(v: &Vault, text: &str) -> String {
     Redactor::new(v).text(text)

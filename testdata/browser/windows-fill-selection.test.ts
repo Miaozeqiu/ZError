@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, it } from 'vitest'
 import selectSource from '../../src-tauri/src/webview2_input/select_for_fill.js?raw'
+import credentialField from '../../src-tauri/src/browser_credential_field.js?raw'
 
 let dom: JSDOM
 function field(markup = '<input>') {
@@ -9,10 +10,29 @@ function field(markup = '<input>') {
   const input = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!
   const other = doc.querySelector<HTMLInputElement>('#another')!
   const prepare = dom.window.eval(selectSource)
-  const selection = (phase: 'focus' | 'select' | 'verify') => prepare.call(input, phase)
+  const check = dom.window.eval(credentialField)
+  const selection = (phase: 'focus' | 'select' | 'verify') => prepare.call(input, phase, check)
   return { doc, input, other, selection }
 }
 afterEach(() => dom.window.close())
+
+it.each(['type="password"', 'autocomplete="section-a current-password"', 'autocomplete="new-password"',
+  'autocomplete="section-a USERNAME webauthn"'])('requires secure fill for a live credential field with %s', attrs => {
+  const { doc, input, selection } = field('<input ' + attrs + '>')
+  expect(selection('focus')).toBe('credential')
+  expect(doc.activeElement).not.toBe(input)
+})
+
+it('checks again when the element becomes a login field after focus or selection', () => {
+  const { input, selection } = field('<input placeholder="密码是什么含义？">')
+  expect(selection('focus')).toBe('range')
+  input.setAttribute('type', 'password')
+  expect(selection('verify')).toBe(false)
+  input.setAttribute('type', 'text')
+  input.blur()
+  input.addEventListener('focus', () => input.setAttribute('autocomplete', 'current-password'))
+  expect(selection('focus')).toBe('credential')
+})
 
 it.each(['<input>', '<textarea></textarea>', '<input type="search">', '<input type="tel">', '<input type="url">'])(
   'selects the entire original field without dispatching a shortcut or changing text in %s',

@@ -108,4 +108,8 @@ export default {
 .radio-inputs[data-selected-index="0"] .slider { transform: translateX(0); }
 .radio-inputs[data-selected-index="1"] .slider { transform: translateX(100%); }
 .radio-inputs[data-selected-index="2"] .slider { transform: translateX(200%); }
+
+:where(html[data-motion="reduced"]) {
+  .radio .name, .slider { transition: none; }
+}
 </style>

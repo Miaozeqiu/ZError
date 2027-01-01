@@ -85,7 +85,7 @@ describe('actOnBrowser', () => {
     })
     const result = await fillByLocator('b1', { by: 'css', value: '#answer', frameId: 'quiz', loaderId: 'doc' }, text)
     expect(result).toMatchObject({ ok: true, filled: true, length: text.length, frameId: 'quiz' })
-    if (password) expect(JSON.stringify(result)).not.toContain(text)
+    expect(result.text).toBeUndefined()
     expect(invoke.mock.calls.map(row => row[1].op)).toEqual(['find', 'fill_node'])
   })
 

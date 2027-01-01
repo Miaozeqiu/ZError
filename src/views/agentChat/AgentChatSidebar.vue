@@ -30,7 +30,6 @@
           class="chat-item"
           :class="{
             'is-selected': session.id === activeChatId,
-            'has-time': editingId !== session.id && timeLabels.has(session.id),
             'is-running': sessionIsStreaming(session)
           }"
           @click="selectChat(session.id)"
@@ -48,9 +47,8 @@
             @keydown.esc.stop="!$event.isComposing && (editingId = '')"
             @blur="finishRename"
           />
-          <div v-else class="chat-item-main" :title="titleTooltip(session)">
-            <div class="chat-item-name">{{ session.title || '新对话' }}</div>
-            <span v-if="timeLabels.has(session.id)" class="chat-item-time">{{ timeLabels.get(session.id) }}</span>
+          <div v-else class="chat-item-main chat-item-name" :title="session.title || '新对话'">
+            {{ session.title || '新对话' }}
           </div>
           <button
             class="chat-item-delete"
@@ -123,30 +121,6 @@ const runningOnly = ref(false)
 const visibleSessions = computed(() =>
   runningOnly.value ? chatSessions.value.filter(sessionIsStreaming) : chatSessions.value
 )
-
-const timeLabels = computed(() => {
-  const groups = new Map<string, AgentChatSession[]>()
-  for (const session of chatSessions.value) {
-    if (!session.createdAt) continue
-    const group = groups.get(session.title) || []
-    group.push(session)
-    groups.set(session.title, group)
-  }
-  const labels = new Map<string, string>()
-  for (const group of groups.values()) {
-    if (group.length < 2) continue
-    const times = group.map(item => new Date(item.createdAt).toTimeString().slice(0, 8))
-    const minutes = times.map(time => time.slice(0, 5))
-    group.forEach(({ id }, i) => {
-      const minute = minutes[i]
-      labels.set(id, minutes.indexOf(minute) === minutes.lastIndexOf(minute) ? minute : times[i])
-    })
-  }
-  return labels
-})
-const titleTooltip = (session: AgentChatSession) => [
-  session.title, session.createdAt && new Date(session.createdAt).toLocaleString(),
-].filter(Boolean).join('\n')
 
 const menu = ref<{ session: AgentChatSession; x: number; y: number } | null>(null)
 const editingId = ref('')
@@ -230,7 +204,7 @@ onMounted(() => bind())
   color: var(--text-primary);
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .chat-sidebar {
     transition: none;
   }
@@ -334,35 +308,6 @@ onMounted(() => bind())
   background: var(--nav-item-bg-active);
 }
 
-.chat-item-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 400;
-}
-
-.chat-item-time {
-  flex: none;
-  margin-left: auto;
-  line-height: 1;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 同名对话共用右侧的时间与操作位，悬停时不挤动标题。 */
-.chat-item.has-time .chat-item-delete {
-  position: absolute;
-  right: 6px;
-}
-
-.chat-item.has-time:is(:hover, :focus-within, .is-running) .chat-item-time {
-  visibility: hidden;
-}
-
 .chat-rename {
   flex: 1;
   min-width: 0;
@@ -373,7 +318,7 @@ onMounted(() => bind())
   color: var(--text-primary);
   background: transparent;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   user-select: text;
 }
 
@@ -387,8 +332,16 @@ onMounted(() => bind())
   font-size: 12px;
 }
 
+.chat-item-main.chat-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 350;
+  color: color-mix(in srgb, var(--text-primary, #2d3748) 90%, transparent);
+}
+
 .chat-item-name {
-  line-height: 1.3;
+  line-height: 18px;
   color: var(--text-primary, #2d3748);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -413,7 +366,7 @@ onMounted(() => bind())
 
 .chat-item:hover .chat-item-delete,
 .chat-item:focus-within .chat-item-delete,
-.chat-item.is-selected:not(.has-time) .chat-item-delete {
+.chat-item.is-selected .chat-item-delete {
   opacity: 1;
 }
 

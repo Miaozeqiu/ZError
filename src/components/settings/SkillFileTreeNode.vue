@@ -211,7 +211,7 @@ const handleClick = () => {
   text-overflow: ellipsis;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .children-clip,
   .expand-arrow {
     transition: none;

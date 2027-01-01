@@ -3,7 +3,16 @@
     <AgentChatSidebar />
 
     <div class="chat-workspace workspace-panel">
-      <section ref="fileDropTarget" class="chat-main" @dragenter="fileDrop.enter" @dragover="fileDrop.over" @dragleave="fileDrop.leave" @drop="fileDrop.drop" :style="{ '--chat-composer-height': `${composerHeight}px` }">
+      <section
+        ref="fileDropTarget"
+        class="chat-main"
+        :class="{ 'is-table-drag': tableDrag, 'is-table-drop': tableDrag?.over }"
+        :style="{ '--chat-composer-height': `${composerHeight}px` }"
+        @dragenter="fileDrop.enter"
+        @dragover="fileDrop.over"
+        @dragleave="fileDrop.leave"
+        @drop="fileDrop.drop"
+      >
         <Transition name="file-drop">
           <div v-if="fileDrop.hovering.value" class="file-drop-overlay" :class="{ 'is-unsupported': !fileDrop.supported.value }" role="status" aria-live="polite">
             <span class="file-drop-label">{{ fileDrop.message.value }}</span>
@@ -15,6 +24,7 @@
           :show-feature-cards="showFeatureCards"
           :file-manager-label="fileManagerLabel"
           @import="startImportFromCard"
+          @course="startCourseFromCard"
           @organize="startOrganizeFromCard"
           @explain="startExplainFromCard"
           @quiz="startQuizFromCard"
@@ -23,6 +33,7 @@
           @reveal-file="revealInFileManager"
           @quote="addQuote"
           @ask="onAskSelection"
+          @resume="resumeTask"
           @open-model="openModelSelector()"
           @hide-composer-menu="composerCompRef?.hideContextMenu()"
         />
@@ -33,6 +44,10 @@
           :speech-session-id="activeChatId"
           :thread-pinned="threadPinned"
           :composer-files="composerFiles"
+          :page-available="!!availablePage"
+          :attached-page-host="attachedPageHost"
+          @add-page="attachPage"
+          @remove-page="attachedPage = undefined"
           :composer-images="composerImages"
           :image-error="imageError"
           :quotes="quotes"
@@ -71,11 +86,19 @@
           @hide-selection-menu="hideSelectionMenu"
           @height-change="composerHeight = $event"
         >
+          <template #permissions>
+            <AgentApprovalMode v-if="active" />
+          </template>
           <template #status>
             <BrowserAgentWatchBar v-if="!agentBrowserExpanded" :browser-id="activeChat?.browserId" />
             <AgentApprovalBar v-if="approvalPending" :key="approvalPending.id" :request="approvalPending" />
           </template>
         </AgentChatComposer>
+        <Teleport to="body">
+          <div v-if="tableDrag" class="table-drag" aria-hidden="true" :style="{ left: tableDrag.x + 'px', top: tableDrag.y + 'px' }">
+            {{ tableDrag.over ? '松开引用' : tableDrag.label }}
+          </div>
+        </Teleport>
       </section>
 
       <AgentChatWritePane
@@ -182,12 +205,14 @@ import { isTauriEnvironment } from '../services/app/environmentDetector'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import AgentApprovalBar from '../components/agent/AgentApprovalBar.vue'
+import AgentApprovalMode from '../components/agent/AgentApprovalMode.vue'
 import { pendingAgentApproval } from '../services/agent/agentApproval'
 import AgentChatComposer from './agentChat/AgentChatComposer.vue'
 import { pendingTurns, cancelQueuedTurn } from '../services/agent/turnInbox'
 import { resumeQueuedTurn } from '../services/agent/chatLoop'
 import { useComposerAttachments } from './agentChat/useComposerAttachments'
 import { useAgentFileDrop } from './agentChat/useAgentFileDrop'
+import { useTableQuotes } from './agentChat/useTableQuotes'
 import { AGENT_DOCUMENT_EXTENSIONS as DOCUMENT_EXTS } from '../services/agent/attachmentFiles'
 import AgentChatSidebar from './agentChat/AgentChatSidebar.vue'
 import AgentChatThread from './agentChat/AgentChatThread.vue'
@@ -195,6 +220,8 @@ import AgentChatWritePane from './agentChat/AgentChatWritePane.vue'
 import AgentBrowserPane from './agentChat/AgentBrowserPane.vue'
 import { currentWebsiteQuestions } from '../services/agent/websiteRuntime/observations'
 import { agentBrowserExpanded, agentBrowserRevealRequest, currentAgentBrowser } from '../services/agent/agentBrowser'
+import { browserControlRevision, userControlsBrowser } from '../services/browser/control'
+import { captureOpeningPage, pageUnavailable, sameOpeningPage, type OpeningPage } from '../services/agent/openingObservation'
 import { awaitingBrowserVerification } from '../services/browser/engine/verificationHandoff'
 import {
   bindAgentChatPanes,
@@ -364,6 +391,11 @@ const fillComposer = async (text: string) => {
   await composerCompRef.value?.fillComposer(text)
 }
 
+const startCourseFromCard = () => {
+  if (draft.value.trim()) return composerCompRef.value?.focusComposer()
+  void fillComposer('帮我完成网课：')
+}
+
 const startExplainFromCard = () => {
   void fillComposer('请讲解这道题：')
 }
@@ -397,6 +429,21 @@ const composerCompRef = ref<{
   clearComposer: () => void
   hideContextMenu: () => void
 } | null>(null)
+const attachedPage = ref<OpeningPage>()
+const attachedPageHost = computed(() => attachedPage.value && new URL(attachedPage.value.url).host)
+const readAvailablePage = () => {
+  const tab = currentAgentBrowser.value
+  const sessionId = activeChatId.value
+  if (!sessionId || !tab?.url) return
+  return captureOpeningPage({ id: tab.id, url: tab.url,
+    revision: browserControlRevision(sessionId), userControls: userControlsBrowser(sessionId) })
+}
+const availablePage = computed(readAvailablePage)
+const attachPage = () => {
+  attachedPage.value = readAvailablePage()
+  imageError.value = attachedPage.value ? '' : pageUnavailable
+}
+
 const composerFiles = computed(() => composerAttachments.value.filter(isFileAttachment))
 const composerImages = computed(() => composerAttachments.value.filter(isImageAttachment))
 const CONTEXT_RING = 2 * Math.PI * 7.2
@@ -416,7 +463,7 @@ const composerTurn = computed(() => {
   const images = composerImages.value
   const message = text || (files.length
     ? `我附上了「${files.map(item => item.fileName).join('、')}」。`
-    : images.length ? '请看我附上的图片。' : '')
+    : images.length ? '请看我附上的图片。' : attachedPage.value ? '请概括我附上的网页。' : '')
   return { message, attachments: [...files, ...images, ...extractFolderAttachments(text)] }
 })
 
@@ -528,7 +575,7 @@ const resumeQueue = () => {
 }
 
 const canSubmit = computed(() =>
-  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quotes.value.length)
+  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || attachedPage.value || quotes.value.length)
     && runningMessage.value?.kind !== 'tool' && !handingOver.value && !readingImages.value)
 )
 
@@ -538,6 +585,8 @@ const addQuote = (input: AgentChatQuote) => {
   if (quote && !quotes.value.some(item => quoteKey(item) === key)) quotes.value.push(quote)
   composerCompRef.value?.focusComposer()
 }
+
+const tableDrag = useTableQuotes(fileDropTarget, () => props.active ? activeChatId.value : null, addQuote)
 
 const removeQuote = (index: number) => {
   quotes.value.splice(index, 1)
@@ -575,7 +624,12 @@ const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
     return
   }
   const { message, attachments } = composerTurn.value
-  const options = { quotes: quotes.value, whileBusy }
+  if (attachedPage.value && !sameOpeningPage(attachedPage.value, readAvailablePage())) {
+    imageError.value = pageUnavailable
+    return
+  }
+  const options = { quotes: quotes.value, whileBusy, openingPage: attachedPage.value }
+  attachedPage.value = undefined
   consumeComposerAttachments()
   imageError.value = ''
   composerCompRef.value?.clearComposer()
@@ -596,6 +650,21 @@ const threadPinned = ref(true)
 const jumpThreadToBottom = () => threadCompRef.value?.jumpThreadToBottom()
 const hideSelectionMenu = () => threadCompRef.value?.hideSelectionMenu()
 
+const resumeTask = async (messageId: string) => {
+  const sessionId = activeChatId.value
+  if (!sessionId || sending.value || !ensureAgentModel()) return
+  // A continue action does not consume the user's draft or its attachments.
+  threadPinned.value = true
+  try {
+    const turn = sendChatMessage('继续', undefined, { sessionId, resumeFrom: messageId })
+    await nextTick()
+    jumpThreadToBottom()
+    await turn
+  } catch (error) {
+    if (sessionId === activeChatId.value) imageError.value = error instanceof Error ? error.message : '任务已变化'
+  }
+}
+
 const onAskSelection = async (text: string) => {
   addQuote(text)
   if (!draft.value.trim()) await fillComposer('请解释这段内容。')
@@ -613,6 +682,7 @@ watch(sending, (busy) => {
 }, { immediate: true })
 
 watch(activeChatId, () => {
+  attachedPage.value = undefined
   composerVersion++
   composerCompRef.value?.clearComposer()
   quotes.value = []
@@ -669,7 +739,7 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
 .file-drop-overlay.is-unsupported .file-drop-label { color: var(--color-error, #c2410c); }
 .file-drop-enter-active, .file-drop-leave-active { transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 .file-drop-enter-from, .file-drop-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .file-drop-enter-active, .file-drop-leave-active { transition: none; }
 }
 
@@ -695,6 +765,33 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
   background: var(--bg-secondary, #fff);
 }
 
+.chat-main.is-table-drag :deep(.composer-box) {
+  outline: 1px dashed color-mix(in srgb, var(--text-secondary) 50%, transparent);
+  outline-offset: 3px;
+}
+
+.chat-main.is-table-drop :deep(.composer-box) {
+  outline: 1px solid var(--text-secondary);
+}
+
+.table-drag {
+  position: fixed;
+  z-index: 12000;
+  pointer-events: none;
+  user-select: none;
+  max-width: 220px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 10px;
+  border: 1px solid var(--border-primary);
+  padding: 7px 12px;
+  color: var(--text-primary);
+  font-size: 13px;
+  background: var(--bg-secondary);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%);
+}
 
 .image-preview-overlay {
   position: fixed;

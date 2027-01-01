@@ -243,7 +243,7 @@
               内置模型<span class="ze-model-count">{{ filteredModels.length }}</span>
             </h4>
             <h4 v-else class="subsection-title">模型管理</h4>
-            <span v-if="loginRequired" class="ze-preview-label">
+            <span v-if="loginRequired && !hasImageModels" class="ze-preview-label">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                 <rect x="5" y="10" width="14" height="11" rx="2.5" />
                 <path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2" />
@@ -252,7 +252,7 @@
             </span>
             <div v-else class="header-actions">
               <!-- 模型分类筛选 -->
-              <ModelCategorySwitch v-model="selectedCategory" />
+              <ModelCategorySwitch v-model="selectedCategory" :show-image="hasImageModels" />
               <!-- 添加模型按钮 -->
               <button v-if="!isZEPlatform(selectedPlatform)" class="icon-action-btn icon-action-btn--add icon-action-btn--model-add" @click="openQuickAdd" title="添加模型">
                 <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="20" height="20">
@@ -262,16 +262,25 @@
             </div>
           </div>
           
-          <div v-if="!loginRequired" class="model-list-hint">
-            <template v-if="selectedCategory === 'answer'">已选 {{ currentMultiModels.length }}/{{ MAX_ANSWER_MODELS }}</template>
+          <div v-if="!loginRequired || hasImageModels" class="model-list-hint">
+            <template v-if="loginRequired">登录后使用</template>
+            <template v-else-if="selectedCategory === 'answer'">已选 {{ currentMultiModels.length }}/{{ MAX_ANSWER_MODELS }}</template>
             <template v-else-if="selectedCategory === 'agent'">单选，显示全部模型，再点一次可取消选择</template>
+            <template v-else-if="selectedCategory === 'image'">
+              <span v-if="imageSelectionError" role="alert">{{ imageSelectionError }}</span>
+              <template v-else>选择默认生图模型，也可在对话中临时指定</template>
+            </template>
             <template v-else>单选，再点一次可取消选择</template>
           </div>
           <div class="model-list" :class="{ 'ze-preview': loginRequired }">
-            <div 
-              v-for="model in filteredModels" 
+            <component
+              :is="model.category === 'image' ? 'button' : 'div'"
+              v-for="model in filteredModels"
               :key="model.id"
               :data-model-id="model.id"
+              :type="model.category === 'image' ? 'button' : undefined"
+              :disabled="model.category === 'image' && isSelectedPlatformDisabled"
+              :aria-pressed="model.category === 'image' ? isCurrentCategoryModelSelected(model) : undefined"
               class="model-item"
               :aria-disabled="isSelectedPlatformDisabled"
               :class="{ 
@@ -279,7 +288,7 @@
                 'model-item--disabled': isSelectedPlatformDisabled
               }"
               @click="selectModel(model)"
-              @contextmenu.prevent="showModelContextMenuHandler($event, model)"
+              @contextmenu.prevent="model.category !== 'image' && showModelContextMenuHandler($event, model)"
             >
               <div class="model-icon-wrap">
                 <img v-if="getModelIcon(model)" :src="getModelIcon(model)" :alt="model.displayName" class="model-icon-img" />
@@ -289,11 +298,14 @@
               <div class="model-info">
                 <div class="model-header">
                   <h5 class="model-name">{{ model.displayName }}</h5>
-                  <span v-if="modelHasVision(model)" class="model-kind-tag">视觉</span>
+                  <span v-if="model.category === 'image' && isCurrentCategoryModelSelected(model)" class="model-kind-tag">默认</span>
+                  <span v-if="model.category !== 'image' && modelHasVision(model)" class="model-kind-tag">视觉</span>
                 </div>
-                
               </div>
-              <div v-if="!loginRequired" class="model-actions">
+              <span v-if="model.category === 'image' && model.questionCallsPerImage" class="model-image-price">
+                {{ model.questionCallsPerImage }} 次题库额度 / 张
+              </span>
+              <div v-if="model.category !== 'image' && !loginRequired" class="model-actions">
                 <button
                   class="model-more-button"
                   :class="{ 'is-open': showModelContextMenu && contextMenuModel?.id === model.id }"
@@ -311,7 +323,7 @@
                   </svg>
                 </button>
               </div>
-            </div>
+            </component>
           </div>
         </div>
         </div>
@@ -450,6 +462,8 @@ const {
   currentMultiModels,
   getPlatformSelectedCount,
   selectedCategory,
+  hasImageModels,
+  imageSelectionError,
   isCurrentCategoryModelSelected,
   filteredModels,
   loginRequired,

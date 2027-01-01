@@ -5,7 +5,7 @@ import {
   listenBrowserOpened, listenBrowserCloseRequested, listenBrowserState, openBrowserView, patchAppBrowser,
   closeBrowserView, removeAppBrowser, setBrowserZoom, setSelectedBrowserId, type AppBrowser,
 } from '../browser/appBrowser'
-import { activeChat, chatStoreReady, createChat, isChatBusy, liveSession, newChatDraft, patchSession, sessions } from './chatStore'
+import { activeChat, chatAborts, chatStoreReady, createChat, isChatBusy, liveSession, newChatDraft, patchSession, sessionIsStreaming, sessions } from './chatStore'
 import { listenBrowserControl, registerBrowserControl } from '../browser/control'
 import { awaitingBrowserVerification } from '../browser/engine/verificationHandoff'
 import { agentWatchBusy } from '../platform/panelAccess'
@@ -53,6 +53,12 @@ export const currentAgentBrowserOpen = computed(() => {
 export const agentBrowserHasTasks = computed(() =>
   isChatBusy.value || [...opening.keys()].some(id => cliIdleTimers.has(id) || agentWatchBusy(id)),
 )
+// 控制权按会话共享。等待模型、收尾和同会话其它标签的视频监控都仍占用浏览器。
+export const currentBrowserSessionIdle = computed(() => {
+  const session = activeChat.value
+  return !!session && !chatAborts.has(session.id) && !sessionIsStreaming(session)
+    && !browserIdsForChat(session).some(id => agentWatchBusy(id) || cliIdleTimers.has(id))
+})
 
 export const bindChatBrowser = (sessionId: string, browserId: string) => {
   patchSession(sessionId, session => ({

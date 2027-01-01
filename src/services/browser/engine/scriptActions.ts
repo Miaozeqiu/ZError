@@ -7,7 +7,7 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
   var ready = __zeReady(el, loc);
   if (!ready.ok) return ready;
   var op = ${JSON.stringify(op)}, text = ${JSON.stringify(text)};
-  if (op === 'ready') return ready;
+  if (op === 'ready') return Object.assign(ready, {credentialField: __zeCredentialField(el)});
   ${op === 'ready' ? '' : VIRTUAL_MOUSE_JS}
   if (op === 'hover') {
     var rect = el.getBoundingClientRect();
@@ -39,6 +39,8 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
     return {ok:true, text:ready.text, input:'dom_events', hint:'当前系统 WebView 通过页面事件悬停，CSS :hover 样式可能不会触发。'};
   }
   if (op === 'fill') {
+    var blocked = () => __zeFail('invalid', {retry:false, dispatched:false, error:'账号密码请通过安全表单填写，或在浏览器中手动登录。'});
+    if (__zeCredentialField(el)) return blocked();
     var tag = String(el.tagName || '').toLowerCase();
     var inputType = String(el.type || '').toLowerCase();
     if (el.readOnly || el.disabled || (tag === 'input' && /^(checkbox|radio|file|hidden|button|submit|reset|image|range|color)$/.test(inputType))
@@ -47,6 +49,7 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
     var view = el.ownerDocument.defaultView;
     __zeMouseOn(el, 'type');
     el.focus();
+    if (__zeCredentialField(el)) return blocked();
     if (el.isContentEditable) el.textContent = text;
     else {
       var prototype = tag === 'textarea' ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
@@ -56,8 +59,9 @@ const script = (locator: BrowserLocator, op: ActOp, text = '') => buildLocatedAc
     el.dispatchEvent(new view.Event('input', {bubbles:true}));
     el.dispatchEvent(new view.Event('change', {bubbles:true}));
     var actual = String(el.isContentEditable ? el.textContent : el.value);
-    var password = String(el.type || '').toLowerCase() === 'password';
-    return {ok:actual===text, filled:actual===text, length:actual.length, password:password, text:password?'':actual};
+    var ok = el.isConnected && actual === text;
+    return {ok:ok, filled:ok, length:text.length, dispatched:true, retry:false,
+      error:ok?undefined:'目标输入框内容与要求不一致，请重新读取页面'};
   }
   __zeMouseOn(el, 'click');
   el.focus(); el.click();
@@ -76,6 +80,9 @@ export const pageScriptAction = async (id: string, op: ActOp, locators: BrowserL
       last = asObject(await evalBrowserView(id, script(locator, 'ready')))
       if (last.ok) {
         if (op === 'ready') return last
+        if (op === 'fill' && last.credentialField) return {
+          ok: false, reason: 'invalid', retry: false, dispatched: false, error: '账号密码请通过安全表单填写，或在浏览器中手动登录。',
+        }
         // 写入异常可能意味着动作已执行，交给调用方读取状态，不在这里重试。
         return asObject(await evalBrowserView(id, script(locator, op, text)))
       }

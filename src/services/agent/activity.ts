@@ -34,6 +34,14 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     label: status === 'running' ? '正在处理合成语音输入' : status === 'failed' ? '合成语音输入失败'
       : args?.action === 'cancel' ? '已取消合成语音输入' : args?.action === 'status' ? '已检查合成语音输入' : '已准备一次合成语音输入',
   }
+  if (name === 'generate_image') return {
+    target: extra?.display_name || args?.model || '默认生图模型',
+    label: status === 'running' ? '正在提交生图任务'
+      : extra?.status === 'uncertain' ? '生图结果待核对'
+      : extra?.status === 'expired' ? '图片已过期'
+      : extra?.status === 'failed' ? '图片生成失败，已退款'
+      : status === 'failed' ? '图片生成失败' : '已生成图片',
+  }
   if (name === 'synthesize_speech') return {
     target: extra?.voice || args?.language || '系统音色',
     label: status === 'running' ? '正在本地合成语音' : status === 'failed' ? '语音合成失败' : '已在本地合成语音',
@@ -388,6 +396,12 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     }
   }
   if (name === 'list_questions') {
+    const id = args?.question_id ?? extra?.question_id ?? extra?.id
+    if (Number.isSafeInteger(id) && id > 0) {
+      const target = '本地题目 #' + id
+      return { target, label: status === 'running' ? '正在查询' + target : status === 'failed' ? '查询' + target + '失败'
+        : extra?.found === false ? '在指定范围内未找到' + target : '查看了' + target }
+    }
     const folder = extra?.folderName || args?.folder_name || '文件夹'
     const count = extra?.count ?? extra?.questions?.length
     return {
@@ -628,6 +642,23 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
             ? `写入中断，已保存 ${extra?.total_saved ?? count} 道题目`
             : `写入了${target}到「${folder}」`,
     }
+  }
+  if (name === 'get_question_server_config' || (name === 'question_server' && ['config', 'ocs_json'].includes(extra?.action || args?.action))) {
+    return { label: status === 'running' ? '正在查看本机题库配置' : status === 'failed' ? '读取本机题库配置失败' : '查看了本机题库配置' }
+  }
+  if (name === 'question_server') {
+    const action = extra?.action || args?.action
+    const running = extra?.running ?? args?.running
+    const verb = action === 'start' ? '启动' : action === 'stop' ? '停止' : '查询'
+    if (extra?.denied) return { label: '已取消' + verb + '本机题库服务' }
+    return { label: status === 'running' ? '正在' + verb + '本机题库服务'
+      : status === 'failed' ? verb + '本机题库服务失败'
+        : typeof running !== 'boolean' ? '本机题库服务状态未知'
+          : running ? '本机题库服务正在运行' : '本机题库服务已停止' }
+  }
+  if (name === 'update_question') {
+    return { label: status === 'running' ? '正在修改本地题目' : status === 'failed' ? '修改本地题目失败'
+      : extra?.updated === 0 ? '题目内容无需修改' : '已修改本地题目' }
   }
   if (name === 'update_question_metrics') {
     const count = extra?.updated ?? (Array.isArray(args?.question_ids) ? args.question_ids.length : args?.question_id ? 1 : 0)

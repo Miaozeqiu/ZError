@@ -111,6 +111,16 @@ beforeEach(() => {
   io.policy.writeSkills = 'deny'
   io.inHomework = true
 })
+it.each(['{"ref":"e2",', 'Error: {"ref":"e2"}', '[]', 'null'])('直接调用也不修补坏参数或提前打开浏览器 %s', async raw => {
+  const ensureBrowser = vi.fn()
+  const call = { id: 'invalid', name: 'browser_click', arguments: raw }
+  const ctx = { abort: new AbortController().signal, browserId: vi.fn(), ensureBrowser }
+  const result = JSON.parse(await executeChatTool({ call, ctx: ctx as any }))
+  expect(result).toMatchObject({ ok: false, reason: 'invalid_arguments', dispatched: false })
+  expect(ctx.browserId).not.toHaveBeenCalled()
+  expect(ensureBrowser).not.toHaveBeenCalled()
+})
+
 it('目录名称部分匹配不能递归删除，CLI 两个入口都要求确认', async () => {
   const args = { folder_name: '高数', delete_questions: true }
   expect(() => validateCliRequest('folders.delete', { id: 11, deleteQuestions: true })).toThrow(/confirm/)

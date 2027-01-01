@@ -2,7 +2,7 @@
 // Offer the covering element as an explicit click. Never pass a click or text
 // through an unrelated overlay, and never assume that clicking focused it.
 function __zeSearchName(el) {
-  if (el.localName !== 'input' || !/^(?:text|search)$/.test(el.type)) return '';
+  if (el.localName !== 'input' || !['text', 'search'].includes(el.type) || __zeCredentialField(el, 'snapshot')) return '';
   const label = el.getAttribute('aria-label')?.trim() || '';
   if (el.type !== 'search' && !/搜索|搜寻|查找|检索|\bsearch\b/i.test(label)) return '';
   return label.slice(0, 60) || '搜索框';

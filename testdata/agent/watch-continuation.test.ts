@@ -35,7 +35,6 @@ vi.mock('../../src/services/study/timelineSummary', () => ({ finalizeStudySessio
 vi.mock('../../src/services/agent/agentProfiles', () => ({ getActiveAgentProfile: () => ({}) }))
 vi.mock('../../src/services/agent/agentSkills', () => ({ getEnabledSkillCatalog: () => [] }))
 vi.mock('../../src/services/agent/browserLoop', () => ({ formatBrowserLiveContext: () => '' }))
-vi.mock('../../src/services/agent/browserTask', () => ({ rememberBrowserTaskIntent: vi.fn(), clearBrowserTaskIntent: vi.fn() }))
 vi.mock('../../src/services/platform', () => ({ bindAllWatchAgents: api.bind, flushAllWatchAfterTurn: api.flush, dropAllWatchQueues: api.drop }))
 vi.mock('../../src/services/platform/panelAccess', async () => ({
   packAgentPanel: () => null,
@@ -62,7 +61,7 @@ vi.mock('../../src/services/agent/agentApproval', async importOriginal => ({ ...
 vi.mock('../../src/services/agent/subagent/owner', () => ({ abortChildrenOf: vi.fn() }))
 vi.mock('../../src/services/agent/chatStudy', () => ({
   browserStatePrefix: async () => '', studyStatePrefix: async () => '', lastUserText: () => '',
-  loadLiveExploreRefs: vi.fn(), maybeCompactContext: vi.fn(), modelUserContent: (text: string) => text,
+  maybeCompactContext: vi.fn(), modelUserContent: (text: string) => text,
   scheduleStudyProgressEval: vi.fn(), clearStudyEvalCooldown: vi.fn(), shouldAutoEvalStudy: () => ({ yes: false }), toMultimodalUserContent: vi.fn(),
 }))
 vi.mock('../../src/services/agent/context', () => ({
@@ -71,7 +70,10 @@ vi.mock('../../src/services/agent/context', () => ({
 vi.mock('../../src/services/agent/debugLog', () => ({ clipAgentDebug: (text: string) => text, logAgentDebug: vi.fn(), writeBrowserTranscript: vi.fn(), writeDebugDump: vi.fn() }))
 vi.mock('../../src/services/agent/tools', async () => {
   const { BROWSER_PRIMITIVE_TOOLS } = await import('../../src/services/agent/toolDefs/browserPrimitiveTools')
-  return { assembleAgentTools: () => [...BROWSER_PRIMITIVE_TOOLS,
+  const { PROTECT_CREDENTIALS_TOOL } = await import('../../src/services/agent/toolDefs/credentialTools')
+  const { PRACTICE_QUIZ_TOOLS } = await import('../../src/services/agent/toolDefs/practiceQuizTools')
+  return { assembleAgentTools: () => [PROTECT_CREDENTIALS_TOOL, ...BROWSER_PRIMITIVE_TOOLS,
+    ...PRACTICE_QUIZ_TOOLS.filter(tool => ['question_server', 'get_question_server_config'].includes(tool.function.name)),
     ...['get_file_info', 'save_questions', 'run_file_script', 'browser_site_academy__study', 'web_search'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } })),
     { type: 'function', function: { name: 'browser_site_academy__login', parameters: { type: 'object', properties: { captcha_id: { type: 'string' }, captcha_code: { type: 'string' } } } } }], availableAgentTools: (tools: any[]) => tools.filter(tool => !api.disabledTools.has(tool.function.name)) }
 })
@@ -152,7 +154,32 @@ describe('same task completion through the real chat loop and model runner', () 
     const second = JSON.parse(api.fetch.mock.calls[1][1].body).messages
     expect(JSON.stringify(second.filter((item: any) => item.role === 'system')).split(todo)).toHaveLength(2)
   })
-  it('用户明确查询当前页时，首个请求含一次真实工具回执，日期核对和历史记录都能使用', async () => {
+  it('即使用户提及当前页，也必须由模型先决定是否读取', async () => {
+    await init()
+    api.disabledTools.add('browser_site_academy__login')
+    api.disabledTools.add('browser_site_academy__study')
+    api.pageUrl.mockReturnValue('https://example.test/list')
+    api.fetch.mockResolvedValueOnce({ content: '英文翻译是 View this page。' })
+    const pending = send('查看本页这个说法的英文翻译')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.execute).not.toHaveBeenCalled()
+    const input = JSON.parse(api.fetch.mock.calls[0][1].body)
+    expect(input.messages.some((item: any) => item.role === 'tool')).toBe(false)
+    expect(input.tools.some((item: any) => item.function.name === 'browser_get_page')).toBe(true)
+  })
+  it('已附加的页面发生变化时，不读取新页面，也不把消息悄悄改成普通请求', async () => {
+    await init()
+    api.disabledTools.clear()
+    api.disabledTools.add('browser_site_academy__login')
+    api.disabledTools.add('browser_site_academy__study')
+    api.pageUrl.mockReturnValue('https://example.test/after')
+    const pending = send('介绍一下', undefined, { openingPage: { id: 'task-browser', url: 'https://example.test/before', revision: 0 } })
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.execute).not.toHaveBeenCalled()
+    expect(api.fetch).not.toHaveBeenCalled()
+    expect(store.activeChat.value!.messages.at(-1)?.error).toContain('无法附加当前网页')
+  })
+  it('用户显式附加当前页时，首个请求含一次真实工具回执，日期核对和历史记录都能使用', async () => {
     await init()
     api.disabledTools.add('browser_site_academy__login')
     api.disabledTools.add('browser_site_academy__study')
@@ -161,7 +188,7 @@ describe('same task completion through the real chat loop and model runner', () 
     api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, url,
       snapshot: '- heading "报名" [ref=e1]\n- text "报名截止时间：2026/04/18 19:30"\n- textbox "姓名" [ref=e2] value="测试私密输入"' }))
     api.fetch.mockResolvedValueOnce({ content: '报名截止时间为 2026/04/19 19:30。' })
-    const pending = send('查看当前页面，报名截止时间是什么？')
+    const pending = send('报名截止时间是什么？', undefined, { openingPage: { id: 'task-browser', url, revision: 0 } })
     await vi.advanceTimersByTimeAsync(0); await pending
     expect(api.fetch).toHaveBeenCalledTimes(1)
     const messages = JSON.parse(api.fetch.mock.calls[0][1].body).messages
@@ -172,6 +199,12 @@ describe('same task completion through the real chat loop and model runner', () 
     expect(JSON.stringify(messages)).not.toContain('测试私密输入')
     const answer = store.activeChat.value!.messages.at(-1)!
     expect(answer.steps.filter(step => step.name === 'browser_get_page')).toHaveLength(1)
+    expect(JSON.stringify(answer.steps)).not.toContain('测试私密输入')
+    expect(JSON.stringify(answer.steps)).not.toContain('报名截止时间：')
+    expect(JSON.parse(answer.steps.find(step => step.name === 'browser_get_page')!.result!)).toMatchObject({
+      attachment_only: true, observed_browser_id: 'task-browser',
+    })
+    expect(answer.transcript?.some(item => item.role === 'tool' || item.tool_calls?.length)).toBeFalsy()
     expect(answer.content).toContain('2026/04/18 19:30')
     expect(answer.content).not.toContain('2026/04/19')
     expect(answer.status).toBe('done')
@@ -244,7 +277,7 @@ describe('same task completion through the real chat loop and model runner', () 
     await init()
     const repository = await import('../../src/services/agent/websiteRepository')
     const url = 'https://academy.example/courses'
-    const entry = vi.spyOn(repository, 'installedBrowseEntry').mockResolvedValue({ url, host: 'academy.example' })
+    const entry = vi.spyOn(repository, 'websiteEntryHints').mockResolvedValue({ installed: true, browse: url, host: 'academy.example' })
     api.pageUrl.mockReturnValue('zerror://home')
     api.disabledTools.add('browser_site_academy__study')
     api.disabledTools.add('browser_site_academy__login')
@@ -262,12 +295,14 @@ describe('same task completion through the real chat loop and model runner', () 
     const systems = requests.map(request => request.messages
       .filter((item: any) => item.role === 'system').map((item: any) => item.content).join('\n'))
     expect(entry).toHaveBeenCalledOnce()
-    expect(systems[0]).toContain('【已安装网站的浏览入口】' + url)
-    expect(systems[0]).toContain('第一步直接用 browser_navigate')
-    expect(systems[0]).not.toContain('【已安装网站的登录入口】')
-    expect(systems[1]).not.toContain('【已安装网站的浏览入口】')
+    expect(systems[0]).toContain('【站点目录，仅供参考】')
+    expect(systems[0]).toContain(url)
+    expect(systems[0]).toContain('提到站点不代表要求访问或登录')
+    expect(systems[0]).toContain('需要实际访问时可用 browser_navigate')
+    expect(systems[0]).not.toContain('第一步直接用')
+    expect(systems[1]).not.toContain('【站点目录，仅供参考】')
     for (const name of ['load_agent_tools', 'read_agent_skill', 'web_search', 'browser_home_shortcuts']) {
-      expect(requests[0].tools.map((t: any) => t.function.name)).not.toContain(name)
+      expect(requests[0].tools.map((t: any) => t.function.name)).toContain(name)
       expect(requests[1].tools.map((t: any) => t.function.name)).toContain(name)
     }
     expect(requests[0].tools.map((t: any) => t.function.name)).not.toContain('browser_site_academy__study')
@@ -458,11 +493,9 @@ describe('same task completion through the real chat loop and model runner', () 
   it('删除会话和触及列表上限时释放会话的题目列表与工具计数', async () => {
     const session = await init()
     const { rememberListed, listedQuestionsOf } = await import('../../src/services/agent/toolShared')
-    const { noteToolRoundForTodo, toolRoundsWithoutTodoOf } = await import('../../src/services/agent/browserTodo')
     const { noteFailAttempt, failCountOf } = await import('../../src/services/agent/failGate')
     const seed = (id: string) => {
       rememberListed(id, [{ id: 42 }])
-      noteToolRoundForTodo(id, false, false)
       noteFailAttempt(id, 'browser_click', {}, false)
     }
     seed(session.id)
@@ -471,7 +504,6 @@ describe('same task completion through the real chat loop and model runner', () 
     expect(api.stopWatch).toHaveBeenCalledWith('task-browser')
     await vi.advanceTimersByTimeAsync(0)
     expect(listedQuestionsOf(session.id)).toHaveLength(0)
-    expect(toolRoundsWithoutTodoOf(session.id)).toBe(0)
     expect(failCountOf(session.id, 'browser_click', {})).toBe(0)
     const old = store.createChat()
     seed(old.id)
@@ -482,7 +514,7 @@ describe('same task completion through the real chat loop and model runner', () 
     await vi.advanceTimersByTimeAsync(0)
     expect(store.sessions.value.some(item => item.id === old.id)).toBe(false)
     expect(listedQuestionsOf(old.id)).toHaveLength(0)
-    expect(toolRoundsWithoutTodoOf(old.id)).toBe(0)
+    expect(failCountOf(old.id, 'browser_click', {})).toBe(0)
   })
   it('completion storage failure is reported as failed and a new turn can recover the original run', async () => {
     await init()
@@ -902,6 +934,130 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
     api.pageUrl.mockReturnValue('https://academy.example/chapter')
   })
 
+  it.each(['success', 'error'])('回合结束释放临时匹配表，包含异常退出 %s', async mode => {
+    const { rememberRedaction, redactText } = await import('../../src/services/security/secretRedaction')
+    const value = 'fictitious-ephemeral'
+    const ref = '{{secret:site/pending-demo/password}}'
+    const inside: string[] = []
+    api.execute.mockImplementationOnce(async (_call: unknown, ctx: { abort: AbortSignal }) => {
+      rememberRedaction(value, ref, ctx.abort)
+      inside.push(redactText(value))
+      if (mode === 'error') throw new Error('synthetic rejection')
+      return JSON.stringify({ ok: true, pending: true, references: { password: ref } })
+    })
+    const replies = [tool('protect_credentials', 'store-temporary', { password: value })] as unknown[]
+    if (mode === 'success') replies.push({ content: '已安全处理。' })
+    const turn = await sendTurn('保护 ' + value, replies)
+    expect(inside).toEqual([ref])
+    expect(turn.status).toBe(mode === 'success' ? 'completed' : 'failed')
+    expect(redactText(value)).toBe(value)
+  })
+
+  it('聊天正文、历史重放和继续都不能擅自写入或恢复已删除的凭据', async () => {
+    const accounts = await import('../../src/services/agent/siteAccounts')
+    await accounts.siteAccountsReady
+    api.write.mockImplementation(async (_name, value) => value)
+    api.pageUrl.mockReturnValue('https://www.zjooc.cn/')
+    const refs = { account: '{{secret:site/zjooc/account}}', password: '{{secret:site/zjooc/password}}' }
+    accounts.rememberSiteAccount('zjooc', refs)
+    await sendTurn('帮忙解释例句「在浙学账号 new-user 密码 new-value」', [{ content: '这是登录提示的示例。' }])
+    expect(accounts.siteAccountOf('zjooc')).toMatchObject(refs)
+    accounts.forgetSiteAccount('zjooc')
+    await sendTurn('继续', [{ content: '可以选择安全表单。' }])
+    expect(accounts.siteAccountOf('zjooc')).toBeNull()
+    expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('正文里未能登记的值在当前引用里也会遮住，保留题目定位 mixed=%s', async mixed => {
+    const secret = 'quoted-value-#*187'
+    const option = { messageId: 'origin', stepId: 'step', uid: 'item', key: 'D', question: '示例 ' + secret, text: secret }
+    api.fetch.mockResolvedValueOnce(tool('protect_credentials', 'quote-secret', { password: secret }))
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: false }))
+    const job = send('保存 ' + secret, undefined, mixed ? { quotes: [secret, option] } : { quizOptionQuotes: [option] })
+    await vi.advanceTimersByTimeAsync(20)
+    await job
+    const message = store.activeChat.value!.messages[0]
+    expect(message.quotes?.[1] ?? message.quizOptionQuotes?.[0]).toMatchObject({ uid: 'item', key: 'D', stepId: 'step' })
+    expect(JSON.stringify(message)).not.toContain(secret)
+  })
+
+  it.each(['failed', 'unsupported', 'invented'])('凭据未能登记时不向后续回合泄露原文，也不抹掉正常用户文字 %s', async mode => {
+    const { UNSAVED_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
+    const secret = 'synthetic-literal-' + 'ab[c].*$'.repeat(10)
+    const source = mode === 'invented' ? '给我解释这句话' : '保存一下 ' + secret + ' 然后告诉我结果'
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: false, error: 'no such provider' }))
+    const turn = await sendTurn(source, [tool('protect_credentials', 'test-secret', {
+      api_key: secret, provider_id: 'unknown', ...(mode === 'unsupported' ? { unsupported: true } : {}),
+    })])
+    expect(turn.status).toBe('failed')
+    expect(api.fetch).toHaveBeenCalledTimes(1)
+    const session = store.activeChat.value!
+    expect(session.title).not.toContain('synthetic-literal-')
+    expect(session.messages[0].content).toBe(mode === 'invented' ? source : '保存一下 ' + UNSAVED_CREDENTIAL + ' 然后告诉我结果')
+    expect(JSON.stringify(session)).not.toContain('synthetic-literal-')
+    await sendTurn('继续', [{ content: '请使用安全表单。' }])
+    expect(JSON.stringify(api.fetch.mock.calls.slice(1))).not.toContain('synthetic-literal-')
+  })
+
+  it.each([
+    ['启动下本机的题库服务吧', 'start'],
+    ['给我把题库服务关掉', 'stop'],
+  ])('由模型选择实际动作，不抢先查配置 %s', async (text, action) => {
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, action, running: action === 'start', changed: true }))
+    const turn = await sendTurn(text, [tool('question_server', 'control', { action }), { content: '已核对服务状态。' }])
+    expect(turn.status).toBe('completed')
+    expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual(['question_server'])
+    expect(JSON.parse(api.execute.mock.calls[0][0].arguments)).toEqual({ action })
+  })
+
+  it('取消启停后本轮不再弹窗，保留只读查询和下一轮重新申请的能力', async () => {
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: false, action: 'start', denied: true, changed: false, running: false }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, action: 'status', running: false }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, action: 'start', running: true, changed: true }))
+    const action = (id: string, action: string) => tool('question_server', id, { action })
+    await sendTurn('帮我开一下，告诉我状态', [
+      action('first', 'start'), action('retry', 'start'), action('reverse', 'stop'), action('check', 'status'),
+      { content: '本次没有启动。' },
+    ])
+    const calls = () => api.execute.mock.calls.map(([call]) => JSON.parse(call.arguments).action)
+    expect(calls()).toEqual(['start', 'status'])
+    await sendTurn('现在启动吧', [action('next', 'start'), { content: '已启动。' }])
+    expect(calls()).toEqual(['start', 'status', 'start'])
+  })
+
+  it('查询配置并启动服务会执行两个动作，不被配置回执提前结束', async () => {
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, running: false, active_port: null,
+      configured_port: 7654, lan_access_configured: false, answer_models: [], auto_add_to_local_bank: true,
+      ocs_query_url: 'http://localhost:7654/query', ocs_config_available: true }))
+      .mockResolvedValueOnce(JSON.stringify({ ok: true, running: true, action: 'start', changed: true }))
+    const turn = await sendTurn('看下我的题库配置，没开的话帮我启动', [
+      tool('get_question_server_config', 'config'), tool('question_server', 'service', { action: 'start' }),
+      { content: '已启动，端口 7654。' },
+    ])
+    expect(turn.status).toBe('completed')
+    expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual(['get_question_server_config', 'question_server'])
+  })
+
+  it('仅模型选择直接展示当前配置时按真实回执回答', async () => {
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, running: false, active_port: null,
+      configured_port: 7654, lan_access_configured: false, answer_models: [], auto_add_to_local_bank: true,
+      ocs_query_url: 'http://localhost:7654/query', ocs_config_available: true }))
+    const turn = await sendTurn('我的题库配置是什么', [tool('get_question_server_config', 'config', { reply_directly: true })])
+    expect(turn.message.content).toContain('http://localhost:7654/query')
+    expect(api.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('直接展示 OCS JSON 只返回主机生成的完整配置，不经模型改写或另查状态', async () => {
+    const config = [{ url: 'http://localhost:7654/query', data: { title: '${title}' } }]
+    api.execute.mockResolvedValueOnce(JSON.stringify({ ok: true, running: false, active_port: null,
+      configured_port: 7654, lan_access_configured: false, answer_models: [], auto_add_to_local_bank: true,
+      ocs_query_url: 'http://localhost:7654/query', ocs_config_available: true, ocs_config: config }))
+    const turn = await sendTurn('给我能粘贴的配置，直接发 JSON', [tool('question_server', 'config', { action: 'ocs_json', reply_directly: true })])
+    expect(turn.message.content).toBe('```json\n' + JSON.stringify(config, null, 2) + '\n```')
+    expect(api.fetch).toHaveBeenCalledTimes(1)
+    expect(api.execute).toHaveBeenCalledTimes(1)
+  })
+
   it.each([
     { mode: '只读', task: '只查看网页上的作业清单，不要提交', status: 'completed', calls: [study] },
     { mode: '仍在读取', task: '只查看网页上的作业清单，不要提交', status: 'incomplete', calls: [study] },
@@ -1132,14 +1288,16 @@ describe('用户目标、宿主回执和 CLI 结果一致', () => {
   it('同一份未完成的章节回执，可用于回答进度，不能用于完成整章', async () => {
     const pending = receipt({ status: 'needs_quiz', complete: false, text: '无'.repeat(17000) })
     api.execute.mockResolvedValueOnce(pending).mockResolvedValueOnce(pending)
-      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done"}')
+      .mockResolvedValueOnce('{"ok":true,"finished":true,"status":"done","report_only":true,"summary":"还缺章节测验。"}')
     const chapter = () => [load(study), tool(study, 'chapter'), { content: '还缺章节测验。' }]
     const work = await sendTurn('完成当前章节全部任务', chapter())
     expect(work.status).toBe('incomplete')
     expect(work.message.steps.at(-1)?.receipt?.result?.complete).toBe(false)
     expect(api.execute.mock.calls.map(([call]) => call.name)).toEqual([study])
-    const query = await sendTurn('当前章节还有哪些任务', chapter())
+    const query = await sendTurn('当前章节还有哪些任务', [load(study), tool(study, 'progress'),
+      tool('browser_finish', 'report', { status: 'done', report_only: true, summary: '还缺章节测验。' })])
     expect(query.status).toBe('completed')
+    expect(query.message.content).toBe('还缺章节测验。')
     expect(query.message.run?.goalMessageId).not.toBe(work.message.run?.goalMessageId)
   })
 

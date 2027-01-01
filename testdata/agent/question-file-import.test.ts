@@ -32,6 +32,20 @@ const context = (signal = new AbortController().signal): ChatToolContext => ({
 })
 const call = async (name: string, args: object, ctx = context()) => JSON.parse(await fileImportToolHandlers[name]({ call: { name, arguments: JSON.stringify(args) } as any, args, ctx }))
 beforeAll(async () => { await getQuickJS() })
+
+it('来源只能是实际附件，脚本结果与分批写入返回同一附件标识，续传不能改写来源', async () => {
+  const read = await call('read_range', { start: 0, end: 0, for_import: true })
+  expect(read).toMatchObject({ file_id: 'fixture', for_import: true })
+  const questions = [{ question: '示例题', answer: 'A' }]
+  const parsed = await call('run_file_script', { code: 'return ' + JSON.stringify(questions), for_import: true })
+  const { result_id } = parsed
+  expect(parsed).toMatchObject({ file_id: 'fixture', for_import: true })
+  await expect(call('save_questions', { result_id, file_id: 'different' })).rejects.toThrow('附件')
+  await expect(call('save_questions', { questions, file_id: 'different' })).rejects.toThrow('附件')
+  expect(rows).toHaveLength(0)
+  expect(await call('save_questions', { result_id })).toMatchObject({ complete: true, file_id: 'fixture' })
+  expect(await call('save_questions', { questions, file_id: 'fixture' })).toMatchObject({ complete: true, file_id: 'fixture' })
+})
 beforeEach(() => {
   clearFileCaches(); clearQuestionImportResults('import-test'); rows = []; failAt = Infinity; afterSave = undefined
   vi.stubGlobal('window', { dispatchEvent: vi.fn() })
@@ -45,6 +59,19 @@ beforeEach(() => {
   vi.mocked(associateQuestionsToKnowledge).mockReset().mockResolvedValue({ linked: 0, created: 0, skipped: 0, links: [] })
 })
 describe('文件 → Agent 脚本或逐批工具 → 题库', () => {
+  it('分批保存可以沿用唯一来源，但来源不唯一或授权已切换时必须先消歧', async () => {
+    const questions = [{ question: '分批来源校验', answer: 'B' }]
+    for (const sources of [['fixture', 'next'], ['stale']]) {
+      await expect(call('save_questions', { questions }, { ...context(), importSources: () => sources })).rejects.toThrow('file_id')
+    }
+    expect(rows).toHaveLength(0)
+    const ctx = { ...context(), importSources: () => ['fixture'] }
+    const result = await call('save_questions', { questions }, ctx)
+    expect(result).toMatchObject({ complete: true, file_id: 'fixture' })
+    const retried = await call('save_questions', { questions, file_id: 'fixture' }, ctx)
+    expect(retried.result_id).toBe(result.result_id)
+    expect(rows).toHaveLength(1)
+  })
   it('注册真实可调用的脚本/批量工具，schema 拦截超批量', () => {
     const registry = [...FOLDER_QUESTION_TOOLS, ...PRACTICE_QUIZ_TOOLS]
     expect(validateToolCall(registry, { name:'run_file_script', arguments:JSON.stringify({ code:script }) } as any)).toBeUndefined()

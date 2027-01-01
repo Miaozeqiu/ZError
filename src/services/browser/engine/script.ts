@@ -1,4 +1,5 @@
 import { SAME_ORIGIN_FRAMES } from '../eval'
+import credentialField from '../../../../src-tauri/src/browser_credential_field.js?raw'
 import type { ActOp, BrowserLocator } from './types'
 
 /** 页内一次探测/执行。必须是单表达式，供 `var value = SCRIPT` 使用。 */
@@ -234,11 +235,14 @@ function __zeFireClick(el){
   return true;
 }
 function __zeFill(el, text){
+  var credentialField = ${credentialField};
+  if (credentialField(el)) return null;
   __zeScrollNear(el);
   try { __zeMouseOn(el, 'type', ''); } catch (eM) {}
   try { el.click(); } catch (eClick) {}
   try { el.focus(); } catch (e) {}
   try { if (typeof el.select === 'function') el.select(); } catch (eSel) {}
+  if (credentialField(el)) return null;
   var want = String(text || '');
   var apply = function(value){
     if (el.isContentEditable) { el.textContent = value; return; }
@@ -251,6 +255,7 @@ function __zeFill(el, text){
   };
   apply('');
   try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (eClr) {}
+  if (credentialField(el)) return null;
   apply(want);
   try {
     el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, composed: true, data: want, inputType: 'insertFromPaste' }));
@@ -259,9 +264,7 @@ function __zeFill(el, text){
   }
   try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e4) {}
   var got = el.isContentEditable ? String(el.textContent || '') : String(el.value || '');
-  var pwd = false;
-  try { pwd = String(el.type || '').toLowerCase() === 'password'; } catch (e5) {}
-  return { filled: got.length > 0 || !want, length: got.length, password: pwd, value: pwd ? '' : got.slice(0, 80) };
+  return { filled: el.isConnected && got === want, length: want.length };
 }
 function __zeRoleOf(el){
   try {
@@ -276,6 +279,7 @@ function __zeRoleOf(el){
     if (type === 'submit' || type === 'button') return 'button';
     if (type === 'checkbox') return 'checkbox';
     if (type === 'radio') return 'radio';
+    if (type === 'search') return 'searchbox';
     return 'textbox';
   }
   if (tag === 'textarea') return 'textbox';
@@ -423,10 +427,11 @@ function __zeAct(op, loc, text){
   if (op === 'ready') return { ok: true, text: __zeLabel(el).slice(0, 80), box: box };
   if (op === 'fill') {
     var wrote = __zeFill(el, String(text || ''));
+    if (!wrote) return { ok: false, reason: 'invalid', retry: false, dispatched: false, error: '账号密码请通过安全表单填写，或在浏览器中手动登录。' };
     if (!wrote.filled) {
-      return { ok: false, reason: 'readonly', retry: true, error: '输入框还是空的，页面没吃到这次填写', filled: false, length: wrote.length, box: box };
+      return { ok: false, reason: 'unstable', dispatched: true, retry: false, error: '目标输入框内容与要求不一致，请重新读取页面', filled: false, length: wrote.length, box: box };
     }
-    return { ok: true, filled: true, length: wrote.length, password: wrote.password, text: wrote.value || (wrote.password ? '' : String(text || '').slice(0, 80)), box: box };
+    return { ok: true, filled: true, length: wrote.length, box: box };
   }
   __zeFireClick(el);
   return { ok: true, text: __zeLabel(el).slice(0, 80), box: box };

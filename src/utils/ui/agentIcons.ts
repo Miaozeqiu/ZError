@@ -18,6 +18,7 @@ export const featureIconName = (kind: AgentFeatureIcon) => {
 }
 
 export const activityIconName = (name: string) => {
+  if (name === 'generate_image') return id('sparkles')
   if (name === 'protect_credentials') return id('shield')
   if (name === 'get_practice_history' || name === 'read_conversation_history') return id('clock')
   if (name === 'get_file_info' || name === 'list_recent_wrong_questions') return id('receipt-text')

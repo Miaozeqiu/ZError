@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { validateToolCall, toolRegistry } from '../../src/services/agent/core/tools'
 import { composePrompt } from '../../src/services/agent/core/prompt'
 import { experienceStatus, latestExperience } from '../../src/services/agent/core/experience'
-import { intentFromText } from '../../src/services/agent/browserTask'
+import { goalTextFrom } from '../../src/services/agent/taskGoals'
 import { websitePrimaryHost, websiteAccountId } from '../../src/services/agent/websiteIdentity'
 import { hostCapabilitiesFor } from '../../src/services/agent/hostCapabilities'
 const definitions = [{ type: 'function', function: { name: 'click', parameters: { type: 'object', required: ['ref'], properties: { ref: { type: 'string' }, nth: { type: 'integer', minimum: 1 } } } } }]
@@ -37,10 +37,8 @@ describe('runtime extension contracts', () => {
     const evidence = latestExperience([{ skillEvidence: [{ path: 'site', verifiedAt: 2, browserId: 'b', outcome: 'needs_review' }] }], 'site')
     expect(experienceStatus(evidence)).toContain('定位失败')
   })
-  it('does not let a negative phrase consume the following positive task', () => {
-    expect(intentFromText('不要做作业继续播放视频')).toBe('play')
-    expect(intentFromText('不用播放视频完成作业')).toBe('homework')
-    expect(intentFromText('不要跳过测验')).toBe('homework')
+  it.each(['不要做作业继续播放视频', '不用播放视频完成作业', '不要跳过测验'])('保留完整否定和补充要求 %s', content => {
+    expect(goalTextFrom([{ content }, { content: '再核对一次' }])).toBe(content + '\n再核对一次')
   })
   it('groups verified service domains without accepting suffix lookalikes or query strings', () => {
     expect(websitePrimaryHost('https://teaching.polymas.com/study')).toBe('zhihuishu.com')

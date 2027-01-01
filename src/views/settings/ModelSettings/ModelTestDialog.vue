@@ -9,17 +9,7 @@
       tabindex="-1"
       @keydown.esc.stop.prevent="closeDialog"
     >
-      <button
-        type="button"
-        class="dialog-close test-dialog-close"
-        :title="closeLabel"
-        :aria-label="closeLabel"
-        @click="closeDialog"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-          <path d="M12 4 4 12m0-8 8 8" />
-        </svg>
-      </button>
+      <DialogCloseButton class="test-dialog-close" :label="closeLabel" @click="closeDialog" />
       <header class="test-header">
         <h3 id="model-test-title" class="dialog-title">模型测试</h3>
         <div class="test-model">
@@ -77,6 +67,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../../components/ui/DialogCloseButton.vue'
 import { defineAsyncComponent, computed, ref, watch } from 'vue'
 import ModelResponseHint from '../../../components/ui/ModelResponseHint.vue'
 import type { ModelTestMetrics, ModelTestResult } from './testModel'
@@ -233,19 +224,10 @@ const handleOverlayClick = () => {
 
 .test-dialog-close {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--test-surface);
-  transition: background-color 150ms ease, color 150ms ease;
+  top: var(--close-inset);
+  right: var(--close-inset);
 }
 
-.test-dialog-close:focus-visible,
 .test-output-scroll:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
@@ -430,16 +412,12 @@ const handleOverlayClick = () => {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .dialog-overlay,
   .test-dialog-panel,
   .status-spinner,
   .test-skeleton {
     animation: none;
-  }
-
-  .test-dialog-close {
-    transition: none;
   }
 }
 </style>

@@ -4,6 +4,52 @@ export const PRACTICE_QUIZ_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'get_question_server_config',
+      description: '读本机题库服务配置、端口、OCS 地址、答题模型和自动入库。用户要复制 JSON 时 include_json=true。',
+      parameters: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          include_json: { type: 'boolean' },
+          reply_directly: { type: 'boolean', description: '仅需展示配置时设为 true，直接交付原文。' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'question_server',
+      description: '本机题库服务。config 含状态，ocs_json 完整配置。直接展示用 reply_directly。',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['action'],
+        properties: {
+          action: { type: 'string', enum: ['status', 'config', 'ocs_json', 'start', 'stop'] },
+          reply_directly: { type: 'boolean' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_question',
+      description: '修改本地题库中已有的一道题，保留题号、文件夹和练习记录。只传要改的字段。用用户指定或 list_questions / search_questions 查到的本地题目 ID，重名时先核对。不可使用校园题库 ID、网页题号或练习序号。已自动读回核实，成功后无需再查。新增用 save_questions。',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['question_id'],
+        properties: {
+          question_id: { type: 'integer', minimum: 1 },
+          folder_id: { type: 'integer', minimum: 0, description: '已知所属文件夹时传入核对，根目录为 0' },
+          question: { type: 'string', description: '新题干' },
+          options: { type: 'string', description: '完整新选项，每行一项。仅明确清空选项时传空字符串' },
+          answer: { type: 'string', description: '新答案' },
+          question_type: { type: 'string', description: '新题型' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'move_questions',
       description: '把指定题目移到另一个文件夹。必须用 question_ids（来自 list_questions / search_questions），或用 keyword 在源文件夹里匹配。不要用这个工具移动整个文件夹，移动文件夹请用 move_folder。一次最多 50 道。',
       parameters: {
@@ -34,6 +80,7 @@ export const PRACTICE_QUIZ_TOOLS = [
         properties: {
           folder_id: { type: 'integer', description: '本地题库目标文件夹 Id；沿用上下文，未知时先查目录并自行选择或创建，不要求用户指定' },
           folder_name: { type: 'string', description: '文件夹名称，不知道 Id 时可用' },
+          file_id: { type: 'string', description: '按附件分批传 questions 时标明来源，多附件时必填。用 result_id 时由宿主关联。' },
           result_id: { type: 'string', description: '当前会话 get_file_info 的 ready_import.result_id、run_file_script 的解析结果，或 save_questions 未完成时返回的续传引用。沿用原目录，不要重发 questions。' },
           questions: {
             type: 'array', minItems: 1, maxItems: 20,

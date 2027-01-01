@@ -243,6 +243,7 @@ const attemptPayload = (card: QuizCard) => {
   return {
     stepId: props.stepId,
     uid: card.uid,
+    subject_id: card.subject_id,
     question_id: card.question_id,
     question: card.question,
     options: card.options,
@@ -715,18 +716,20 @@ button:focus-visible {
   .quiz-stem { font-size: 14px; }
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .quiz-slide-next-enter-active, .quiz-slide-prev-enter-active {
-    transition: transform 150ms cubic-bezier(.22, .68, .2, 1), opacity 110ms ease-out;
-  }
-  .quiz-slide-next-leave-active, .quiz-slide-prev-leave-active { transition: opacity 75ms ease-out; }
-  .quiz-slide-next-enter-from { transform: translateX(8px); opacity: 0; }
-  .quiz-slide-prev-enter-from { transform: translateX(-8px); opacity: 0; }
-  .quiz-slide-next-leave-to, .quiz-slide-prev-leave-to { opacity: 0; }
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
+    .quiz-slide-next-enter-active, .quiz-slide-prev-enter-active {
+      transition: transform 150ms cubic-bezier(.22, .68, .2, 1), opacity 110ms ease-out;
+    }
+    .quiz-slide-next-leave-active, .quiz-slide-prev-leave-active { transition: opacity 75ms ease-out; }
+    .quiz-slide-next-enter-from { transform: translateX(8px); opacity: 0; }
+    .quiz-slide-prev-enter-from { transform: translateX(-8px); opacity: 0; }
+    .quiz-slide-next-leave-to, .quiz-slide-prev-leave-to { opacity: 0; }
 
-  .quiz-option-quote, .quiz-verdict { transition: opacity 120ms ease-out; }
-  .quiz-progress span { transition: transform 150ms ease-out; }
-  button:enabled:active:not(:focus-visible) { transform: scale(.98); }
+    .quiz-option-quote, .quiz-verdict { transition: opacity 120ms ease-out; }
+    .quiz-progress span { transition: transform 150ms ease-out; }
+    button:enabled:active:not(:focus-visible) { transform: scale(.98); }
+  }
 }
 
 @media (forced-colors: active) {

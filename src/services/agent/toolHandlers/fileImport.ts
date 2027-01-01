@@ -20,13 +20,17 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
       return stageNumberedWord(ctx.sessionId, ctx.importGoalId || ctx.assistantId, path.fileId, questions)
     })
     const templates = await listImportTemplates(fileExtOf(info.fileName))
-    return JSON.stringify({...info, file_id: path.fileId, import_templates: {
+    return JSON.stringify({...info, file_id: path.fileId, for_import: args.for_import === true || undefined, import_templates: {
       total: templates.length,
       templates: templates.slice(0, 5).map(({id,name,description,extensions}) => ({id,name,description:description.slice(0,180),extensions})),
       next: info.ready_import ? undefined : templates.length ? '结合文件样本判断适用排版，匹配时直接 run_file_script(template_id) 试跑；预览不符可改写脚本或分批识题。更多模板用 list_import_templates。' : '没有该文件类型的已保存模板，可自主选择新脚本或分批识题。',
     }})
   },
-  read_range: async ({ args, ctx }) => JSON.stringify(await readLocalFileRange(selectedDocument(args, ctx), args.start, args.end, args.offset ?? 0)),
+  read_range: async ({ args, ctx }) => {
+    const file = selectedDocument(args, ctx)
+    const range = await readLocalFileRange(file, args.start, args.end, args.offset ?? 0)
+    return JSON.stringify({ ...range, file_id: file.fileId, for_import: args.for_import === true || undefined })
+  },
   run_file_script: async ({ args, ctx }) => {
     if ((args.code != null) === (args.template_id != null)) throw new Error('code 和 template_id 必须且只能提供一个，由 Agent 自行选择新脚本或已有模板')
     const path = selectedDocument(args, ctx)
@@ -38,11 +42,11 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
     const { runDataScript } = await import('../../script/dataScript')
     const result = await runDataScript(code, document, ctx.abort)
     ctx.abort.throwIfAborted()
-    return JSON.stringify({ file_id: path.fileId, ...stageQuestionImport(ctx.sessionId, result, {
+    return JSON.stringify({ file_id: path.fileId, for_import: args.for_import === true || undefined, ...stageQuestionImport(ctx.sessionId, result, {
       code, extensions: template?.extensions || [extension], templateId: template?.id,
       name: template?.name || String(args.template_name || `${document.name.replace(/\.[^.]+$/, '')}格式`).slice(0,80),
       description: template?.description || String(args.template_description || `${document.type} 文档的题干、选项和答案解析规则`).slice(0,500),
-    }) })
+    }, path.fileId) })
   },
   list_import_templates: async ({ args }) => {
     const templates = await listImportTemplates(args.extension, args.keyword)
@@ -81,7 +85,24 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
       : await resolveWriteFolder(attachedFolder)
     if (!folder) throw new Error('找不到目标文件夹；请先查询或创建文件夹，未写入任何题目')
     const subjectId = ctx.studySubjectId()
-    const directKey = !staged ? await directImportKey(ctx.importGoalId || ctx.assistantId, questions, folder.id, subjectId) : undefined
+    // 批次来源只能取自宿主已验证的附件。续传时不允许重新指定来源。
+    let fileId = staged?.sourceFileId
+    if (!staged) {
+      if (args.file_id != null) fileId = selectedDocument(args, ctx).fileId
+      else {
+        // A previous save is not an authorization to read the same file again.
+        // Reconcile the sole observed source with the current attachment grant.
+        const sources = ctx.importSources?.() || []
+        if (sources.length) {
+          if (sources.length > 1 || selectedDocument(args, ctx).fileId !== sources[0]) {
+            throw new Error('请用 file_id 标明这批题目的来源附件，尚未写入')
+          }
+          fileId = sources[0]
+        }
+      }
+    }
+    if (args.file_id != null && args.file_id !== fileId) throw new Error('附件与原解析结果不一致，请沿用原批次')
+    const directKey = !staged ? await directImportKey(ctx.importGoalId || ctx.assistantId, questions, folder.id, subjectId, fileId) : undefined
     if (directKey) staged = existingQuestionBatch(ctx.sessionId, directKey)
     // 查找目标会 await；之后必须再次检查，防止两个并发调用同时进入。
     if (staged?.running) throw new Error('这份解析结果正在保存，请等待回执后再继续')
@@ -90,19 +111,20 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
     }
     // 在第一道题入库前预留检查点，避免失败后已写入部分题目却无法返回续传引用。
     if (!staged) {
-      const material = questions.some(item => !item.answer) ? ctx.currentFileRanges?.().join('\n') || '' : ''
+      const material = questions.some(item => !item.answer) ? ctx.currentFileRanges?.(fileId).join('\n') || '' : ''
       staged = stageQuestionBatch(ctx.sessionId, questions, material)
       staged.directKey = directKey
+      staged.sourceFileId = fileId
     }
     staged.running = true
     staged.folderId = folder.id
     staged.subjectId = subjectId
     // 续传不能延长有效期，确保每行对应的 SQLite 回执仍在保留期内。
     staged.startedAt ??= Date.now()
-    const { total, id, batchOriginals, questionIds } = staged
+    const { total, id, batchOriginals, questionIds, sourceFileId } = staged
     const checkpoint = async (saved: number) => {
       if (durable) await saveImportJournal()
-      await ctx.checkpointImport?.({ result_id: id, total, total_saved: saved, remaining: total - saved, complete: saved === total, folderId: folder.id })
+      await ctx.checkpointImport?.({ result_id: id, file_id: sourceFileId, total, total_saved: saved, remaining: total - saved, complete: saved === total, folderId: folder.id })
     }
     const previous = staged.completed ? total : questionIds.length
     try {
@@ -132,7 +154,7 @@ export const fileImportToolHandlers: Record<string, ChatToolHandler> = {
         saved: result.saved, total_saved: totalSaved, total, remaining: total - totalSaved,
         missing_answers: staged.missingAnswers,
         complete: totalSaved === total, error: result.error, warning: result.warning,
-        result_id: id, next_index: totalSaved,
+        result_id: id, file_id: sourceFileId, next_index: totalSaved,
         // 大批量回执只展示少量 Id，题目可通过 list_questions 核对。
         questionIds: result.questionIds.slice(0, 20), folderId: folder.id, folderName: folder.name,
         linked: result.association.linked, created_nodes: result.association.created,

@@ -1,5 +1,7 @@
-import { activateTabChecks, assertBudget, atRunLimit, browserMutation, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, observationTool, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
-import { isReadOnlyBrowserScript } from './scriptEffect'
+import { visibleToolCall } from '../../security/credentialCall'
+import { parseToolArgs } from '../toolArgs'
+import { activateTabChecks, ApprovalAbortedError, assertBudget, atRunLimit, classifyFailure, DEFAULT_RUN_LIMITS, interruptRun, recoveryHint, traceRun, transitionRun, verifyOperation, type FailureCode, type RunCheckpoint, type RunLimits, type RunStatus } from './run'
+import { changesPage, observationTool } from './browserEffects'
 import { createActionBatch } from './actionBatch'
 import { LiveOperationProof, type OperationDocument } from './operationEvidence'
 import { failedToolReceipt, receiptToolName } from './receipt'
@@ -11,7 +13,7 @@ import { isWebsiteHostCommand } from '../websiteRuntime/protocol'
 import { savePackageCheckpoint } from '../websiteRuntime/submissionWait'
 export type CoreToolCall = { id: string; name: string; arguments: string }
 export type ToolMiddleware = { before?: (call: Readonly<CoreToolCall>) => void | Promise<void>; after?: (call: Readonly<CoreToolCall>, result: string) => void | Promise<void> }
-const object = (raw: string): Record<string, any> => { try { const value = JSON.parse(raw); return value && typeof value === 'object' && !Array.isArray(value) ? value : {} } catch { return {} } }
+const object: (raw: string) => Record<string, any> = parseToolArgs
 // A read can explain a block without being proof of an earlier write.
 // Apply this stricter gate only while an operation is unconfirmed. Normal
 // login, navigation and partial reads still expose their own observations.
@@ -268,10 +270,8 @@ export const createRunController = (input: {
         } finally { savingVerification = false }
         return JSON.stringify({ ok: true, outcome: args.outcome, hint: args.outcome === 'completed' ? '不要重复已完成的操作。' : '页面证据已核对；仅在用户授权范围内重试。' })
       }
-      const resolvesDialog = call.name === 'browser_dialog' && object(call.arguments).action !== 'get'
-      const mutates = resolvesDialog || browserMutation(call.name)
-        || (call.name === 'browser_speech_input' && object(call.arguments).action === 'arm')
-        || (call.name === 'browser_eval' && !isReadOnlyBrowserScript(String(object(call.arguments).script || '')))
+      const mutates = changesPage(call)
+      const resolvesDialog = mutates && call.name === 'browser_dialog'
       if (mutates || run.needsObservation) progress.reset()
       if (!resolvesDialog && (mutates || call.name === 'browser_watch' || call.name === 'browser_course_plan' || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && run.needsObservation) return blocked('任务恢复后先读取当前页面、截图或仓库只读工具。')
       if (!resolvesDialog && (mutates || (call.name === 'browser_finish' && object(call.arguments).status === 'done')) && (savingVerification || unresolved())) return blocked('存在结果不确定的网页操作。先观察原标签中的页面回执，再 browser_verify_operation；不可直接重试或声明完成。')
@@ -343,7 +343,7 @@ export const createRunController = (input: {
       let popup: ((child: string) => boolean) | undefined
       let reviewClick: ReturnType<typeof captureReviewClick>
       let reviewScroll: ReturnType<typeof captureStationaryScroll>
-      const hookCall = Object.freeze({ ...call })
+      const hookCall = Object.freeze({ ...visibleToolCall(call) })
       try {
         for (const hook of input.middleware || []) await hook.before?.(hookCall)
         if (input.signal.aborted) throw new DOMException('已停止', 'AbortError')
@@ -374,7 +374,12 @@ export const createRunController = (input: {
       } catch (error) {
         const current = op && run.operations.find(item => item.id === operationId)
         if (current && generatesText) run.operations = run.operations.filter(item => item.id !== operationId)
-        else if (current) current.state = dispatched ? 'uncertain' : 'not_completed'
+        else if (current) {
+          const awaitingConsent = error instanceof ApprovalAbortedError && (call.name === 'browser_click'
+            || call.name === 'browser_click_text' || call.name === 'browser_press' || call.name === 'browser_set_checked'
+            || service?.action === 'click')
+          current.state = dispatched && !awaitingConsent ? 'uncertain' : 'not_completed'
+        }
         if (!input.signal.aborted) {
           run.usage.failures++
           traceRun(run, 'failure', { tool: call.name, code: classifyFailure(error) })
@@ -511,7 +516,8 @@ export const createRunController = (input: {
         else if (mutates && call.name !== 'browser_type' && call.name !== 'browser_set_checked') run.usage.noProgress = (run.usage.noProgress || 0) + 1
         recentSnapshot = snap
       }
-      if (failed) traceRun(run, 'failure', { tool: call.name, code: classifyFailure(result.error) })
+      const failure = failed ? classifyFailure(result) : undefined
+      if (failure) traceRun(run, 'failure', { tool: call.name, code: failure })
       const hasObservation = call.name === 'browser_screenshot'
         ? typeof result.image === 'string' && result.image.startsWith('data:image/')
         : call.name === 'browser_package_read'
@@ -549,8 +555,8 @@ export const createRunController = (input: {
       }
       publish(); if (op) await saveOperation()
       for (const hook of input.middleware || []) await hook.after?.(hookCall, raw)
-      if (failed) {
-        const code = classifyFailure(result.error)
+      if (failure) {
+        const code = failure
         const hint = call.name === 'save_questions' && result.result_id && result.remaining > 0
           ? '核对保存失败原因，修复后在原目录用原 result_id 续传，不能重发整批。'
           : recoveryHint(code)

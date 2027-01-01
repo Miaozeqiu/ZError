@@ -37,8 +37,6 @@ import {
 } from '../browser/engine'
 import { callProtocol, evaluate } from '../browser/protocol'
 import { runElementAction, runFileUpload } from '../browser/engine/elementActions'
-import { rememberLoginTyped } from './siteAccounts'
-import { browserTaskIntent } from './browserTask'
 import { compactStudyPanel, displaySiteName, formatSlimRefs, readBrowserLoop } from './browserLoop'
 import { inspectEvalScript } from './browserEvalGuard'
 import { siteGraphForUrl, siteGraphNodeForUrl, siteGraphUrlFromFrames } from '../browser/siteGraphCore'
@@ -82,10 +80,12 @@ const formatMissRefsHint = (browserId: string, _kind: 'fill' | 'click') => (
 const typedResult = (
   raw: unknown,
   text: string,
-  check?: { filled?: boolean; length?: number; password?: boolean; value?: string },
   missHint = '',
 ) => {
   const body = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
+  // An input receipt is evidence of the write. Never forward field contents, even from older engines.
+  delete body.text
+  delete body.value
   if (raw == null) return JSON.stringify({ ok: false, reason: 'unstable', error: '未收到填写回执，请先核对原输入框。', filled: false })
   if (body.ok === false) {
     return JSON.stringify({
@@ -94,12 +94,8 @@ const typedResult = (
       hint: body.dispatched === true ? '请在原页面核实填写结果，不要重复填写。' : missHint || (body.hint ? String(body.hint) : undefined),
     })
   }
-  const password = Boolean(check?.password || body.password)
-  const length = Number(check?.length ?? body.length ?? 0) || 0
-  const got = check?.value != null ? String(check.value) : ''
-  const lengthMismatch = text.length > 0 && length > 0 && length !== text.length
-  const valueMismatch = !password && got.length > 0 && got !== text
-  if (lengthMismatch || valueMismatch) {
+  const length = Number(body.length ?? 0) || 0
+  if (text.length > 0 && length > 0 && length !== text.length) {
     return JSON.stringify({
       ok: false,
       reason: 'mismatch',
@@ -108,8 +104,7 @@ const typedResult = (
       error: `框里的内容和要填的不一致（框内长度 ${length}，要填 ${text.length}）`,
     })
   }
-  const filled = check ? Boolean(check.filled) : body.filled === true
-  if (!filled) {
+  if (body.filled !== true) {
     return JSON.stringify({
       ok: false,
       error: '输入框还是空的，页面没吃到这次填写',
@@ -121,7 +116,6 @@ const typedResult = (
   return JSON.stringify({
     ok: true,
     ...body,
-    text: password ? undefined : (got || body.text || text),
     filled: true,
     length,
     submitted: false,
@@ -228,7 +222,7 @@ export const executeBrowserTool = async (input: {
     currentUrl, graphUrlOf, liveHref, nativeNavigation,
     readBrowserPage, getBrowserState, peekAppBrowserUrl, emptyPageSnaps, callProtocol,
     graphNodeId, siteGraphNodeForUrl, navigation: siteNavigationFor(loop.url),
-    browserTaskIntent, navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
+    navigateBrowserView, evalBrowserView, pageHostMatches, pageHostOf, reloadBrowserView,
     goBackBrowserView, goForwardBrowserView, formatMissRefsHint, cssSelectorFromArgs, looksLikeCssSelector,
     resolveRefLocator, actOnBrowser, actOnceOnBrowser, clickByLocator, clickBrowserElement, clickBrowserText, asObject,
     observeAfterClick: async (id: string, result: Parameters<typeof observeAfterClick>[1], from: string, frame?: string) => {
@@ -250,7 +244,7 @@ export const executeBrowserTool = async (input: {
       }
       return seen
     },
-    rememberLoginTyped, typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
+    typeBrowserElement, fillByLocator, waitMs, listAppBrowsers,
     readPageSnapshot, isEvalActBusy, displaySiteName, missingHostNeeds, missingNeedsNote, nextStep,
     screenshotBrowserView, collectPageCaptchaHits, materializeCaptchaImages, captchaScreenshotHint,
     evaluate, inspectEvalScript, readBrowserLoop, listCachedPageRefs, hostnameOf,

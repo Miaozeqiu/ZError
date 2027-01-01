@@ -4,7 +4,7 @@ import { getActiveAgentProfile } from '../agentProfiles'
 import { getEnabledSkillCatalog } from '../agentSkills'
 import { applyBrowserTodo } from '../browserTodo'
 import { formatBrowserLiveContext } from '../browserLoop'
-import { loadLiveExploreRefs } from '../chatStudy'
+import { observedPageRefs } from '../../browser/engine/pageSnap'
 import { packAgentPanel } from '../../platform/panelAccess'
 import { nativeWatchFor } from '../../browser/videoWatch'
 import type { AgentChatMessage, AgentChatSession, AgentSubagentJob, AgentSubagentKind } from '../chatTypes'
@@ -165,7 +165,8 @@ export const runBrowserTask = async (input: {
       liveContext: async () => {
         const currentUrl = peekAppBrowserUrl(browserId) || url
         const parentNow = liveSession(ctx.sessionId)
-        const refs = await loadLiveExploreRefs(browserId, currentUrl)
+        const turn = liveSession(childId)?.messages.find(item => item.id === assistantId)
+        const refs = observedPageRefs(browserId, currentUrl, turn?.run?.observation)
         return formatBrowserLiveContext({
           url: currentUrl,
           sessionId: ctx.sessionId,

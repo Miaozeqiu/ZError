@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { newRun, transitionRun, interruptRun, classifyFailure, assertBudget, DEFAULT_RUN_LIMITS, verifyOperation } from '../../src/services/agent/core/run'
 import { createRunController } from '../../src/services/agent/core/controller'
+import { pendingAgentApproval, requestAgentApproval } from '../../src/services/agent/agentApproval'
 import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
 import { validateToolCall } from '../../src/services/agent/core/tools'
 const setup = (previous?: ReturnType<typeof newRun>) => {
@@ -31,6 +32,37 @@ it.each(['home', 'external', 'stale', 'loading', 'other-tab', 'missing-snapshot'
   expect(resumed.operations).toHaveLength(mode === 'home' ? 0 : 1)
 })
 describe('durable task lifecycle', () => {
+  it.each(['browser_click', 'browser_click_text', 'browser_press', 'browser_set_checked', 'browser_package_act'])(
+    '停止等待确认的 %s，只重新观察，不追查未发生的点击', async name => {
+      const test = setup()
+      const sessionId = 'stop-' + name
+      const job = test.controller.execute(call('try', name, { action: 'click' }), async () => {
+        const pending = requestAgentApproval({ sessionId, kind: 'submit', title: '模拟提交', signal: test.abort.signal })
+        expect(pendingAgentApproval(sessionId)).toBeDefined()
+        test.abort.abort()
+        await pending
+        throw Error('不应派发')
+      })
+      await expect(job).rejects.toMatchObject({ name: 'AbortError' })
+      expect(pendingAgentApproval(sessionId)).toBeUndefined()
+      expect(test.read().operations.at(-1)?.state).toBe('not_completed')
+      const resumed = setup(test.read())
+      expect(resumed.read().operations).toEqual([])
+      expect(resumed.read().needsObservation).toBe(true)
+      await resumed.controller.execute(call('page', 'browser_get_page'), async () => '{"ok":true,"snapshot":"原页面"}')
+      expect(resumed.controller.beforeComplete()).toBeUndefined()
+    })
+
+  it('派发后的普通中止异常不能被当作取消确认', async () => {
+    const test = setup()
+    await expect(test.controller.execute(call('click', 'browser_click'), async () => {
+      test.abort.abort()
+      throw new DOMException('已停止', 'AbortError')
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(test.read().operations.at(-1)?.state).toBe('uncertain')
+    expect(newRun('retry', 10, test.read()).operations).toHaveLength(1)
+  })
+
   it('分别统计模型重试、并发工具的时间并集、等待视频和用户确认，保留估算预算', async () => {
     let now = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
@@ -666,7 +698,27 @@ describe('durable task lifecycle', () => {
     expect(classifyFailure(new Error('HTTP 402 balance'))).toBe('credit')
     expect(classifyFailure(new Error('HTTP 401 Unauthorized'))).toBe('credentials')
   })
+  it('prefers status and receipt codes over incidental words and numbers in an error', async () => {
+    expect(classifyFailure({ httpStatus: 429, error: 'HTTP 401 密钥无效' })).toBe('rate_limit')
+    expect(classifyFailure({ status: 503, error: '余额不足' })).toBe('service_error')
+    expect(classifyFailure({ reason: 'loading', error: '请等待授权' })).toBe('loading')
+    expect(classifyFailure('加载第 401 题失败')).toBe('unknown')
+    expect(classifyFailure('打开第 402 页失败')).toBe('unknown')
+    expect(classifyFailure('无法获取 #429')).toBe('unknown')
+    const test = setup()
+    const result = await test.controller.execute(call('read', 'browser_get_page'),
+      async () => JSON.stringify({ ok: false, requiresRefresh: true, error: '授权按钮已变化' }))
+    expect(JSON.parse(result).recovery.code).toBe('stale_target')
+    expect(test.read().trace?.some(step => step.event === 'failure' && step.code === 'stale_target')).toBe(true)
+  })
   it('区分服务故障、连接失败、限流和额度问题，不保存服务端正文', () => {
+    expect(classifyFailure({ reason: 'invalid', error: '页面没有“网络凭据”这个按钮' })).toBe('unknown')
+    expect(classifyFailure({ code: 'invalid_api_key', message: 'error' })).toBe('credentials')
+    expect(classifyFailure({ code: 'rate_limit_exceeded', message: 'error' })).toBe('rate_limit')
+    expect(classifyFailure({ reason: 'invalid', error: 'button not found: HTTP 503' })).toBe('unknown')
+    const cycle: { error?: unknown } = {}
+    cycle.error = { error: cycle }
+    expect(classifyFailure(cycle)).toBe('unknown')
     for (const text of ['HTTP 503 服务暂不可用', 'HTTP/1.1 502 Bad Gateway', '模型请求失败（HTTP 504）', 'HTTP 500 内部 401']) {
       expect(classifyFailure(new Error(text))).toBe('service_error')
     }

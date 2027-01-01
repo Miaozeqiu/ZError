@@ -28,6 +28,18 @@
         <SettingsSelect id="agent-submit-permission" label="提交作业" :model-value="agentPolicyState.submit" :options="[{ value: 'ask', label: '先确认' }, { value: 'allow', label: '允许' }]" @update:model-value="setAgentPolicy({ submit: $event as SubmitPolicy })" />
       </div>
     </div>
+    <template v-for="permission in serverPermissions" :key="permission.key">
+      <div v-if="agentPolicyState[permission.key]" class="setting-item">
+        <div class="setting-info">
+          <span class="setting-title">{{ permission.label }}</span>
+          <p class="setting-description">已在本机的所有对话中允许此操作。</p>
+        </div>
+        <div class="setting-control">
+          <button type="button" class="server-revoke" :aria-label="'撤销' + permission.label + '授权'"
+            @click="setAgentPolicy({ [permission.key]: false })">撤销授权</button>
+        </div>
+      </div>
+    </template>
     <div class="setting-item">
       <div class="setting-info">
         <span id="agent-campus-upload-label" class="setting-title">上传到校园题库</span>
@@ -85,6 +97,10 @@ import { getActiveAgentProfile, saveAgentProfile } from '../../services/agent/ag
 const emit = defineEmits<{ 'manage-import-templates': [] }>()
 
 const activeProfile = computed(() => getActiveAgentProfile())
+const serverPermissions = [
+  { key: 'alwaysStartQuestionServer', label: '启动本机题库服务' },
+  { key: 'alwaysStopQuestionServer', label: '停止本机题库服务' },
+] as const
 const promptInput = ref<HTMLTextAreaElement | null>(null)
 let promptResizeObserver: ResizeObserver | undefined
 
@@ -119,6 +135,8 @@ const savePrompt = (systemOverlay: string) => {
 
 <style scoped>
 .permission-select { inline-size: 112px; }
+.server-revoke { border: 0; border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; color: var(--text-primary); background: color-mix(in srgb, currentColor 6%, transparent); }
+.server-revoke:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .prompt-editor > * { grid-column: 1 / -1; }
 .prompt-editor .setting-description { margin: 0; }
 .profile-overlay { resize: none; overflow: hidden; overflow-wrap: anywhere; line-height: 1.65; }

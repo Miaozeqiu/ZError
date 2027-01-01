@@ -230,6 +230,7 @@ export async function synchronizeRemoteCatalog(context: RemoteCatalogContext): P
         apiKey: usesSharedDeepSeekKey({ baseUrl, isRemote: true }) ? '' : preservedApiKey,
         enabled: existing?.enabled ?? true,
         customHeaders: existing?.customHeaders,
+        imageModels: isZEPlatform(rp) ? rp.imageModels : undefined,
         models,
       }
     })

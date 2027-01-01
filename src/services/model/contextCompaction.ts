@@ -2,7 +2,19 @@ import { estimateContextTokens } from './contextBudget'
 import { CONTEXT_SUMMARY_MARK } from './contextSummary'
 import { isToolImageMessage } from './agentRequestContext'
 
-export const isContextOverflow = (error: unknown) => /context_length_exceeded|maximum context|context window|prompt.{0,30}too long|input.{0,30}too long|上下文.{0,12}(?:超|长)/i.test(error instanceof Error ? error.message : String(error))
+const contextErrors = new Set(['context_length_exceeded', 'context_window_exceeded', 'context_overflow', 'prompt_too_long', 'input_too_long'])
+
+export function isContextOverflow(error: unknown) {
+  const fields = error as { code?: unknown; param?: unknown } | null
+  if (typeof fields?.code === 'string' && fields.code && fields.code !== 'invalid_request_error') {
+    return contextErrors.has(fields.code.toLowerCase())
+  }
+  if (fields?.param && !['messages', 'prompt', 'input'].includes(String(fields.param))) return false
+  // Legacy providers sometimes return only a diagnostic. Merely mentioning
+  // a context window (e.g. an unknown parameter) does not justify a paid retry.
+  const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return /\bcontext_length_exceeded\b|(?:maximum context length|context window) (?:is \d+|exceeded|of \d+|limit exceeded)|(?:prompt|input) (?:is )?too long|上下文(?:长度|窗口)?(?:已)?(?:超出|超过|过长)/i.test(detail)
+}
 const isSummary = (message: any) => message?.role === 'user' && typeof message.content === 'string' && message.content.startsWith(CONTEXT_SUMMARY_MARK)
 export const isPinnedContextMessage = (message: any) => message.role === 'system' || (message.role === 'user' && !message.__agentHistory && !isToolImageMessage(message) && !isSummary(message)
   && !(typeof message.content === 'string' && message.content.startsWith('【宿主任务续接反馈')))

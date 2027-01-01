@@ -377,11 +377,14 @@ pub(super) async fn collect_frame_snap(
   push_dom_nodes(&Value::Array(menus), &mut lines, &mut refs, &mut seen, limit);
   push_ax_nodes(&ax_of(conn, session, context.map(|f| f.id.as_str()).unwrap_or("")).await, &mut lines, &mut refs, &mut seen, limit);
   push_dom_nodes(&Value::Array(dom), &mut lines, &mut refs, &mut seen, limit);
+  let mut login_input = false;
   if let Ok(fields) = conn.evaluate(INPUT_FIELDS, session).await {
+    login_input = top && fields.as_array().is_some_and(|rows| rows.iter().any(|row| row["loginInput"] == true));
     rewrite_textbox_refs(&mut refs, &fields);
   }
   let priority = frame_snap_priority(&url, refs.len());
   FrameSnap {
+    login_input,
     url,
     path: String::new(),
     label: String::new(),
@@ -476,6 +479,7 @@ pub(super) fn snap_from_dom(path: &str, label: &str, src: &str, nodes: &Value, c
   }
   let count = if cross { 0 } else { refs.len() };
   FrameSnap {
+    login_input: false,
     url: src.to_string(),
     path: path.to_string(),
     label: label.to_string(),
@@ -728,6 +732,7 @@ pub async fn cdp_snapshot(_app: AppHandle, id: String, query: SnapshotQuery) -> 
     "title": title,
     "snapshot": lines.join("\n"),
     "refs": refs,
+    "loginInput": frames.iter().any(|frame| frame.top && frame.login_input),
     "captcha": false,
     "iframes": iframes,
     "frames": frame_out,

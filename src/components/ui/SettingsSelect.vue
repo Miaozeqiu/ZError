@@ -150,6 +150,6 @@ onUnmounted(cleanup)
 .settings-select-pop-enter-active.opens-above, .settings-select-pop-leave-active.opens-above { transform-origin: bottom center; }
 .settings-select-pop-leave-active { pointer-events: none; }
 .settings-select-pop-enter-from, .settings-select-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(.96); }
-@media (prefers-reduced-motion: reduce) { .select-trigger, .select-arrow, .settings-select-pop-enter-active, .settings-select-pop-leave-active { transition: none; } }
+:where(html[data-motion="reduced"]) { .select-trigger, .select-arrow, .settings-select-pop-enter-active, .settings-select-pop-leave-active { transition: none; } }
 @media (prefers-reduced-transparency: reduce) { .select-menu { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg-secondary, #fff); } }
 </style>

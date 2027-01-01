@@ -21,6 +21,7 @@ type ImportResult = {
   missingAnswers: number
   createdAt: number
   bytes: number
+  sourceFileId?: string
   source?: ImportTemplateSource
   batchOriginals?: Set<ExtractedQuestion>
   templateHandled?: boolean
@@ -86,8 +87,8 @@ export const clearQuestionImportResults = (sessionId: string) => {
 }
 
 // 同一目标的跨轮重试复用批次。新目标允许有意再次导入相同原文。
-export async function directImportKey(goal: string, questions: ExtractedQuestion[], folder: number, subject?: number) {
-  const source = JSON.stringify([goal, folder, subject, questions])
+export async function directImportKey(goal: string, questions: ExtractedQuestion[], folder: number, subject?: number, fileId?: string) {
+  const source = JSON.stringify(fileId ? [goal, folder, subject, questions, fileId] : [goal, folder, subject, questions])
   if (!crypto.subtle) {
     // 浏览器预览没有加密存储。桌面端不能把整批题目当作摘要写进回执。
     if (typeof window !== 'undefined' && isNativeSecureStore()) throw new Error('暂时无法生成导入批次摘要，尚未写入题目')
@@ -181,6 +182,7 @@ export function stageNumberedWord(sessionId: string, goal: string, fileId: strin
     staged.directKey = key
     staged.extraBatches = Array.from({ length: Math.ceil(staged.total / NATIVE_BATCH_SIZE) - 1 }, () => crypto.randomUUID())
   }
+  staged.sourceFileId = fileId
   return {
     result_id: staged.id, count: staged.total, missing_answers: staged.missingAnswers,
     total_saved: staged.completed ? staged.total : staged.questionIds.length,
@@ -199,9 +201,10 @@ export function stageQuestionBatch(sessionId: string, questions: ExtractedQuesti
   return stageImport(sessionId, questions, undefined, new Set(originals))
 }
 
-export function stageQuestionImport(sessionId: string, raw: unknown, source?: ImportTemplateSource) {
+export function stageQuestionImport(sessionId: string, raw: unknown, source?: ImportTemplateSource, fileId?: string) {
   const questions = validateImportQuestions(raw)
   const staged = stageImport(sessionId, questions, source)
+  staged.sourceFileId = fileId
   return {
     result_id: staged.id, count: questions.length,
     missing_answers: staged.missingAnswers,
@@ -213,10 +216,12 @@ export function stageQuestionImport(sessionId: string, raw: unknown, source?: Im
   }
 }
 
+export class ImportResultUnavailableError extends Error {}
+
 export function questionImportResult(sessionId: string, id: string) {
   const item = results.get(id)
   if (!item || item.sessionId !== sessionId || (!item.running && expired(item, Date.now()))) {
-    throw new Error('解析结果不存在、已过期或不属于当前对话，请先核对已入库的题目再重新解析，避免重复导入')
+    throw new ImportResultUnavailableError('解析结果不存在、已过期或不属于当前对话，请先核对已入库的题目再重新解析，避免重复导入')
   }
   return item
 }

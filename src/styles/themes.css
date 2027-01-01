@@ -393,7 +393,7 @@
   --platform-config-dialog-header-border: #e6e6e6;
   --platform-config-dialog-title-text: #2d3748;
   --platform-config-dialog-close-text: #718096;
-  --platform-config-dialog-close-hover-bg: #f8f8f8;
+  --platform-config-dialog-close-hover-bg: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --platform-config-dialog-close-hover-text: #2d3748;
   --platform-config-form-label-text: #2d3748;
   --platform-config-form-input-border: #e6e6e6;
@@ -905,7 +905,7 @@
   --platform-config-dialog-header-border: #4c4c4c;
   --platform-config-dialog-title-text: #e2e8f0;
   --platform-config-dialog-close-text: #a0aec0;
-  --platform-config-dialog-close-hover-bg: #303030;
+  --platform-config-dialog-close-hover-bg: color-mix(in srgb, var(--text-primary) 12%, transparent);
   --platform-config-dialog-close-hover-text: #e2e8f0;
   --platform-config-form-label-text: #e2e8f0;
   --platform-config-form-input-border: #555555;

@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { BUILTIN_WEBSITES, normalizeWebsiteHost, websiteAccountId, websiteLabel, websiteDomains, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
-import { readSecureDocument, writeSecureDocument, isSecretReference, isNativeSecureStore } from '../security/secureStore'
+import { readSecureDocument, writeSecureDocument, isNativeSecureStore } from '../security/secureStore'
+import { secureLoginOrigin, siteSecretReference } from '../security/secretReference'
 import { createDocumentPersistence, mergeDocument } from '../security/documentPersistence'
 
 export type SiteAccountId = string
@@ -70,14 +71,14 @@ export const removeWebsiteAccounts = (host: string) => persistence.exclusive(asy
   for (const id of ids) if (JSON.stringify(siteAccountsState.rows[id]) === JSON.stringify(before[id])) delete siteAccountsState.rows[id]
 })
 export const platformFromUrl = (url: string) => websitePrimaryHost(url) ? websiteAccountId(url) : null
-// Credential recognition is performed by the model via protect_credentials.
-// Replaying old user text or observing typing must never resurrect deleted secrets.
-export const rememberAccountsFromUserText = (_text: string, _url = '') => undefined
-export const recoverSiteAccountsFromTexts = (_texts: string[], _url = '') => undefined
-export const rememberLoginTyped = (_url: string, _loc: string, _text: string) => undefined
+
 export const siteAccountsPrompt = (url = '') => {
-  const site = platformFromUrl(url)
+  const origin = secureLoginOrigin(url)
+  const site = origin && platformFromUrl(origin)
   const row = site && siteAccountOf(site)
   if (!site || !row) return ''
-  return `【凭据变量】${websiteLabel(site)}：账号 ${isSecretReference(row.account) ? row.account : '未配置'}，密码 ${isSecretReference(row.password) ? row.password : '未配置'}。只通过 browser_type(secret_ref=变量) 填写，不读取真实值。未被拒绝时复用；网页提示账号或密码错误，或用户要求修改时，调用 browser_request_credentials(replace_rejected=true) 重新填写。`
+  const account = row.account === siteSecretReference(site, 'account') ? row.account : ''
+  const password = row.password === siteSecretReference(site, 'password') ? row.password : ''
+  if (!account && !password) return ''
+  return `【凭据变量】${websiteLabel(site)}：账号 ${account || '未配置'}，密码 ${password || '未配置'}。只通过 browser_type(secret_ref=变量) 填写，不读取真实值。未被拒绝时复用；网页提示账号或密码错误，或用户要求修改时，调用 browser_request_credentials(replace_rejected=true) 重新填写。`
 }

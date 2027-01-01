@@ -202,6 +202,7 @@ export const buildModelHistory = (
     }
     flushDirect()
     if (message.role === 'user') {
+      if (message.inputUnavailable) return
       const content = toMultimodalUserContent(`【消息ID：${message.id}】\n${message.modelContent || message.content}`, message.attachments)
       if (content) out.push({ role: 'user', content })
       return

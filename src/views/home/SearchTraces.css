@@ -164,4 +164,4 @@ a.search-result-title:focus-visible {
   animation: search-spin 1s linear infinite;
 }
 @keyframes search-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
+:where(html[data-motion="reduced"]) { .loading-spinner { animation: none; } }

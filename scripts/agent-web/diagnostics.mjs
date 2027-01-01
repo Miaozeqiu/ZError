@@ -43,7 +43,7 @@ export function validationHint(result) {
   const end = result.indexOf('。本次工具调用未执行。请按本工具的参数定义修正后再调用。')
   if (end < 0) return
   const issue = result.slice('Error: '.length, end)
-  if (issue === '工具参数不是合法 JSON') return 'invalid_json'
+  if (issue === '工具参数不是合法 JSON' || issue === '工具参数不是合法 JSON 对象') return 'invalid_json'
   if (!/^参数[. ]/.test(issue)) return
   if (issue.endsWith(' 缺失')) return 'missing_field'
   if (/ 不在允许值中(?:，可选 \[.*\])?$/.test(issue)) return 'invalid_choice'

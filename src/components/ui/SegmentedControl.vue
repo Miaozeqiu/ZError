@@ -103,7 +103,7 @@ input:focus-visible + .segmented-label {
 
 [data-theme="dark"] .segmented-indicator { background: #383838; }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .segmented-indicator, .segmented-label { transition: none; }
 }
 </style>

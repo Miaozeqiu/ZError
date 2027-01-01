@@ -5,7 +5,7 @@ import { observeBrowserVerification } from './verificationHandoff'
 export const PAGE_SNAP_FRESH_MS = 4000
 export const SNAP_LINE_LIMIT = 80
 export const ACTION_SNAPSHOT_HINT = '先看点击后的 snapshot。只读目标已有答案就回复，仍需操作用最新 ref。'
-export const ACCESS_DENIED_HINT = '当前页面返回 HTTP 403，访问被拒绝。若用户要查看受限内容，说明缺少的权限和下一步，使用 browser_finish(status=blocked)，不要重试或声称已取得内容。'
+export const ACCESS_DENIED_HINT = '当前页面返回 HTTP 403，访问被拒绝。若用户要查看受限内容，说明缺少的权限和下一步，使用 browser_finish(status=blocked)，不要重试或声称已取得内容。仅查询访问状态且已有当前标签的只读 browser_get_page 回执时，可用 browser_finish(status=done,report_only=true) 报告拒绝访问。'
 const ACTION_SNAP_MS = 1500
 
 export type CachedPageSnap = {
@@ -16,6 +16,7 @@ export type CachedPageSnap = {
   refs: PageRef[]
   busy?: boolean
   sensitive?: boolean
+  loginInput?: boolean
   captcha?: boolean
   protectedSnapshot?: boolean
   hasGraphics?: boolean
@@ -84,12 +85,14 @@ export const pageSnapAge = (id: string) => {
   return Date.now() - snap.at
 }
 
-// A text-only observation legitimately has an empty ref registry. Do not
-// immediately repeat it while adding the live controls to the same request.
-export const freshTextOnlyPage = (id: string, url: string) => {
+// Live context may reuse controls from this turn's verified observation.
+// A miss must not read the page or renumber controls behind the model's back.
+export function observedPageRefs(id: string, url: string, observation?: { browserId: string; at: number }) {
   const page = snaps.get(id)
-  return Boolean(page && page.url === url && !page.refs.length && page.snapshot.trim() && !page.busy &&
-    !page.sensitive && !page.captcha && !page.protectedSnapshot && !page.httpStatus && pageSnapAge(id) < 1000)
+  if (!id || !observation || observation.browserId !== id || !page || page.url !== url ||
+    !page.snapshot.trim() || page.busy || page.sensitive || page.loginInput || page.captcha ||
+    page.protectedSnapshot || page.httpStatus || page.at > observation.at || pageSnapAge(id) >= PAGE_SNAP_FRESH_MS) return null
+  return page.refs.map(({ value: _entered, ...ref }) => ref)
 }
 
 const lineRank = (line: string) => {

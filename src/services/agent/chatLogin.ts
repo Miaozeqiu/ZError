@@ -5,6 +5,7 @@ import { browserDocuments, sameBrowserDocument, type BrowserDocument } from '../
 import { browserCapabilities } from '../browser/capabilities'
 import { loginNotice, readLoginFrame, registerLoginFrame, type LoginBinding } from '../browser/engine/loginFrame'
 import { isNativeSecureStore } from '../security/secureStore'
+import { secureLoginOrigin, siteSecretReference } from '../security/secretReference'
 import { refreshSiteAccounts, siteAccountOf, siteAccountsReady } from './siteAccounts'
 import { loadWebsiteIdentities, websiteAccountId, websiteIdentityForHost } from './websiteIdentity'
 
@@ -23,16 +24,14 @@ const submitting = new Set<string>()
 const failed = (error: string): Receipt => ({ ok: false, error })
 const saved = (site: string): Extract<Receipt, { ok: true }> | undefined => {
   const row = siteAccountOf(site)
-  if (row?.account === `{{secret:site/${site}/account}}` && row.password === `{{secret:site/${site}/password}}`) {
+  if (row?.account === siteSecretReference(site, 'account') && row.password === siteSecretReference(site, 'password')) {
     return { ok: true, references: { account: row.account, password: row.password } }
   }
 }
 const pageOrigin = async (browserId: string, target?: ChatLoginRequest['targetDocument']) => {
   const page = target ? (await browserDocuments(browserId, target.host)).documents.find(row => sameBrowserDocument(row, target.document))
     : await getBrowserState(browserId).catch(() => null)
-  if (!page || !URL.canParse(page.url)) return ''
-  const url = new URL(page.url)
-  return url.protocol === 'https:' && !url.username && !url.password ? url.origin : ''
+  return secureLoginOrigin(page?.url)
 }
 
 export async function requestChatLogin(

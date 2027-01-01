@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { screenshotBrowserView } from '../../src/services/browser/appBrowser'
 const native = vi.hoisted(() => ({ ensure: vi.fn(), hide: vi.fn(), show: vi.fn(), bounds: vi.fn(), close: vi.fn(), control: vi.fn(), audio: vi.fn(), rect: { x: 300, y: 100, width: 800, height: 450 } }))
 const state = vi.hoisted(() => ({} as Record<string, any>))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({ dialog: null }) }))
@@ -14,10 +15,11 @@ vi.mock('../../src/services/agent/chatStore', async () => {
 vi.mock('../../src/services/agent/agentBrowser', async () => {
   const { ref } = await import('vue')
   state.expanded = ref(false)
+  state.idle = ref(false)
   state.tab = ref({ id: 'tab-one', title: '测试网页', url: 'https://example.com', zoom: 1 })
   return {
     agentBrowserExpanded: state.expanded, currentAgentBrowser: state.tab, currentAgentBrowsers: ref([state.tab.value]),
-    currentAgentBrowserOpen: ref(true), agentBrowserHasTasks: ref(false), suspendAgentBrowsers: vi.fn(),
+    currentAgentBrowserOpen: ref(true), currentBrowserSessionIdle: state.idle, agentBrowserHasTasks: ref(false), suspendAgentBrowsers: vi.fn(),
     ensureAgentBrowser: native.ensure, startAgentBrowserWorkspace: vi.fn().mockResolvedValue(undefined),
     bindChatBrowser: vi.fn(), discardChatBrowser: native.close, refreshAgentBrowsers: vi.fn(),
   }
@@ -68,6 +70,7 @@ describe('浏览器小窗原生视图生命周期', () => {
     native.control.mockResolvedValue(undefined)
     state.audioMuted.value = {}
     state.userControl.value = false
+    state.idle.value = false
     native.rect = { x: 300, y: 100, width: 800, height: 450 }
     state.expanded.value = false
     state.activeId.value = 'chat-one'
@@ -122,7 +125,7 @@ describe('浏览器小窗原生视图生命周期', () => {
     }
   })
 
-  it('展开后显示浏览器，收起后恢复实时预览且不关闭', async () => {
+  it('任务中展开仅观看，收起后恢复实时预览且不关闭', async () => {
     await mount()
     expect(root.querySelector('.browser-preview')).not.toBeNull()
     expect(native.ensure).not.toHaveBeenCalled()
@@ -137,6 +140,52 @@ describe('浏览器小窗原生视图生命周期', () => {
     await vi.waitFor(() => expect(state.expanded.value).toBe(false))
     await vi.waitFor(() => expect(native.bounds).toHaveBeenLastCalledWith('tab-one', expect.objectContaining({ preview: true })))
     expect(native.close).not.toHaveBeenCalled()
+  })
+
+  it('空闲时预览不接管，放大直接可用，点停止后保持仅观看', async () => {
+    state.idle.value = true
+    native.control.mockImplementation(async (_id, _session, owner) => { state.userControl.value = owner === 'user' })
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(native.control).not.toHaveBeenCalled()
+    clickToggle()
+    await vi.waitFor(() => expect(document.querySelector('.browser-control-status')?.textContent).toContain('你正在控制'))
+    expect(native.control).toHaveBeenCalledWith('tab-one', 'chat-one', 'user', 'idle')
+    expect((document.querySelector('.browser-address') as HTMLInputElement).disabled).toBe(false)
+    ;(document.querySelector('.browser-stop-control') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(document.querySelector('.browser-claim-button')?.textContent).toBe('取得控制权'))
+    expect(native.control).toHaveBeenCalledTimes(2)
+    expect(native.control).toHaveBeenLastCalledWith('tab-one', 'chat-one', 'agent')
+  })
+
+  it('展开中任务结束自动交还，开始下一轮后不会抢回控制权', async () => {
+    state.expanded.value = true
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(native.control).not.toHaveBeenCalled()
+    state.idle.value = true
+    await nextTick()
+    expect(native.control).toHaveBeenCalledWith('tab-one', 'chat-one', 'user', 'idle')
+    state.idle.value = false
+    state.userControl.value = false
+    await nextTick()
+    expect(native.control).toHaveBeenCalledOnce()
+  })
+
+  it('原生页面尚未就绪时开始新任务，迟到的显示回调不能接管', async () => {
+    state.expanded.value = true
+    state.idle.value = true
+    let finish!: () => void
+    native.show.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(document.querySelector('.browser-claim-button')).toBeNull()
+    state.idle.value = false
+    finish()
+    await nextTick()
+    await nextTick()
+    expect(native.control).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('仅观看')
   })
 
   it('放大和收起使用同一个原生视图及渲染尺寸', async () => {
@@ -172,6 +221,55 @@ describe('浏览器小窗原生视图生命周期', () => {
     expect(native.hide).not.toHaveBeenCalled()
   })
 
+  it('模型弹窗只隐藏原生层，保留侧栏和预览，关闭弹窗后恢复同一标签', async () => {
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    const pane = root.querySelector<HTMLElement>('.agent-browser-pane')!
+    props.obscured = true
+    await vi.waitFor(() => expect(native.hide).toHaveBeenCalled())
+    expect(pane.style.display).not.toBe('none')
+    expect(pane.hasAttribute('inert')).toBe(true)
+    expect(pane.querySelector('.browser-preview-caption')?.textContent).toContain('测试网页')
+    expect(screenshotBrowserView).toHaveBeenCalledExactlyOnceWith('tab-one')
+    expect(pane.querySelector('img.browser-preview-still')?.getAttribute('src')).toBe('data:image/png;base64,AA==')
+    props.obscured = false
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledTimes(2))
+    expect(native.show).toHaveBeenLastCalledWith('tab-one')
+    expect(pane.querySelector('.browser-preview-still')).toBeNull()
+    expect(pane.hasAttribute('inert')).toBe(false)
+    expect(native.close).not.toHaveBeenCalled()
+  })
+
+  it('截图不阻塞隐藏，切换对话后丢弃晚到的截图', async () => {
+    let finish!: (shot: { url: string; image: string }) => void
+    vi.mocked(screenshotBrowserView).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    props.obscured = true
+    await vi.waitFor(() => expect(native.hide).toHaveBeenCalled())
+    state.activeId.value = 'chat-two'
+    state.tab.value = { ...state.tab.value, id: 'tab-two' }
+    await nextTick()
+    finish({ url: 'https://example.com', image: 'data:image/png;base64,AA==' })
+    await Promise.resolve()
+    await nextTick()
+    expect(root.querySelector('.browser-preview-still')).toBeNull()
+    expect(screenshotBrowserView).toHaveBeenCalledOnce()
+  })
+
+  it('受保护的网页截图失败时保留侧栏，恢复时不显示错误', async () => {
+    vi.mocked(screenshotBrowserView).mockRejectedValueOnce(new Error('禁止截图'))
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    props.obscured = true
+    await vi.waitFor(() => expect(native.hide).toHaveBeenCalled())
+    expect(root.querySelector('.browser-preview-placeholder')).not.toBeNull()
+    expect(root.querySelector('.browser-error')).toBeNull()
+    props.obscured = false
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledTimes(2))
+    expect(root.querySelector('.browser-preview-placeholder')).toBeNull()
+  })
+
   it('离开 Agent 页和弹窗遮挡时隐藏原生层，返回时恢复', async () => {
     state.expanded.value = true
     await mount()
@@ -184,6 +282,7 @@ describe('浏览器小窗原生视图生命周期', () => {
     native.hide.mockClear()
     props.obscured = true
     await vi.waitFor(() => expect(native.hide).toHaveBeenCalled())
+    expect(screenshotBrowserView).not.toHaveBeenCalled()
   })
 
   it('交还控制权立即更新显示，切换失败后恢复实际状态', async () => {

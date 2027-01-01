@@ -1,8 +1,9 @@
 /** 平台 / 模型增删改、右键菜单、协议下拉。测连通和图标不要写回这里。 */
 import { computed, nextTick, ref } from 'vue'
-import type { AIModel, AIPlatform, ApiProtocol } from '../../../services/model/config'
+import type { AIModel, AIPlatform, ApiProtocol, ImageModel } from '../../../services/model/config'
 import { DEFAULT_MODEL_OUTPUT_TOKENS } from '../../../services/model/contextBudget'
 import { environmentDetector } from '../../../services/app/environmentDetector'
+import { prefersReducedMotion } from '../../../services/ui/motion'
 import { claimExclusiveMenu, useExclusiveMenu } from '../../../composables/useExclusiveMenu'
 import type { ModelConfigApi } from './types'
 import type { ModelSettingsState } from './state'
@@ -28,6 +29,7 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
     selectedPlatform,
     selectedModel,
     selectedCategory,
+    imageSelectionError,
     loginRequired,
     isSelectedPlatformDisabled,
     showTestDialog,
@@ -103,7 +105,7 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
     editingPlatform.value = null
   }
 
-  const savePlatform = async (platformData: Omit<AIPlatform, 'id' | 'isBuiltIn'>) => {
+  const savePlatform = async (platformData: Omit<AIPlatform, 'id' | 'enabled'>) => {
     try {
       if (editingPlatform.value) {
         // 编辑现有平台
@@ -167,15 +169,23 @@ export const bindPlatformOps = (ctx: PlatformOpsCtx) => {
 
     const modelElements = Array.from(detailContent.value?.querySelectorAll('.model-item[data-model-id]') || []) as HTMLElement[]
     const targetElement = modelElements.find(element => element.dataset.modelId === modelId)
-    targetElement?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    targetElement?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'instant' : 'smooth' })
   }
 
-  const selectModel = (model: AIModel) => {
+  const selectModel = async (model: AIModel | ImageModel) => {
     if (isSelectedPlatformDisabled.value) {
       return
     }
 
-    if (selectedCategory.value === 'answer') {
+    if (model.category === 'image') {
+      imageSelectionError.value = ''
+      if (modelConfig.selectedImageModel === model.id) return
+      try {
+        await ctx.config.setSelectedImageModel(model.id)
+      } catch {
+        imageSelectionError.value = '未能保存生图模型，请重试。'
+      }
+    } else if (selectedCategory.value === 'answer') {
       toggleSelectedTextModel(model.id)
     } else if (selectedCategory.value === 'summary') {
       toggleSelectedSummaryModel(model.id)

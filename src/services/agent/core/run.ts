@@ -1,3 +1,5 @@
+import { failureStatus, transportFailure } from '../../model/transportError'
+
 /** UI-free run state. Only enums, counters and opaque IDs may enter diagnostics. */
 export type RunStatus = 'preparing' | 'running' | 'waiting_video' | 'waiting_user' | 'interrupted' | 'completed' | 'blocked' | 'failed'
 export type FailureCode = 'cancelled' | 'credentials' | 'credit' | 'rate_limit' | 'network' | 'service_error' | 'stale_target' | 'loading' | 'budget' | 'unknown'
@@ -31,20 +33,53 @@ const transitions: Record<RunStatus, RunStatus[]> = {
 export class RunBudgetError extends Error {
   constructor(message = '本次任务已达到执行预算，已停止新增操作。可发送“继续”在核对当前状态后续跑。') { super(message); this.name = 'RunBudgetError' }
 }
-export const classifyFailure = (value: unknown): FailureCode => {
-  const text = value instanceof Error ? `${value.name} ${value.message}` : String(value || '')
+// Only the host can attest that cancellation happened before a web action.
+// A generic AbortError (or a matching message from a page) is not sufficient.
+export class ApprovalAbortedError extends DOMException {
+  constructor() { super('已停止', 'AbortError') }
+}
+function httpFailureCode(status: number): FailureCode {
+  if (status >= 500) return 'service_error'
+  if (status === 429) return 'rate_limit'
+  if (status === 402) return 'credit'
+  if (status === 401 || status === 403) return 'credentials'
+  if (status === 408) return 'network'
+  return 'unknown'
+}
+
+const failureCodes = new Map<string, FailureCode>([
+  ['invalid_api_key', 'credentials'], ['authentication_error', 'credentials'], ['credentials', 'credentials'],
+  ['insufficient_quota', 'credit'], ['insufficient_balance', 'credit'], ['rate_limit_exceeded', 'rate_limit'],
+  ['rate_limit_error', 'rate_limit'], ['rate_limit', 'rate_limit'], ['network', 'network'], ['timeout', 'network'],
+  ['stale', 'stale_target'], ['stale_screenshot', 'stale_target'], ['stale_target', 'stale_target'],
+  ['loading', 'loading'], ['cancelled', 'cancelled'], ['budget', 'budget'], ['service_error', 'service_error'],
+])
+
+export const classifyFailure = (value: unknown): FailureCode => classify(value, true)
+
+function classify(value: unknown, allowNested: boolean): FailureCode {
+  const row = value as { code?: string; reason?: string; error?: unknown; name?: string; requiresRefresh?: boolean; userTakeover?: boolean } | null
+  if (row?.name === 'AbortError' || row?.name === 'ModelStoppedError' || row?.userTakeover || row?.reason === 'cancelled') return 'cancelled'
+  if (row?.name === 'RunBudgetError' || row?.name === 'ContextCapacityError' || row?.reason === 'budget') return 'budget'
+  const status = failureStatus(value) ?? failureStatus(row?.error)
+  if (status) return httpFailureCode(status)
+  if (row?.requiresRefresh) return 'stale_target'
+  const code = failureCodes.get(row?.reason || '') || failureCodes.get(row?.code || '')
+  if (code) return code
+  if (row?.name === 'TimeoutError' || transportFailure(value)) return 'network'
+  if (row?.error && typeof row.error === 'object') return allowNested ? classify(row.error, false) : 'unknown'
+  if (row?.reason || row?.code) return 'unknown'
+
+  // Compatibility with old string-only tool and provider errors. Never
+  // classify a question number, a page number or an ID as an HTTP status.
+  const text = value instanceof Error ? value.message : String(row?.error ?? (typeof value === 'string' ? value : ''))
   if (/RunBudgetError|ContextCapacityError|执行预算|超过模型可用上下文|上下文反复压缩/.test(text)) return 'budget'
   if (/AbortError|ModelStoppedError|已终止|已停止/.test(text)) return 'cancelled'
-  // A failed provider response may mention another service's status or an
-  // opaque request ID. Prefer the actual HTTP status over numbers in its body.
-  const status = text.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})\b/i)?.[1]
-  if (status?.startsWith('5')) return 'service_error'
-  if (status === '429') return 'rate_limit'
-  if (status === '402') return 'credit'
-  if (status === '401' || status === '403') return 'credentials'
-  if (/\b40[13]\b|invalid.api.key|unauthorized|密钥无效|凭据|安全存储|授权/i.test(text)) return 'credentials'
-  if (/\b402\b|insufficient|balance|quota.exceeded|余额|额度不足/i.test(text)) return 'credit'
-  if (/\b429\b|rate.limit|限流/i.test(text)) return 'rate_limit'
+  const legacyStatus = text.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s+([45]\d{2})\b/i)?.[1]
+  if (legacyStatus) return httpFailureCode(Number(legacyStatus))
+  if (/^(?:invalid.api.key|unauthorized|密钥无效|凭据未能安全登记|安全存储|未授权)/i.test(text)) return 'credentials'
+  if (/insufficient.balance|quota.exceeded|余额不足|额度不足/i.test(text)) return 'credit'
+  if (/rate.limit|限流/i.test(text)) return 'rate_limit'
   if (/stale|requiresRefresh|frame.*不存在|Node with given id|(?:ref|截图).*失效/i.test(text)) return 'stale_target'
   if (/loading|加载中|尚未就绪/i.test(text)) return 'loading'
   if (/timeout|network|fetch|connection|reset|超时|网络/i.test(text)) return 'network'
@@ -104,16 +139,16 @@ export const atRunLimit = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN_L
 export const assertBudget = (run: RunCheckpoint, limits: RunLimits = DEFAULT_RUN_LIMITS) => {
   if (atRunLimit(run, limits)) throw new RunBudgetError()
 }
-export const browserMutation = (name: string) => /^browser_(package_act|click|click_text|hover|set_checked|type|press|navigate|reload|go_back|go_forward|home_shortcuts|open_tab|close_tab|scroll|select_option|drag|upload)$/.test(name)
-export const observationTool = (name: string) => /^browser_site_[a-z0-9_]+__[a-z][a-z0-9_]{0,23}$/.test(name) || /^(browser_package_read|browser_get_page|browser_screenshot)$/.test(name)
 export const OPERATION_EVIDENCE_TTL_MS = 120_000
+export const freshObservation = (at: unknown, now = Date.now()): at is number =>
+  typeof at === 'number' && Number.isFinite(at) && at <= now && now - at <= OPERATION_EVIDENCE_TTL_MS
+
 export const verifyOperation = (run: RunCheckpoint, id: string, browserId: string, outcome: string, evidenceId: string) => {
   if (run.needsObservation || run.operations.some(item => item.state === 'pending')) return false
   const op = run.operations.find(item => item.id === id && item.state === 'uncertain')
   const seen = run.observation
   if (!op || !seen || !browserId || !op.browserId || seen.id !== evidenceId || seen.browserId !== browserId || op.browserId !== browserId || seen.sequence <= op.sequence) return false
-  const age = Date.now() - seen.at
-  if (!Number.isFinite(age) || age < 0 || age > OPERATION_EVIDENCE_TTL_MS) return false
+  if (!freshObservation(seen.at)) return false
   if (outcome !== 'completed' && outcome !== 'not_completed') return false
   op.state = outcome === 'completed' ? 'verified' : 'not_completed'
   return true

@@ -13,6 +13,19 @@ const setSource = vi.hoisted(() => vi.fn())
 vi.mock('../../src/services/agent/websiteRepository', () => ({ setWebsiteExperienceUrl: setSource }))
 
 describe('typed CLI registry', () => {
+  it('返回参数类型，不能把工具和命令的字段定义当成已配置的密码', async () => {
+    const methods = await dispatchCli('methods', {})
+    expect(methods).toMatchObject({
+      'accounts.set': { parameters: { properties: { password: { type: 'string' } } } },
+      'models.add': { parameters: { properties: { apiKey: { type: 'string' } } } },
+    })
+    const definitions = [{ type: 'function', function: { name: 'browser_type',
+      parameters: { properties: { secret_ref: { type: 'string' } } } } }]
+    const tools = vi.spyOn(cliHandlers, 'tools.list').mockResolvedValue(definitions)
+    try { expect(await dispatchCli('tools.list', {})).toEqual(definitions) }
+    finally { tools.mockRestore() }
+  })
+
   beforeEach(() => { vi.clearAllMocks(); mocks.settings.theme = 'auto'; mocks.settings.modelRetryCount = 2; mocks.write.mockImplementation(async (_name, value) => value); mocks.invoke.mockResolvedValue([]) })
   it('registers exactly every advertised method', () => expect(Object.keys(cliHandlers).sort()).toEqual(Object.keys(CLI_METHODS).sort()))
   it('clears a custom website source only with a specific host and explicit empty url', async () => {

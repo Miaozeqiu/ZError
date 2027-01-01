@@ -1,5 +1,5 @@
 import { isWebsiteRuntimeToolName } from '../websiteRuntime/protocol'
-import type { AccountAction, AccountPage } from '../logoutObservation'
+import type { AccountAction, AccountGoal, AccountPage } from '../logoutObservation'
 
 // 从原始回执中只提取控制字段。大段网页正文、图片和错误详情不进入任务判定。
 type SiteResult = {
@@ -16,6 +16,7 @@ type SiteResult = {
   ok?: boolean
 }
 export type ToolReceipt = SiteResult & {
+  dispatched?: boolean
   observed?: boolean
   read_only?: boolean
   navigation_only?: boolean
@@ -27,14 +28,18 @@ export type ToolReceipt = SiteResult & {
   workflow_tool?: string
   observed_at?: number
   accountPage?: AccountPage
+  accountGoal?: AccountGoal
   accountOrigin?: string
   accountAction?: AccountAction
   repository?: { id?: string; host?: string; revision?: string; sha256?: string }
   result?: SiteResult
   result_id?: string
+  file_id?: string
+  for_import?: boolean
   folderId?: number
   total?: number
   total_saved?: number
+  updated?: number
   remaining?: number
   denied?: boolean
 }
@@ -57,20 +62,21 @@ export function toolReceipt(input: unknown): ToolReceipt {
   const value = fields(input)
   if (!value) return {}
   const receipt: ToolReceipt = flags(value)
-  for (const key of ['observed', 'read_only', 'navigation_only', 'authentication_only', 'document_list_only', 'denied'] as const) {
+  for (const key of ['observed', 'read_only', 'navigation_only', 'authentication_only', 'document_list_only', 'denied', 'for_import', 'dispatched'] as const) {
     if (typeof value[key] === 'boolean') receipt[key] = value[key]
   }
-  for (const key of ['observed_browser_id', 'observation_id', 'workflow_id', 'result_id'] as const) {
+  for (const key of ['observed_browser_id', 'observation_id', 'workflow_id', 'result_id', 'file_id'] as const) {
     if (typeof value[key] === 'string') receipt[key] = value[key]
   }
   if (typeof value.workflow_tool === 'string' && isWebsiteRuntimeToolName(value.workflow_tool)) receipt.workflow_tool = value.workflow_tool
   if (value.accountPage === 'signed_in' || value.accountPage === 'signed_out' || value.accountPage === 'sign_in_entry') receipt.accountPage = value.accountPage
+  if (value.accountGoal === 'logout' || value.accountGoal === 'login_then_logout') receipt.accountGoal = value.accountGoal
   if (typeof value.accountOrigin === 'string') receipt.accountOrigin = value.accountOrigin
   const action = fields(value.accountAction)
   if (action && (action.kind === 'logout' || action.kind === 'account_hover') && typeof action.origin === 'string' && typeof action.browserId === 'string') {
     receipt.accountAction = { kind: action.kind, origin: action.origin, browserId: action.browserId, ...(typeof action.locator === 'string' ? { locator: action.locator } : {}) }
   }
-  for (const key of ['observed_at', 'folderId', 'total', 'total_saved', 'remaining'] as const) {
+  for (const key of ['observed_at', 'folderId', 'total', 'total_saved', 'updated', 'remaining'] as const) {
     if (typeof value[key] === 'number') receipt[key] = value[key]
   }
   const repository = fields(value.repository)

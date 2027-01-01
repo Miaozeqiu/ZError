@@ -10,7 +10,9 @@ import { isFileAttachment, isFolderAttachment } from './folderTokens'
 export function turnRecovery(messages: AgentChatMessage[], mode: ReturnType<typeof recoveryMode>) {
   const last = [...messages].reverse().find(message => message.role === 'assistant' && message.run)
   const unfinished = last?.run?.status !== 'completed' ? last : undefined
-  const recoveryMessage = mode === 'resume' ? unfinished : undefined
+  const recent = messages.at(-1)
+  const recoveryMessage = mode === 'resume' && recent === unfinished && !recent?.kind
+    && !messages.at(-2)?.kind && !messages.at(-2)?.inputUnavailable ? unfinished : undefined
   const recovery = recoveryMessage?.run
   // 换目标只解除原任务的业务要求。已经派发且结果未知的网页操作仍必须核对。
   const changedGoal = mode === 'replace' && !!unfinished
@@ -39,23 +41,21 @@ export function startTurnRun(id: string, userId: string, prior: ReturnType<typeo
 export function recoveryPrompt({ goalHistory, checkpoint, changedGoal }: ReturnType<typeof turnRecovery>, kept: AgentChatMessage[]) {
   // Preserve amendments that have fallen out of replay along with the original goal.
   const replayed = new Set(kept.map(item => item.id))
-  const missingGoal = goalHistory.filter(row => !replayed.has(row.id)).map(row => row.modelContent || row.content).join('\n')
+  const missingGoal = goalHistory.filter(row => !replayed.has(row.id))
+    .map(row => ({ id: row.id, request: row.modelContent || row.content }))
   return [runRecoveryContext(checkpoint),
-    missingGoal ? `原任务目标和补充要求（以最新要求为准）：${missingGoal}` : '',
+    missingGoal.length ? `原任务目标和补充要求（按消息顺序，以最新要求为准）：${JSON.stringify(missingGoal)}` : '',
     changedGoal ? '用户已更换目标。旧任务仅供核对，不要继续执行已放弃的操作。' : ''].filter(Boolean).join('\n')
 }
 
 export function turnSystemContext(options: {
   topics: ReadonlySet<PromptTopic>; catalog: SkillCatalogEntry[]; overlay: string
-  platforms: { id: string; name: string }[]; summary: string; recovery: string; environment: string
+  summary: string; recovery: string; environment: string
 }) {
   const { topics, catalog, overlay, summary, recovery, environment } = options
-  const index = topics.has('provider') ? options.platforms.map(({ id, name }) => ({ id, name })) : null
   const core = buildAgentSystemPrompt({ topics, catalog, overlay, hasSummary: !!summary })
   return composePrompt([
     { id: 'core', priority: 0, trust: 'system', text: core },
-    { id: 'providers', priority: 20, trust: 'context', text: index
-      ? `【API Key 服务索引】provider_id 可用 search/exa、search/deepseek、search/tavily、search/brave、search/you 或模型平台 ID ${JSON.stringify(index)}。` : '' },
     { id: 'summary', priority: 30, trust: 'context', text: summary },
     { id: 'recovery', priority: 40, trust: 'context', text: recovery },
     { id: 'environment', priority: 50, trust: 'context', text: environment },

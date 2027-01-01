@@ -33,13 +33,12 @@ const fixture = () => {
   return { catalog, resolve, select, visible, active }
 }
 
-it('明确登录或查列表时暂缓无关参数，所有工具仍可按名发现且必须通过原参数校验', () => {
+it('首轮按已装工具能力展示入口，所有工具仍可按名发现且必须通过原参数校验', () => {
   const { catalog, visible, select, active } = fixture()
-  expect(visible('帮我登录交易中心。')).toEqual(['login'])
   const question = '查一下没处理的订单有哪些'
   expect(visible(question)).toEqual(['read_catalog', 'login', 'queue', 'details'])
   expect(visible('有哪些订单？只看列表，不进入详情，不要提交。')).toEqual(visible(question))
-  expect(visible('查一下订单并进入详情')).toHaveLength(catalog.length)
+  expect(visible('帮我登录交易中心。')).toEqual(visible(question))
   const name = 'browser_site_academy__confirm_order'
   expect(select(question).find(t => t.function.name === LOAD_AGENT_TOOLS)?.function.description).toContain(name)
   expect(validateToolCall(catalog, { name, arguments: '{}' })).toContain('confirm')
@@ -49,7 +48,7 @@ it('明确登录或查列表时暂缓无关参数，所有工具仍可按名发�
   expect(visible(question, catalog.filter(t => t.function.name !== name))).not.toContain('confirm_order')
 })
 
-it('查询里的并列限制和既有状态不预加载写工具，肯定操作和混合目标保留完整定义', () => {
+it('同一批工具的初始目录不随否定、并列、多语言、篇幅和口语改变', () => {
   const { catalog, visible } = fixture()
   const lookup = visible('还有哪些未交的作业？')
   expect(lookup.length).toBeLessThan(catalog.length)
@@ -58,8 +57,8 @@ it('查询里的并列限制和既有状态不预加载写工具，肯定操作�
     '查看已提交的作业，只核对记录，不要填写、修改或提交。',
     '帮我列出未提交的作业，不用打开和填写。',
     '查询尚未保存的草稿，不要再修改或删除。',
-  ]) expect(visible(goal), goal).toEqual(lookup)
-  for (const goal of [
+    '帮我登录交易中心。', '登录然后打开订单', '看看并保存', 'read then submit', '点击这个',
+    'open the queue and edit an order', 'これをチェックして', '这批看看呗', '看'.repeat(140),
     '查看作业，不打开题目，然后修改标题。',
     '查询未提交的作业并填写，别提交。',
     '只看未提交的，再帮我打开第二个。',
@@ -67,14 +66,11 @@ it('查询里的并列限制和既有状态不预加载写工具，肯定操作�
     '查看订单，不修改而是删除。',
     '查询已提交的作业，有退回就修改。',
     '看看作业，不提交也要保存。',
-  ]) expect(visible(goal), goal).toHaveLength(catalog.length)
+  ]) expect(visible(goal), goal).toEqual(lookup)
 })
 
-it('短追问、复合目标、恢复、失效、未决操作及小目录均保留完整可用定义', () => {
+it('恢复、失效、未决操作、小目录和到站后的实际操作均保留完整定义', () => {
   const { active, visible, catalog, resolve } = fixture()
-  for (const goal of ['继续', '就这个', '查询后修改订单', '登录然后打开订单', '看看并保存', 'read then submit', '点击这个', '调用 browser_site_academy__upload 查询']) {
-    expect(visible(goal)).toHaveLength(catalog.length)
-  }
   const goal = '还有哪些订单没处理？'
   expect(visible(goal, catalog.slice(0, 6))).toHaveLength(6)
   for (const run of [{ recoveredFrom: 'prior' }, { usage: { rejectedTools: 1 } }, { operations: [{ state: 'uncertain' }] }]) {
@@ -91,13 +87,15 @@ it('短追问、复合目标、恢复、失效、未决操作及小目录均保�
     expect(visible(goal)).toHaveLength(catalog.length)
   }
   active.steps = [{ name, kind: 'tool', status: 'done', receipt: { repository } }]
-  expect(visible(goal)).toHaveLength(4)
+  expect(visible(goal)).toHaveLength(catalog.length)
 })
 
 it('工具声明了只读模式，即使名称和说明没有查询关键词，也能发现。声明不授予写入权限', () => {
   const { resolve, visible } = fixture()
   const entry = resolve('browser_site_academy__start')!.tool
   const goal = '只看本节进度'
+  expect(visible(goal)).not.toContain('start')
+  entry.description = '读取列表，仅查询'
   expect(visible(goal)).not.toContain('start')
   entry.parameters = objectSchema({ read_only: { type: 'string' } }, [])
   expect(visible(goal)).not.toContain('start')

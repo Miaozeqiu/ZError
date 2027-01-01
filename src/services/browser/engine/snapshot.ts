@@ -12,6 +12,7 @@ import regionScan from './scrollRegions.inject.js?raw'
 import { snapshotRegions, type ScrollRegion } from './scrollRegions'
 import discovery from './discovery.inject.js?raw'
 import shadowControl from '../../../../src-tauri/src/webview2_input/shadow.js?raw'
+import credentialField from '../../../../src-tauri/src/browser_credential_field.js?raw'
 
 const SNAPSHOT_LIMIT = 220
 
@@ -24,6 +25,7 @@ ${semanticText}
 ${regionScan}
 ${discovery}
 const __zeShadowControl = ${shadow ? shadowControl : 'null'};
+const __zeCredentialField = ${credentialField};
 function __zeChromeName(el){
   try {
     var t = String(el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim();
@@ -61,9 +63,9 @@ function __zeLabel(el){
     try { ph = String(el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(); } catch (ePh) { ph = ''; }
   }
   // 用户手动输入、尚未登记到凭据库的密码也不能成为控件名称。
-  if (type === 'password') {
+  if (__zeCredentialField(el, 'snapshot')) {
     var passwordLabel = __zeAssocLabel(el);
-    return titled || ph || String(passwordLabel && passwordLabel.textContent || '').trim().slice(0, 40) || '密码';
+    return titled || ph || String(passwordLabel && passwordLabel.textContent || '').trim().slice(0, 40) || (type === 'password' ? '密码' : '输入框');
   }
   var t = '';
   if (ph && titled && ph !== titled && (tag === 'input' || tag === 'textarea')) t = ph;
@@ -130,6 +132,7 @@ function __zeRole(el){
     if (type === 'submit' || type === 'button' || type === 'image') return 'button';
     if (type === 'checkbox') return 'checkbox';
     if (type === 'radio') return 'radio';
+    if (type === 'search') return 'searchbox';
     if (type === 'hidden') return '';
     return 'textbox';
   }
@@ -176,7 +179,7 @@ function __zeLocator(el, role, name){
     if (phCss) return { by: 'css', value: 'input[placeholder="' + phCss + '"],textarea[placeholder="' + phCss + '"]', name: name || ph };
   }
   if (el.id) return { by: 'css', value: '#' + __zeEsc(el.id) };
-  if (role && name && (role === 'button' || role === 'tab' || role === 'link' || role === 'textbox' || role === 'heading' || role === 'treeitem' || role === 'menuitem' || role === 'listitem')) {
+  if (role && name && (role === 'button' || role === 'tab' || role === 'link' || role === 'textbox' || role === 'searchbox' || role === 'heading' || role === 'treeitem' || role === 'menuitem' || role === 'listitem')) {
     return { by: 'role', value: role, name: name };
   }
   if (name) return { by: 'text', value: name, exact: true };
@@ -335,7 +338,8 @@ function __zeScanFrame(win, path, controls, scope, roots){
         name = tag === 'select' ? __zeSelectName(el) : __zeLabel(el) || chromeName;
       }
     }
-    if (!name && role !== 'textbox') continue;
+    if (!path && tag === 'input' && __zeCredentialField(el, 'login')) loginInput = true;
+    if (!name && role !== 'textbox' && role !== 'searchbox') continue;
     if (seen.has(el)) continue;
     seen.add(el);
     var id = 'e' + (refs.length + 1);
@@ -352,12 +356,10 @@ function __zeScanFrame(win, path, controls, scope, roots){
       try { checked = !!el.checked; } catch (e3) { checked = null; }
     }
     var value = '';
-    if (role === 'textbox') {
-      var itype = '';
-      try { itype = String(el.type || '').toLowerCase(); } catch (eType) {}
+    if (role === 'textbox' || role === 'searchbox') {
       try {
         var rawVal = String(el.value || '').replace(/\\s+/g, ' ').trim();
-        value = itype === 'password' ? (rawVal ? '已填写' : '') : rawVal.slice(0, 80);
+        value = __zeCredentialField(el, 'snapshot') ? (rawVal ? '已填写' : '') : rawVal.slice(0, 80);
       } catch (eVal) {}
     }
     var disabled = el.matches(':disabled') || !!el.closest('[aria-disabled="true"], [inert]');
@@ -491,7 +493,7 @@ function __zeFrameSrc(value){
 // screenshots. If the bounded scan is incomplete, withhold the suggestion.
 function __zeSensitive(root, roots, depth = 0) {
   if (depth > 60) return true;
-  if (root.querySelector('input[type="password"], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]')) return true;
+  if (root.querySelector('input[type="password"], input[autocomplete~="username" i], input[autocomplete~="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]')) return true;
   const walker = (root.ownerDocument || root).createTreeWalker(root, 1);
   for (let el; (el = walker.nextNode());) {
     if (--sensitiveBudget < 0) return true;
@@ -573,6 +575,7 @@ var buckets = [];
 var iframes = [];
 var lines = [];
 var sensitive = false;
+var loginInput = false;
 var sensitiveBudget = 12000;
 var regions = [], regionBudget = { left: 6, nodes: 2400 };
 var optionBudget = { chars: 2400 };
@@ -604,7 +607,7 @@ try {
         && navigation.responseStatus < 300) navigationStamp = window.performance.timeOrigin;
   }
 } catch (ePerformance) {}
-return { url: location.href, title: title, httpStatus: httpStatus, documentStamp: window.performance.timeOrigin, navigationStamp: navigationStamp, captcha: captcha, sensitive: sensitive, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated, regions: sensitive || captcha ? [] : regions };
+return { url: location.href, title: title, httpStatus: httpStatus, documentStamp: window.performance.timeOrigin, navigationStamp: navigationStamp, captcha: captcha, sensitive: sensitive, loginInput: loginInput, iframes: iframes, refs: refs, lines: lines, textTruncated: textBudget.truncated, regions: sensitive || captcha ? [] : regions };
 })()`
 
 export const SNAPSHOT_SCRIPT = snapshotScript(false)
@@ -709,6 +712,7 @@ const loginControls = [
 
 const loginRole = (tag: string, type: string) => {
   if (tag === 'input') {
+    if (type === 'search') return 'searchbox'
     if (type === 'checkbox' || type === 'radio') return type
     return /^(?:submit|button|image|reset)$/.test(type) ? 'button' : 'textbox'
   }
@@ -737,6 +741,7 @@ async function readProtectedSnapshot(browserId: string, control?: { expectedEpoc
   const host = new URL(document.url).hostname
   const refs: PageRef[] = []
   let captcha = false
+  let loginInput = false
   const limit = 40
   for (let offset = 0; offset < 120; offset += limit) {
     const result = await callProtocol(browserId, 'website_document', {
@@ -748,7 +753,8 @@ async function readProtectedSnapshot(browserId: string, control?: { expectedEpoc
       const attrs = asObject(row.attributes)
       if (!row.visible || typeof row.selector !== 'string' || !row.selector) continue
       const tag = String(row.tag || '')
-      const type = String(attrs.type || '')
+      const type = String(attrs.type || '').toLowerCase()
+      if (tag === 'input' && type === 'password' && !row.disabled && attrs['aria-disabled'] !== 'true') loginInput = true
       const role = String(attrs.role || loginRole(tag, type))
       const editable = /^(?:textbox|combobox|searchbox)$/.test(role)
       const name = String(attrs['aria-label'] || (editable ? attrs.placeholder || attrs.name : row.text)
@@ -765,7 +771,7 @@ async function readProtectedSnapshot(browserId: string, control?: { expectedEpoc
     }
     if (result.truncated !== true) break
   }
-  return { url: document.url, title: '', captcha, iframes: [], frames: [], framesCapped: false, refs, snapshot: formatAriaSnapshot(refs), protectedSnapshot: true }
+  return { url: document.url, title: '', captcha, loginInput, iframes: [], frames: [], framesCapped: false, refs, snapshot: formatAriaSnapshot(refs), protectedSnapshot: true }
 }
 
 const isProtectedDocumentError = (error: unknown) =>
@@ -895,6 +901,7 @@ export const readPageSnapshot = async (browserId: string, options: {
     title: String(raw.title || ''),
     ...(raw.httpStatus === 403 ? { httpStatus: 403 as const } : {}),
     captcha: Boolean(raw.captcha) || activeLogin?.blocked === 'challenge',
+    loginInput: raw.loginInput === true,
     iframes,
     frames,
     framesCapped: identities?.framesCapped === true,

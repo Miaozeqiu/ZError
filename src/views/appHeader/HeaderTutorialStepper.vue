@@ -24,7 +24,7 @@
       <span class="step-text">启动服务</span>
       <div class="step-tooltip">
         <strong>步骤 2：启动服务</strong><br>
-        在"首页"<br>启动本地服务器。
+        在“本机题库服务”中启动服务。
       </div>
     </div>
     <div class="step-connector" :class="{ completed: isStep1Completed && isStep2Completed }"></div>
@@ -212,6 +212,9 @@ onUnmounted(() => {
 .step.active .step-indicator {
   background: var(--stepper-active-text);
   color: white;
+}
+
+:where(html[data-motion="on"]) .step.active .step-indicator {
   animation: pulse-ring 2s infinite;
 }
 

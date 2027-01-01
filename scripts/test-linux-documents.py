@@ -20,7 +20,11 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = (ROOT / "src-tauri/src/app_browser/document_script.js").read_text()
+# Match SCRIPT in app_browser/documents.rs, including the shared private-field guard.
+NATIVE_SRC = ROOT / "src-tauri/src"
+DOCUMENT_SCRIPT = (NATIVE_SRC / "app_browser/document_script.js").read_text(encoding="utf-8")
+CREDENTIAL_FIELD = (NATIVE_SRC / "browser_credential_field.js").read_text(encoding="utf-8")
+SCRIPT = f"((credentialField) => {DOCUMENT_SCRIPT})({CREDENTIAL_FIELD})"
 
 
 def pump_until(check, timeout=12):

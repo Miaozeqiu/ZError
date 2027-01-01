@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from '../../../services/ui/motion'
+
 /** Canvas decoration has its own lifecycle, independent of model configuration. */
 export function useEffortMatrix() {
   type EffortMatrixPulse = {
@@ -38,7 +40,6 @@ export function useEffortMatrix() {
     const CELL = 4
     const GAP = 1
     const STEP = CELL + GAP
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     let width = 0
     let height = 0
@@ -86,7 +87,7 @@ export function useEffortMatrix() {
       const dt = Math.min(0.05, (now - last) / 1000)
       last = now
 
-      if (!reduceMotion) {
+      if (!prefersReducedMotion()) {
         spawnWait -= dt
         while (spawnWait <= 0) {
           const r = (Math.random() * rows) | 0

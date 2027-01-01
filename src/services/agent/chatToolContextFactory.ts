@@ -2,6 +2,8 @@ import type { ModelToolCall } from '../model/runner'
 import type { ChatToolContext } from './toolContext'
 import { isFileAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
+import { fileTool } from './importEvidence'
+import { stepReceipt } from './core/receipt'
 
 type ContextInput = Pick<ChatToolContext, 'sessionId' | 'assistantId' | 'abort' | 'browserEpoch' | 'role' | 'parentSessionId' | 'parentAssistantId' | 'parentStepId' | 'jobId' | 'onBrowserNavigation' | 'invokeHostTool'> & {
   call: ModelToolCall
@@ -16,7 +18,8 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
   const [store, { scheduleStudyProgressEval }] = await Promise.all([import('./chatStore'), import('./chatStudy')])
   if (input.abort.aborted) throw new DOMException('已停止', 'AbortError')
   const target = input.parentSessionId || input.sessionId
-  if (!store.liveSession(target)) throw new Error('对话已删除，不能继续执行工具')
+  const session = store.liveSession(target)
+  if (!session) throw new Error('对话已删除，不能继续执行工具')
   const messageId = input.parentAssistantId || input.assistantId
   return {
     sessionId: input.sessionId, assistantId: input.assistantId, abort: input.abort,
@@ -33,6 +36,22 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
     browserId: () => store.liveSession(target)?.browserId || store.liveSession(input.sessionId)?.browserId || '',
     attachment: () => store.sessionAttachment(target), folders: () => store.sessionFolders(target),
     importGoalId: store.liveSession(target)?.messages.find(row => row.id === messageId)?.run?.goalMessageId || messageId,
+    setCourseCovers: siteCourseCovers => {
+      if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { siteCourseCovers })
+    },
+    setImageProgress: status => {
+      if (!input.abort.aborted && !input.parentStepId) {
+        store.patchStep(target, messageId, input.call.id, { label: status === 'queued' ? '图片排队中' : '正在生成图片' })
+      }
+    },
+    addGeneratedImage: input.parentStepId || input.parentSessionId || input.jobId ? undefined : image => {
+      input.abort.throwIfAborted()
+      const message = store.liveSession(target)?.messages.find(row => row.id === messageId)
+      if (!message || message.role !== 'assistant') throw new Error('原对话已删除，无法保存生成的图片。')
+      const attachments = message.attachments ?? []
+      if (attachments.some(item => item.generatedBy?.toolCallId === input.call.id)) return
+      store.patchMessage(target, messageId, { attachments: [...attachments, image] })
+    },
     setCampusDirectory: (campusCovers, campusCatalogResult) => {
       if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { campusCovers, campusCatalogResult })
     },
@@ -61,11 +80,28 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
       if (selected?.length) return selected.filter(item => files.some(file => file.fileId === item.fileId))
       return files
     },
-    currentFileRanges: () => {
+    importSources: () => {
+      const messages = store.liveSession(target)?.messages || []
+      const current = messages.find(row => row.id === messageId)
+      const goal = current?.run?.goalMessageId
+      const files = new Set<string>()
+      for (const row of messages) {
+        if (row.role !== 'assistant' || (row !== current && (!goal || row.run?.goalMessageId !== goal))) continue
+        for (const step of row.steps || []) {
+          if (step.status !== 'done' || !fileTool(step.name)) continue
+          const source = stepReceipt(step)
+          if (source.for_import && source.file_id) files.add(source.file_id)
+        }
+        if (row === current) break
+      }
+      return [...files]
+    },
+    currentFileRanges: fileId => {
       const steps = store.liveSession(target)?.messages.find(row => row.id === messageId)?.steps || []
       return steps.flatMap(step => {
         if (step.kind !== 'tool' || step.name !== 'read_range' || step.status !== 'done' || !step.result) return []
         const result = parseToolArgs(step.result)
+        if (fileId && stepReceipt(step).file_id !== fileId) return []
         return !result.error && typeof result.content === 'string' ? [result.content] : []
       })
     },

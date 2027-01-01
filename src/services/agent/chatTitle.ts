@@ -1,6 +1,6 @@
 import type { AgentChatMessage, AgentChatSession } from './chatTypes'
 import { parseMessageParts } from './folderTokens'
-import { redactText, UNBOUND_SITE_CREDENTIAL } from '../security/secretRedaction'
+import { redactText, UNBOUND_SITE_CREDENTIAL, UNSAVED_CREDENTIAL } from '../security/secretRedaction'
 
 const hostname = (value: string) => {
   try {
@@ -15,9 +15,11 @@ export const cliToolTitle = (name: string, args: { url?: unknown }) => {
 }
 
 // 标题仅使用用户可见的文本和附件名。不要展开目录路径、密钥占位符或模型专用指令。
-const clean = (value: string) => redactText(value)
+const withoutHandles = (value: string) => redactText(value)
   .replaceAll(UNBOUND_SITE_CREDENTIAL, '')
+  .replaceAll(UNSAVED_CREDENTIAL, '')
   .replace(/\{\{(?:secret|folder):[^}]*(?:\}\}|$)/gi, '')
+const clean = (value: string) => withoutHandles(value)
   .replace(/(?:https?|file):\/\/[^\s，。！？、]+/gi, hostname)
   .replace(/(?:[a-z]:[\\/]|\\\\|\/(?:Users|home|tmp|var)\/)[^\s，。！？、]+/gi, '')
   .replace(/\b(?:file|folder|subject)_id\s*=\s*[\w-]+/gi, '')
@@ -30,18 +32,26 @@ function topicText(message: AgentChatMessage) {
   return String(message.content || (typeof first === 'string' ? first : first?.question) || '')
 }
 
-export function titleTopic(message: AgentChatMessage) {
-  const raw = topicText(message)
-  const text = clean(parseMessageParts(raw.slice(0, 2000))
-    .map(part => part.type === 'folder' ? part.folderName : part.text).join(''))
+// Collect only visible fields. A title model must never see a clipped prefix of a
+// secret, even when summarising an older conversation with today's vault.
+export function titleInput(message: AgentChatMessage) {
   const files = (message.attachments || [])
     .filter(item => item?.fileName && item.kind !== 'image' && !item.imageUrl && !item.imageRef)
-    .slice(0, 3).map(item => clean(String(item.fileName).split(/[\\/]/).pop() || '').slice(0, 80)).filter(Boolean)
+    .slice(0, 3).map(item => String(item.fileName))
+  const text = parseMessageParts(topicText(message)).map(part => part.type === 'folder' ? part.folderName : part.text).join('')
   return { text, files }
 }
 
+export function cleanTitleInput(input: ReturnType<typeof titleInput>) {
+  const text = clean(withoutHandles(input.text).slice(0, 2000))
+  const files = input.files.map(name => clean(withoutHandles(name).split(/[\\/]/).pop() || '').slice(0, 80)).filter(Boolean)
+  return { text, files }
+}
+
+export const titleTopic = (message: AgentChatMessage) => cleanTitleInput(titleInput(message))
+
 export const isTopicMessage = (message: AgentChatMessage) =>
-  message.role === 'user' && !message.kind &&
+  message.role === 'user' && !message.kind && !message.inputUnavailable &&
   !/^(?:你好|您好|嗨|hi|hello|继续|好的?|嗯|ok|谢谢)[！!。.?？\s]*$/i.test(message.content || '')
 
 export function localChatTitle(message: AgentChatMessage) {
@@ -76,7 +86,7 @@ export function restoreChatTitle(session: AgentChatSession) {
     } catch { /* 旧记录可能未保留参数。 */ }
     return
   }
-  if (first?.role !== 'user' || first.kind) return
+  if (first?.role !== 'user' || first.kind || first.inputUnavailable) return
   const text = topicText(first)
   const current = session.title
   if (!session.titleSource && current && current !== '新对话' && current !== text.slice(0, 24) && current !== text.slice(0, 40)

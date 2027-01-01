@@ -123,7 +123,7 @@ const text = computed(() => {
   from { transform: translateX(-110%); }
   to { transform: translateX(320%); }
 }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .watch-progress.is-indeterminate .watch-progress-fill { animation: none; }
 }
 @media (prefers-reduced-transparency: reduce) {

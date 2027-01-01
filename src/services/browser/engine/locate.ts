@@ -1,5 +1,6 @@
 import { SAME_ORIGIN_FRAMES } from '../eval'
 import visibleDom from './visibleDom.inject.js?raw'
+import credentialField from '../../../../src-tauri/src/browser_credential_field.js?raw'
 import { locatorScriptArg, normalizeLocator, type ActReason, type BrowserLocator } from './types'
 
 /** 可再探：节点还没好。ambiguous / disabled / invalid 立刻失败。 */
@@ -66,12 +67,13 @@ export const BOX_OF_PAGE = `function boxOf(el){
 }`
 
 export const LOCATE_HELPERS = `function __zeCompact(s){ return String(s || '').replace(/\\s+/g, ''); }
+const __zeCredentialField = ${credentialField};
 function __zeLabel(el){
   if (!el) return '';
   var t = '';
   try { t = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || ''; } catch (e) {}
   t = String(t || '').replace(/\\s+/g, ' ').trim();
-  if (String(el.type || '').toLowerCase() === 'password') return t || el.getAttribute('placeholder') || '密码';
+  if (__zeCredentialField(el, 'snapshot')) return t || el.getAttribute('placeholder') || (el.type === 'password' ? '密码' : '输入框');
   if (t && t.length <= 40) return t;
   try { t = String(el.innerText || el.textContent || el.value || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim(); } catch (e2) { t = ''; }
   return t.slice(0, 80);
@@ -161,6 +163,7 @@ function __zeRoleOf(el){
     if (type === 'submit' || type === 'button') return 'button';
     if (type === 'checkbox') return 'checkbox';
     if (type === 'radio') return 'radio';
+    if (type === 'search') return 'searchbox';
     return 'textbox';
   }
   if (tag === 'textarea') return 'textbox';

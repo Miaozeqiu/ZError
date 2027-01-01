@@ -1,5 +1,6 @@
 //! API references are resolved only in native request headers, for their bound origin.
 //! Redirects are disabled and reflected keys are filtered before returning response bytes.
+use crate::secret_vault::{reference_at_start, SECRET_PREFIX};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
@@ -49,10 +50,15 @@ impl ResponseFilter {
     }
     fn push(&mut self, bytes: &[u8], end: bool) -> Vec<u8> {
         self.pending.extend_from_slice(bytes);
+        let (output, consumed) = self.filter(&self.pending, end);
+        self.pending.drain(..consumed);
+        output
+    }
+    fn filter(&self, bytes: &[u8], end: bool) -> (Vec<u8>, usize) {
         let mut offset = 0;
         let mut output = Vec::new();
-        while offset < self.pending.len() {
-            let rest = &self.pending[offset..];
+        while offset < bytes.len() {
+            let rest = &bytes[offset..];
             if !end
                 && self
                     .replacements
@@ -73,19 +79,32 @@ impl ResponseFilter {
                 offset += 1;
             }
         }
-        self.pending.drain(..offset);
-        output
+        (output, offset)
     }
     fn header(&self, value: &str) -> String {
-        self.replacements
-            .iter()
-            .fold(value.to_string(), |result, (key, reference)| {
-                result.replace(
-                    std::str::from_utf8(key).unwrap(),
-                    std::str::from_utf8(reference).unwrap(),
-                )
-            })
+        String::from_utf8(self.filter(value.as_bytes(), true).0).unwrap_or_default()
     }
+}
+
+// Scan the caller's header once. A resolved value is opaque, including when
+// it contains text which resembles another handle in the original header.
+fn expand_header(
+    mut input: &str,
+    filter: &mut ResponseFilter,
+    mut resolve: impl FnMut(&str) -> Result<Zeroizing<String>, String>,
+) -> Result<Zeroizing<String>, String> {
+    let mut out = Zeroizing::new(String::with_capacity(input.len()));
+    while let Some(start) = input.find(SECRET_PREFIX) {
+        out.push_str(&input[..start]);
+        input = &input[start..];
+        let reference = reference_at_start(input).ok_or("请求头中的凭据引用不完整")?;
+        let secret = resolve(reference)?;
+        filter.add(&secret, reference);
+        out.push_str(&secret);
+        input = &input[reference.len()..];
+    }
+    out.push_str(input);
+    Ok(out)
 }
 
 #[tauri::command]
@@ -104,21 +123,22 @@ pub async fn secure_http_request(
         ready.await.map_err(|_| "请求已取消")?;
         let mut actual = reqwest::header::HeaderMap::new();
         let mut filter = ResponseFilter::default();
-        let re = regex::Regex::new(r"\{\{secret:[^{}]+\}\}").unwrap();
-        if re.is_match(&url) {
+        if url.contains(SECRET_PREFIX) {
             return Err("请求地址不能包含敏感变量；正文中的变量保持原样".to_string());
         }
         for (name, value) in headers {
-            let mut output = Zeroizing::new(value.clone());
-            for reference in re.find_iter(&value) {
-                let secret = crate::secret_vault::resolve(reference.as_str(), "api", &url)?;
-                filter.add(&secret, reference.as_str());
-                *output = output.replace(reference.as_str(), secret.as_str());
+            let output = expand_header(&value, &mut filter, |reference| {
+                crate::secret_vault::resolve(reference, "api", &url)
+            })?;
+            let mut header =
+                reqwest::header::HeaderValue::from_str(&output).map_err(|_| "请求头值无效")?;
+            if value.contains(SECRET_PREFIX) {
+                header.set_sensitive(true);
             }
             actual.insert(
                 reqwest::header::HeaderName::from_bytes(name.as_bytes())
                     .map_err(|_| "请求头名称无效")?,
-                reqwest::header::HeaderValue::from_str(&output).map_err(|_| "请求头值无效")?,
+                header,
             );
         }
         let client = CLIENT
@@ -228,6 +248,33 @@ pub fn secure_http_cancel(webview: tauri::Webview, request_id: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_expands_original_header_handles_once() {
+        let mut filter = ResponseFilter::default();
+        let mut seen = Vec::new();
+        let value = expand_header(
+            "Bearer {{secret:a}} :: {{secret:b}}{{secret:b}}",
+            &mut filter,
+            |reference| {
+                seen.push(reference.to_owned());
+                Ok(Zeroizing::new(match reference {
+                    "{{secret:a}}" => "literal{{secret:b}}".into(),
+                    "{{secret:b}}" => "value-b".into(),
+                    _ => panic!("unexpected reference"),
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            value.as_str(),
+            "Bearer literal{{secret:b}} :: value-bvalue-b"
+        );
+        assert_eq!(seen, ["{{secret:a}}", "{{secret:b}}", "{{secret:b}}"]);
+        for bad in ["{{secret:}}", "{{secret:bad", "{{secret:pre{{secret:b}}"] {
+            assert!(expand_header(bad, &mut filter, |_| panic!("malformed handle")).is_err());
+        }
+    }
     #[test]
     fn reflected_keys_are_hidden_across_every_chunk_boundary_without_corrupting_unicode() {
         let key = "test-中文-secret";
@@ -243,6 +290,18 @@ mod tests {
                 input.replace(key, "{{secret:api/key}}")
             );
         }
+    }
+    #[test]
+    fn headers_use_one_pass_and_do_not_consume_partial_response_bytes() {
+        let mut filter = ResponseFilter::default();
+        filter.add("longer-secret", "{{secret:api/key}}");
+        filter.add("secret", "{{secret:api/other}}");
+        assert!(filter.push(b"longer-", false).is_empty());
+        assert_eq!(
+            filter.header("longer-secret secret"),
+            "{{secret:api/key}} {{secret:api/other}}"
+        );
+        assert_eq!(filter.push(b"secret", true), b"{{secret:api/key}}");
     }
     #[test]
     fn escaped_keys_and_headers_are_filtered_and_partial_nonmatches_are_preserved() {

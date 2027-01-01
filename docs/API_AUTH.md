@@ -1,6 +1,7 @@
 # 用户登录与账号接口
 
-题库登录走 **zzx**（`https://app.zaizhexue.top`，也可用 `https://api-org.zerror.cc`）。  
+桌面客户端使用 `https://backend.zerrorai.com` 登录并获取账号信息。
+
 校园题库（`https://campuses.zerror.cc`）不单独登录，复用这里下发的 Token。
 
 实现：`zzx/routes/auth.py`、`zzx/routes/wechat.py`、`zzx/routes/qq.py`、`zzx/routes/user.py`。  
@@ -234,12 +235,13 @@ Header：`Authorization: Bearer <token>`
 
 ## 5. 前端怎么接
 
-题库站 `tiku.zerror.cc` 的登录页：
+桌面客户端的微信登录流程
 
-1. `POST https://app.zaizhexue.top/trigger_login`
+1. `POST https://backend.zerrorai.com/trigger_login`
 2. 展示验证码，引导关注公众号并发送
-3. 每秒 `POST /polling`，直到 `logged_in: true`
-4. `localStorage.token = user.token`
-5. 之后所有需登录接口带 `Authorization: Bearer ${token}`
+3. 使用同一域名立即 `POST /polling`，未确认时每隔 1 秒用原码重试。连续 3 次收到 `IP mismatch` 或验证码满 5 分钟时，停止轮询并提示手动重新获取。
+4. 收到 `logged_in: true` 后由桌面端保存登录会话。之后所有需登录接口带 `Authorization: Bearer ${token}`。
+
+题库站 `tiku.zerror.cc` 的网页端在登录成功后使用 `localStorage.token = user.token` 保存令牌。
 
 QQ：授权拿 `access_token` → `/api/qq/login`；若 `NEED_BINDING` 再走验证码 + `/api/qq/bind-register`。

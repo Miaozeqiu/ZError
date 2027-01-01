@@ -16,7 +16,7 @@ import RechargeDialog from '../../src/components/ui/RechargeDialog.vue'
 
 let app: App, root: HTMLElement
 const pending = { out_trade_no: 'ZEDA' + 'a'.repeat(28), status: 'pending', product_name: '2000', amount: 4.8, api_count: 2000,
-  pay_link: 'https://app.zaizhexue.top/api/payment/desktop/checkout/ZEDA' + 'a'.repeat(28) }
+  pay_link: 'https://backend.zerrorai.com/api/payment/desktop/checkout/ZEDA' + 'a'.repeat(28) }
 async function flush() { for (let i = 0; i < 5; i++) { await Promise.resolve(); await nextTick() } }
 async function mount() { app = createApp({ render: () => h(RechargeDialog, { onClose: state.close }) }); app.mount(root); await flush() }
 const button = () => document.querySelector<HTMLButtonElement>('.recharge-footer .btn-confirm')!

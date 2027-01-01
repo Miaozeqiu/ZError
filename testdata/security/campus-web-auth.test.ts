@@ -3,9 +3,8 @@ import { runInNewContext } from 'node:vm'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const remote = vi.hoisted(() => ({ json: vi.fn(), invoke: vi.fn() }))
-vi.mock('../../src/services/app/remoteHttp', () => ({
-  AUTH_API_BASE: 'https://app.zaizhexue.top',
-  RemoteApiError: class extends Error {},
+vi.mock('../../src/services/app/remoteHttp', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/services/app/remoteHttp')>(),
   readStoredAuthToken: () => '',
   rememberAuthToken: vi.fn(),
   remoteJson: remote.json,
@@ -33,7 +32,7 @@ it('verifies the proposed token before publishing or persisting the desktop sess
   const auth = await import('../../src/services/app/auth')
   remote.json.mockResolvedValue({ id: 7, nickname: '测试用户' })
   await auth.acceptCampusWebSession('web-token', auth.authRevision.value, () => true)
-  expect(remote.json).toHaveBeenCalledWith('https://app.zaizhexue.top/api/user/info', {
+  expect(remote.json).toHaveBeenCalledWith('https://backend.zerrorai.com/api/user/info', {
     headers: { Authorization: 'Bearer web-token' },
   }, false)
   expect(auth.authToken.value).toBe('web-token')

@@ -291,7 +291,7 @@ form button:disabled { opacity: .45; cursor: default; }
   button:enabled:hover:not([aria-current], .correct, .wrong) { background: var(--line); color: var(--text-primary); }
   .quiz-number:is(.correct, .wrong):hover:not([aria-current]) { box-shadow: inset 0 0 0 1px var(--status); }
 }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .quiz-sheet-enter-active { transition: opacity 135ms ease-out; }
   .quiz-sheet-leave-active { transition: opacity 90ms ease-out; pointer-events: none; }
   .quiz-sheet-enter-from, .quiz-sheet-leave-to { opacity: 0; }

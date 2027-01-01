@@ -17,7 +17,7 @@ vi.mock('../../src/services/agent/chat', async () => {
   state.chat = ref({ messages: [{ id: 'reply', role: 'assistant', content: 'First paragraph', status: 'done', steps: [] }] })
   state.id = ref('one')
   state.modelRequests = reactive(new Map())
-  return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: () => [], isFileAttachment: () => false, isImageAttachment: () => false }
+  return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: (text: string) => [{ type: 'text', text }], isFileAttachment: () => false, isImageAttachment: () => false }
 })
 vi.mock('../../src/views/agentChat/useAgentChatPanes', async () => ({
   campusPaperStepId: (id: number) => 'campus-paper:' + id, openCampusPaper: vi.fn(),
@@ -46,6 +46,7 @@ let pinned = true
 const quote = vi.fn()
 const ask = vi.fn()
 const openModel = vi.fn()
+const resume = vi.fn()
 const pointer = (target: Element) => {
   const event = new MouseEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })
   target.dispatchEvent(event)
@@ -65,7 +66,7 @@ beforeEach(async () => {
   pinned = true
   root = document.createElement('div'); document.body.append(root)
   app = createApp({ render: () => h(AgentChatThread, {
-    showFeatureCards: false, fileManagerLabel: '文件', onQuote: quote, onAsk: ask, onOpenModel: openModel,
+    showFeatureCards: false, fileManagerLabel: '文件', onQuote: quote, onAsk: ask, onOpenModel: openModel, onResume: resume,
     'onUpdate:pinned': (value: boolean) => { pinned = value },
   }) })
   app.mount(root)
@@ -179,6 +180,21 @@ describe('发送消息的入场动画', () => {
   afterEach(() => {
     if (original) Object.defineProperty(HTMLDivElement.prototype, 'getAnimations', original)
     else Reflect.deleteProperty(HTMLDivElement.prototype, 'getAnimations')
+  })
+
+  it('脱敏进行中不渲染空消息，正文通过检查后才播放一次发送动画', async () => {
+    const [user, assistant] = pair('pending')
+    const ready = Promise.withResolvers<void>()
+    animations.mockReturnValueOnce([{ finished: ready.promise }])
+    state.chat.value.messages.push({ ...user, content: '', inputUnavailable: true }, assistant)
+    await nextTick()
+    expect(root.querySelector('.user-turn')).toBeNull()
+    Object.assign(state.chat.value.messages[0], { inputUnavailable: undefined, content: '已处理' })
+    await nextTick()
+    expect(entering()).toHaveLength(1)
+    expect(entering()[0].textContent).toContain('已处理')
+    ready.resolve()
+    await ready.promise
   })
 
   it('首轮在新建会话的同一帧发出，正文和回复更新不重复播放', async () => {
@@ -710,6 +726,40 @@ it('does not follow expanding panels and only resumes at the bottom after a reve
   closing.resolve()
   await Promise.allSettled([closing.promise])
   expect(resize(650)).toBe(true)
+})
+
+it('keeps a single failure compact, with expandable details and a single resume action', async () => {
+  state.chat.value = { messages: [
+    { id: 'u1', role: 'user', content: '生成一张小猫图片', steps: [] },
+    {
+      id: 'a1', role: 'assistant', status: 'done', taskOutcome: 'blocked', content: '生图请求未成功（HTTP 524）。',
+      steps: [{ id: 's1', name: 'generate_image', kind: 'tool', status: 'failed', label: '图片生成失败', detail: '服务响应超时' }],
+      run: { ...newRun('a1', 1), status: 'blocked', goalMessageId: 'u1' },
+    },
+  ] }
+  await nextTick()
+  const card = root.querySelector<HTMLElement>('.is-failure-card')!
+  expect(card.textContent).toContain('HTTP 524')
+  expect(card.querySelector('.chat-stopped')).toBeNull()
+  card.querySelector<HTMLButtonElement>('button.activity-line')!.click()
+  await nextTick()
+  expect(card.querySelector('.activity-detail')?.textContent).toContain('服务响应超时')
+  card.querySelector<HTMLButtonElement>('.resume-task')!.click()
+  expect(resume).toHaveBeenCalledWith('a1')
+  state.chat.value.messages.push({ id: 'u2', role: 'user', content: '换个问题', steps: [] })
+  await nextTick()
+  expect(root.querySelector('.resume-task')).toBeNull()
+})
+
+it('preserves the full reply layout and counts only pending tasks when blocked', async () => {
+  state.chat.value = { messages: [{
+    id: 'a2', role: 'assistant', status: 'done', taskOutcome: 'blocked', content: '有两张图片未生成。',
+    steps: [{ id: 's1', name: 'generate_image', kind: 'tool', status: 'failed', label: '图片生成失败' }],
+    todos: ['done', 'cancelled', 'pending', 'pending'].map((status, i) => ({ id: String(i), text: '任务', status })),
+  }] }
+  await nextTick()
+  expect(root.querySelector('.is-failure-card')).toBeNull()
+  expect(root.querySelector('.task-footer')?.textContent).toContain('还有 2 项未完成')
 })
 
 it('only uses recorded timing and preserves unmarked historical replies', async () => {

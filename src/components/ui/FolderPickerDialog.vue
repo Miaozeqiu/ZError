@@ -1,15 +1,9 @@
 <template>
   <div v-if="visible" class="dialog-overlay" @click="$emit('cancel')">
     <div class="dialog-panel folder-picker-panel" @click.stop>
-      <div class="dialog-header">
-        <button class="btn-back" @click="$emit('cancel')" title="取消">
-          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-            <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-          </svg>
-        </button>
+      <div class="dialog-header dialog-header--centered">
         <h3 class="dialog-title">选择文件夹</h3>
-        <button class="btn-confirm" :disabled="selectedFolderId === null" @click="handleConfirm">确认</button>
-
+        <DialogCloseButton @click="$emit('cancel')" />
       </div>
       <div class="dialog-body">
         <div class="tree-wrap">
@@ -22,11 +16,17 @@
 
         </div>
       </div>
+      <footer class="dialog-actions">
+        <button type="button" class="account-dialog-cancel" @click="$emit('cancel')">取消</button>
+        <button type="button" class="btn-confirm" :disabled="selectedFolderId === null" @click="handleConfirm">确认</button>
+
+      </footer>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from './DialogCloseButton.vue'
 import { ref, computed, watch } from 'vue'
 import FileTree from '../../views/questions/FileTree.vue'
 import { databaseService } from '../../services/app/database'
@@ -109,6 +109,10 @@ const handleConfirm = () => {
   height: 500px;
   display: flex;
   flex-direction: column;
+}
+
+.dialog-body {
+  flex: 1;
 }
 
 .tree-wrap {

@@ -1,14 +1,9 @@
 <template>
   <div v-if="visible" class="dialog-overlay" @click="handleOverlayClick">
     <div class="dialog-panel update-dialog-panel" @click.stop>
-      <div class="dialog-header">
-        <button class="btn-back" type="button" @click="handleClose" title="关闭">
-          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-            <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-          </svg>
-        </button>
+      <div class="dialog-header dialog-header--centered">
         <h3 class="dialog-title">发现新版本</h3>
-        <button class="btn-confirm" type="button" @click="handleDownload">{{ nativeUpdater ? '更新并重启' : '下载安装包' }}</button>
+        <DialogCloseButton @click="handleClose" />
       </div>
 
       <div class="dialog-body">
@@ -31,6 +26,7 @@
         <div class="secondary-actions">
           <button type="button" class="btn-ghost" @click="handleLater">稍后提醒</button>
           <button type="button" class="btn-ghost" @click="handleWeekLater">一周后提醒</button>
+          <button class="btn-confirm" type="button" @click="handleDownload">{{ nativeUpdater ? '更新并重启' : '下载安装包' }}</button>
         </div>
       </div>
     </div>
@@ -38,6 +34,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from './DialogCloseButton.vue'
 import { computed } from 'vue'
 import type { VersionInfo } from '../../services/app/versionCheck'
 import { VersionCheckService } from '../../services/app/versionCheck'
@@ -204,6 +201,8 @@ const handleDownload = () => {
 
 .secondary-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }

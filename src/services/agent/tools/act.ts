@@ -11,7 +11,10 @@ import { BROWSER_KEY_MODIFIERS, BROWSER_PRESS_KEYS } from '../toolDefs/browserPr
 import { attachActionSnapshot, waitForNavigation } from '../../browser/engine/wait'
 import { scrollRegionScript } from '../../browser/engine/scrollRegions'
 import { hoverScreenshotPoint } from '../../browser/engine/pointer'
-import { hasWrittenLogin, recordLoginFill } from '../../browser/engine/loginFrame'
+import { recordLoginFill } from '../../browser/engine/loginFrame'
+import { protectedScriptHint, protectedScriptPage } from '../browserScriptAccess'
+import { SECRET_PREFIX, siteSecretSlot } from '../../security/secretReference'
+import { hasHiddenCredential } from '../../security/secretRedaction'
 
 export const handleActTools = async (ctx: Record<string, any>): Promise<string | null> => {
   const {
@@ -28,7 +31,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     graphUrlOf,
     callProtocol,
     graphNodeId,
-    browserTaskIntent,
     formatMissRefsHint,
     cssSelectorFromArgs,
     looksLikeCssSelector,
@@ -38,7 +40,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     clickBrowserText,
     observeAfterClick,
     asObject,
-    rememberLoginTyped,
     fillByLocator,
     evaluate,
     inspectEvalScript,
@@ -213,15 +214,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const nth = Number(args.nth) > 0 ? Number(args.nth) : undefined
     const frame = String(args.frame || '').trim() || undefined
     if (!text) return JSON.stringify({ error: '缺少 text' })
-    const nowUrl = await currentUrl(browserId)
-    const shellId = graphNodeId(await graphUrlOf(browserId, nowUrl))
-    if (navigation.isShell(shellId, nowUrl) && /搜索|查找/.test(text)) {
-      if (policy.permissionMode === 'strict') return JSON.stringify({ ok: false, error: navigation.shellHint })
-    }
-    if (navigation.isHomeworkDetour(nowUrl, text) && browserTaskIntent(sessionId) === 'homework') {
-      if (policy.permissionMode === 'strict') return JSON.stringify({ ok: false, error: navigation.homeworkHint })
-    }
-    const from = nowUrl
+    const from = await currentUrl(browserId)
     // DOM 补充控件不一定在 AX 树里。唯一的精确快照命中优先使用原来的节点/frame 身份。
     const compact = (value: string) => String(value || '').replace(/\s+/g, '')
     const refs = typeof listCachedPageRefs === 'function' ? listCachedPageRefs(browserId) : []
@@ -262,10 +255,16 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
   if (name === 'browser_type') {
     const ref = String(args.ref || '').trim()
     const selector = String(args.selector || '').trim()
-    const secret = String(args.secret_ref || '')
+    const secret = args.secret_ref
+    const slot = siteSecretSlot(secret)
+    if (secret !== undefined && (!slot || slot.site.startsWith('pending-'))) {
+      return JSON.stringify({ ok: false, dispatched: false, error: 'secret_ref 只接受已关联网站的账号或密码引用。请使用 browser_request_credentials。' })
+    }
     if (secret && args.text !== undefined) return JSON.stringify({ ok: false, error: 'text 与 secret_ref 不能同时填写' })
     const text = String(args.text ?? '')
-    if (!secret && /\{\{secret:/.test(text)) return JSON.stringify({ ok: false, error: '敏感变量必须放在 secret_ref，不能当作普通文字填写。' })
+    if (!secret && (text.includes(SECRET_PREFIX) || hasHiddenCredential(text))) {
+      return JSON.stringify({ ok: false, dispatched: false, error: '凭据或隐藏提示不能当作普通文字填写。请通过 browser_request_credentials 获取本站 secret_ref。' })
+    }
     const nowUrl = await currentUrl(browserId)
     const onSpaceShell = navigation.isShell(graphNodeId(await graphUrlOf(browserId, nowUrl)), nowUrl)
     if (onSpaceShell && policy.permissionMode === 'strict') {
@@ -277,7 +276,7 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const missHint = () => frame ? '请重新核对目标子框与其中的输入框，不要改填顶层同名输入框。' : formatMissRefsHint(browserId, 'fill')
     const runFill = async (locator: BrowserLocator) => {
       if (locator.login) {
-        if (!secret || locator.login.action === 'submit' || frame || nth || selector) {
+        if (!slot || slot.field !== locator.login.action || frame || nth || selector) {
           return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid', error: '内嵌登录只接受当前字段 ref 和对应的 secret_ref。' })
         }
         const result = await callProtocol(browserId, 'login_frame', { ...locator.login, secret_ref: secret })
@@ -290,9 +289,8 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
       const target = { ...locator, nth: locator.nth ?? nth, frame: locator.frame ?? frame }
       if (secret) return JSON.stringify(await callProtocol(browserId, 'fill_secret', { locator: target, secret_ref: secret }))
       const written = await fillByLocator(browserId, target, text)
-      if (written.ok) rememberLoginTyped(nowUrl, `${locator.value} ${locator.name || ''}`, text)
-      const result = JSON.parse(typedResult(written, text, undefined, missHint()))
-      if (result.ok && result.filled && (locator.role === 'searchbox' || /搜索|查找|检索|\bsearch\b/i.test(locator.name || ''))) {
+      const result = JSON.parse(typedResult(written, text, missHint()))
+      if (result.ok && result.filled && locator.role === 'searchbox') {
         result.searchField = true
         result.hint = '已填入搜索词，尚未按回车。若要搜索且输入框仍有焦点，可用 browser_press(key="Enter")。'
       }
@@ -339,10 +337,9 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     // Validation runs before native dispatch. Returning an explicit rejection
     // lets the run journal distinguish it from a lost execution receipt.
     const reject = (error: string, hint?: string) => JSON.stringify({ ok: false, reason: 'invalid', error, hint })
-    const protectedPage = cachedPageSnap(browserId)
-    if (hasWrittenLogin(browserId) || (protectedPage?.protectedSnapshot && protectedPage.url === await currentUrl(browserId))) {
+    if (await protectedScriptPage(browserId, () => currentUrl(browserId))) {
       return JSON.stringify({ ok: false, dispatched: false, reason: 'invalid',
-        error: '当前登录页受保护，未执行脚本。', hint: '用 browser_get_page 核对当前页面。遇验证或错误请停止。' })
+        error: protectedScriptHint, hint: '遇验证或错误请停止。' })
     }
     const script = String(args.script || '').trim()
     if (!script) return reject('缺少 script')
@@ -352,9 +349,6 @@ export const handleActTools = async (ctx: Record<string, any>): Promise<string |
     const blocked = inspectEvalScript(script, role === 'explore' ? 'read' : loop.evalPolicy)
     if (blocked) {
       return reject(blocked, loop.recipe)
-    }
-    if (/\.src\s*=/.test(script) && navigation.isCourseListUrl(script)) {
-      return reject('使用本站课程列表工具，不要改 iframe src。')
     }
     const frame = String(args.frame || '').trim()
     const frameId = String(args.frameId || '').trim()

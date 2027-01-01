@@ -1,4 +1,5 @@
 import { setCheckedByLocator } from '../../browser/engine/act'
+import { ApprovalAbortedError } from '../core/run'
 import { resolveRefLocator } from '../../browser/engine/refs'
 import type { BrowserLocator } from '../../browser/engine/types'
 
@@ -39,6 +40,8 @@ export const handleCheckTool = async (
         return { ok: false, results, error: `第 ${index + 1} 项未确认成功，后续控件未操作；重新读取页面确认状态` }
       }
     } catch (error) {
+      // Cancelling a later confirmation must not clear earlier changes in this batch.
+      if (error instanceof ApprovalAbortedError && noneDispatched()) throw error
       results.push({ index: index + 1, ok: false, error: String(error) })
       return { ok: false, results, error: `第 ${index + 1} 项执行中断，后续控件未操作；请先确认当前状态` }
     }

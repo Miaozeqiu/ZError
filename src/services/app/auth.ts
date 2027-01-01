@@ -213,10 +213,10 @@ export async function logoutAuth() {
   clearAuthSession()
 }
 
-export async function triggerWechatLogin() {
+export async function triggerWechatLogin(signal?: AbortSignal) {
   const data = await remoteJson<{ verification_code?: string }>(
     `${AUTH_API_BASE}/trigger_login`,
-    { method: 'POST', body: '{}' },
+    { method: 'POST', body: '{}', signal },
     false,
   )
   const code = String(data?.verification_code || '').trim()
@@ -224,15 +224,18 @@ export async function triggerWechatLogin() {
   return code
 }
 
-export async function pollWechatLogin(verificationCode: string) {
+export async function pollWechatLogin(verificationCode: string, signal?: AbortSignal) {
   const data = await remoteJson<any>(
     `${AUTH_API_BASE}/polling`,
     {
       method: 'POST',
       body: JSON.stringify({ verification_code: verificationCode }),
+      signal,
     },
     false,
   )
+  // 关闭弹窗后，即使底层请求迟到也不能写入旧的登录状态。
+  signal?.throwIfAborted()
   if (data?.error) {
     throw new Error(String(data.error))
   }

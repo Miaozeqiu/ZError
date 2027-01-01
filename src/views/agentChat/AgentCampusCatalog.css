@@ -268,11 +268,13 @@ button:focus-visible, select:focus-visible {
   button:enabled:hover, .catalog-filters select:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  button:not(:focus-visible) { transition: transform 120ms var(--disclosure-feedback, ease-out); }
-  button:enabled:active:not(:focus-visible) { transform: scale(.985); }
-  .catalog-skeleton, .catalog-row[aria-busy="true"] .chat-pane-icon {
-    animation: catalog-pulse 1.5s ease-in-out infinite;
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
+    button:not(:focus-visible) { transition: transform 120ms var(--disclosure-feedback, ease-out); }
+    button:enabled:active:not(:focus-visible) { transform: scale(.985); }
+    .catalog-skeleton, .catalog-row[aria-busy="true"] .chat-pane-icon {
+      animation: catalog-pulse 1.5s ease-in-out infinite;
+    }
   }
 }
 

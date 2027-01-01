@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-const script = readFileSync('src-tauri/src/app_browser/document_script.js', 'utf8')
+const documentScript = readFileSync('src-tauri/src/app_browser/document_script.js', 'utf8')
+const credentialField = readFileSync('src-tauri/src/browser_credential_field.js', 'utf8')
+const script = `((credentialField) => ${documentScript})(${credentialField})`
 const run = (args: object, expected: object = { url: location.href }) => window.eval(`(${script})(${JSON.stringify(expected)},${JSON.stringify(args)})`)
 beforeEach(() => {
   document.body.innerHTML = '<input id="account" value="private-account"><input id="password" type="password" value="private-password"><input id="captcha"><video id="video"></video><button id="next">Next</button>'
@@ -168,6 +170,22 @@ describe('原生固定文档脚本', () => {
     document.querySelector('#answer')!.setAttribute('data-zerror-private', 'true')
     expect(run({ action: 'value', selector: '#answer' })).toMatchObject({ ok: false })
   })
+  it.each(['username', 'current-password', 'new-password', 'one-time-code', 'cc-number'])(
+    '适配包读取、比较和写入均尊重 %s 的原生用途', purpose => {
+      document.body.innerHTML = `<input id="target" autocomplete="section-a ${purpose}" value="private-example">`
+      const args = { selector: '#target', text: 'private-example' }
+      for (const action of ['value', 'compare']) {
+        expect(run({ ...args, action })).toMatchObject({ ok: false, reason: 'private_input' })
+      }
+      const result = run({ ...args, action: 'fill', text: 'new-value' })
+      if (purpose === 'one-time-code') expect(result).toMatchObject({ ok: true, filled: true })
+      else {
+        expect(result).toMatchObject({ ok: false, dispatched: false, reason: 'private_input' })
+        expect(document.querySelector<HTMLInputElement>('#target')!.value).toBe('private-example')
+      }
+    },
+  )
+
   it('读取不会返回输入框的值，普通填写不能操作密码或受保护账号', () => {
     const read = run({ action: 'query', selector: 'input', limit: 40 })
     expect(JSON.stringify(read)).not.toContain('private-account')

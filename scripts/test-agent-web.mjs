@@ -93,7 +93,7 @@ async function exercise(group) {
     let previousRun
     for (const [index, turn] of scenarioRun.turns.entries()) {
       const started = Date.now()
-      const job = await call('agent.run', { sessionId: id, text: turn.text })
+      const job = await call('agent.run', { sessionId: id, text: turn.text, includePage: turn.includePage })
       if (!job.accepted || job.id !== id || !job.messageId) throw Error('任务未启动')
       task = { id, messageId: job.messageId }
       owned.add(job.messageId)

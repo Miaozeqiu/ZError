@@ -3,6 +3,8 @@ import type { AgentChatSession } from '../../src/services/agent/chatTypes'
 const f = vi.hoisted(() => ({ current: undefined as AgentChatSession | undefined, send: vi.fn(), patch: vi.fn(), aborts: new Map(), selected: vi.fn() }))
 vi.mock('../../src/services/agent/chatStore', () => ({ chatStoreReady: Promise.resolve(), liveSession: () => f.current, chatAborts: f.aborts, patchMessage: f.patch }))
 vi.mock('../../src/services/model/configManager', () => ({ modelConfigManager: { ready: Promise.resolve(), getSelectedAgentModel: f.selected } }))
+vi.mock('../../src/services/browser/appBrowser', () => ({ peekAppBrowserUrl: () => 'https://example.test/board' }))
+vi.mock('../../src/services/browser/control', () => ({ browserControlRevision: () => 3, userControlsBrowser: () => false }))
 vi.mock('../../src/services/agent/chatLoop', () => ({ sendChatMessage: f.send }))
 vi.mock('../../src/services/security/secureStore', () => ({ redactNative: async () => 'redacted failure' }))
 import { agentHandlers } from '../../src/services/cli/handlers/agent'
@@ -20,6 +22,31 @@ describe('Agent acceptance uses a durable message identity', () => {
     f.current!.messages.push({ id: 'successor', role: 'assistant', content: '', status: 'streaming', steps: [] })
     reject(new Error('raw error'))
     await vi.waitFor(() => expect(f.patch).toHaveBeenCalledWith('s', accepted.messageId, { status: 'failed', error: 'redacted failure' }))
+  })
+  it('binds continuation to the supplied session and exact message without interpreting the text', async () => {
+    const task = { text: '只核对前两项', resumeFrom: 'interrupted' }
+    await expect(agentHandlers['agent.run'](task, context)).rejects.toThrow('sessionId')
+    expect(f.send).not.toHaveBeenCalled()
+    f.send.mockImplementation(async (_text, _files, options) => {
+      f.current!.messages.push({ id: options.assistantId, role: 'assistant', content: '', status: 'done', steps: [] })
+    })
+    await agentHandlers['agent.run']({ ...task, sessionId: 's' }, context)
+    expect(f.send.mock.calls[0][2]).toMatchObject({ sessionId: 's', resumeFrom: 'interrupted' })
+  })
+  it('requires an explicit session and browser for one-shot page attachment', async () => {
+    const task = { text: '当前页面有什么？', includePage: true }
+    await expect(agentHandlers['agent.run'](task, context)).rejects.toThrow('sessionId')
+    await expect(agentHandlers['agent.run']({ ...task, sessionId: 's' }, context)).rejects.toThrow('无法附加当前网页')
+    expect(f.send).not.toHaveBeenCalled()
+    f.current!.browserId = 'tab'
+    f.send.mockImplementation(async (_text, _files, options) => {
+      f.current!.messages.push({ id: options.assistantId, role: 'assistant', content: '', status: 'done', steps: [] })
+    })
+    for (const includePage of [true, false, undefined]) {
+      await agentHandlers['agent.run']({ ...task, sessionId: 's', includePage }, context)
+      expect(f.send.mock.calls.at(-1)?.[2].openingPage).toEqual(includePage
+        ? { id: 'tab', url: 'https://example.test/board', revision: 3 } : undefined)
+    }
   })
   it('does not accept a task if the shared chat entry did not create its message', async () => {
     f.send.mockResolvedValue(undefined)

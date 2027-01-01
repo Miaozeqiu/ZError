@@ -110,7 +110,7 @@ button:focus-visible { outline: 2px solid var(--border-focus); }
 .branch.open { grid-template-rows: 1fr; opacity: 1; }
 .expanded svg { transform: rotate(90deg); }
 
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .branch { transition: grid-template-rows 200ms ease-out, opacity 140ms ease-out; }
   .entry svg { transition: transform 200ms ease-out; }
 }

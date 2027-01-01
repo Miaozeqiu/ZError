@@ -34,6 +34,7 @@ export function useModelSettings() {
     window.addEventListener('resize', platform.closePlatformProtocolDropdown)
 
     icons.loadPlatformIcons()
+    void config.syncRemotePlatforms()
     icons.loadRemoteModelIconMappings()
   })
 
@@ -67,6 +68,11 @@ export function useModelSettings() {
     scroll.updatePlatformScrollbarThumb()
   }, { flush: 'post' })
   onMounted(scroll.updatePlatformScrollbarThumb)
+  watch(state.selectedCategory, () => {
+    state.imageSelectionError.value = ''
+    platform.hideModelMenu()
+    scroll.updateScrollbarThumb()
+  }, { flush: 'post' })
 
   watch(() => modelConfig.platforms.length, async () => {
     await nextTick()

@@ -6,9 +6,7 @@
   >
     <div class="dialog-header">
       <h3 :id="`${formId}-title`" class="dialog-title">{{ title }}</h3>
-      <button class="dialog-close" type="button" aria-label="关闭" title="关闭" @click="$emit('close')">
-        <Icon icon="lucide:x" width="18" height="18" aria-hidden="true" />
-      </button>
+      <DialogCloseButton @click="$emit('close')" />
     </div>
     <slot />
     <div class="model-config-footer">
@@ -24,8 +22,7 @@
 </template>
 
 <script setup lang="ts">
-import { Icon } from '@iconify/vue/offline'
-import '../../../utils/ui/agentIcons'
+import DialogCloseButton from '../../../components/ui/DialogCloseButton.vue'
 
 defineProps<{
   formId: string

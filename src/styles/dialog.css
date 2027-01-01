@@ -21,8 +21,11 @@
 
 /* --- 弹窗容器 --- */
 .dialog-panel {
+  --dialog-border-width: 1px;
+  --close-inset: 16px;
+  --close-size: 32px;
   background: var(--platform-config-dialog-bg);
-  border: 1px solid var(--platform-config-dialog-border);
+  border: var(--dialog-border-width) solid var(--platform-config-dialog-border);
   border-radius: 16px;
   width: 90%;
   max-width: 600px;
@@ -32,6 +35,11 @@
   transform-origin: center center;
   backface-visibility: hidden;
   animation: popup-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+/* 从外边缘到关闭按钮圆心的距离，也是面板的圆角半径。 */
+.dialog-panel:has(> .dialog-close, > .dialog-header > .dialog-close) {
+  border-radius: calc(var(--dialog-border-width) + var(--close-inset) + var(--close-size) / 2);
 }
 
 /* --- 弹窗头部 --- */
@@ -74,50 +82,40 @@
   display: none !important;
 }
 
-/* --- 关闭按钮 --- */
-.dialog-close {
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 4px;
-  color: var(--platform-config-dialog-close-text);
-  border-radius: 4px;
-  transition: all 0.2s ease;
+/* 标题独立居中，关闭按钮不参与标题宽度分配。 */
+.dialog-header--centered {
+  flex: none;
+  display: grid;
+  grid-template-columns: var(--close-size) minmax(0, 1fr) var(--close-size);
+  padding: var(--close-inset) var(--close-inset) 12px;
 }
 
-.dialog-close:hover {
-  background: var(--platform-config-dialog-close-hover-bg);
-  color: var(--platform-config-dialog-close-hover-text);
+.dialog-header--centered::after {
+  content: none;
 }
 
-/* --- 返回按钮 --- */
-.btn-back {
-  width: 32px;
-  height: 32px;
-  border: none;
-  background: none;
-  color: #979797;
+.dialog-header--centered > :first-child {
+  grid-column: 2;
+  justify-self: center;
+  text-align: center;
+}
+
+.dialog-header--centered + .dialog-body {
+  padding-top: 0;
+}
+
+.dialog-panel:has(> .dialog-actions) {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: color 0.15s ease;
-  flex-shrink: 0;
-  line-height: 0;
-  padding: 0;
+  flex-direction: column;
 }
 
-.btn-back:hover {
-  color: var(--platform-config-dialog-title-text, #2d3748);
-  background: var(--platform-config-toggle-button-hover-bg);
-  border-color: var(--platform-config-toggle-button-hover-border);
-}
-
-.btn-back svg {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  display: block;
+.dialog-actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 24px 18px;
 }
 
 /* --- 确认按钮 --- */
@@ -140,10 +138,7 @@
 
 /* 平台与模型配置弹窗 */
 .model-config-panel {
-  --config-button-size: 32px;
-  --close-inset: 16px;
-  /* 外圆角与关闭按钮同心，计入面板的 1px 边框。 */
-  border-radius: calc(1px + var(--close-inset) + var(--config-button-size) / 2);
+  --config-button-size: var(--close-size);
   display: flex;
   flex-direction: column;
   width: 92vw;
@@ -159,7 +154,6 @@
   gap: 12px;
 }
 
-.model-config-panel .dialog-close,
 .model-config-footer button {
   box-sizing: border-box;
   display: inline-flex;
@@ -170,39 +164,22 @@
   line-height: 20px;
 }
 
-.model-config-panel .dialog-close {
-  flex: none;
-  width: var(--config-button-size);
-  height: var(--config-button-size);
-  padding: 0;
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-primary) 7%, var(--platform-config-dialog-bg));
-}
-
-.model-config-panel .dialog-close:hover {
-  background: color-mix(in srgb, var(--text-primary) 13%, var(--platform-config-dialog-bg));
-}
-
-.model-config-panel .dialog-close:focus-visible,
 .model-config-footer button:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .model-config-panel .dialog-close,
+:where(html[data-motion="on"]) {
   .model-config-footer button {
     transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 100ms ease;
   }
 
-  .model-config-panel .dialog-close:active,
   .model-config-footer button:enabled:active {
     transform: scale(0.96);
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .model-config-panel .dialog-close,
+:where(html[data-motion="reduced"]) {
   .model-config-footer button {
     transition: none;
   }
@@ -244,7 +221,7 @@
 @media (hover: hover) and (pointer: fine) {
   .account-dialog-cancel:hover { background: color-mix(in srgb, var(--text-primary) 15%, var(--platform-config-dialog-bg)); }
 }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .account-dialog-cancel { transition: none; }
 }
 
@@ -618,7 +595,7 @@
   animation: popup-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1) reverse both;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .dialog-overlay.dialog-overlay--vue.dialog-fade-enter-active,
   .dialog-overlay.dialog-overlay--vue.dialog-fade-leave-active,
   .dialog-overlay.dialog-overlay--vue.dialog-fade-enter-active .dialog-panel,

@@ -44,7 +44,6 @@ const mockCtx = (name: string) => {
     SPACE_HINT: '空间',
     COURSE_HW_HINT: '',
     siteGraphNodeForUrl: () => null,
-    browserTaskIntent: () => '',
     pageHostOf: () => 'example.com',
     pageHostMatches: () => true,
   }
@@ -62,7 +61,10 @@ const mockCtx = (name: string) => {
 describe('浏览器工具都能分发', () => {
   it('快照工具的使用说明只推荐已声明的参数', () => {
     const def = BROWSER_PRIMITIVE_TOOLS.find(t => t.function.name === 'browser_get_page')!.function
-    expect(def.parameters.properties).toEqual({})
+    expect(def.parameters.properties).toEqual({
+      account_goal: { type: 'string', enum: ['logout', 'login_then_logout'], description: expect.any(String) },
+    })
+    expect(def.parameters.required || []).toEqual([])
     expect(def.description).not.toMatch(/frame 可填/)
   })
 

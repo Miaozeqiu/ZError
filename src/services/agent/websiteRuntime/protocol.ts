@@ -1,5 +1,4 @@
-import type { ToolDefinition } from '../core/tools'
-import { validateToolCall } from '../core/tools'
+import { validateSchemaValue, type ToolDefinition } from '../core/tools'
 
 export const WEBSITE_HOST_API = 2
 export const WEBSITE_TOOL_TIMEOUT_MS = 120_000
@@ -149,7 +148,6 @@ export async function verifyWebsiteRuntime(runtime: WebsiteRuntimePackage) {
 export function validateWebsiteValue(value: unknown, schema: Record<string, unknown>, label: string) {
   const serialized = JSON.stringify(value)
   if (serialized === undefined || new TextEncoder().encode(serialized).length > 128 * 1024) throw new Error(`${label}超出大小限制`)
-  const name = 'validate_website_value'
-  const error = validateToolCall([{ type: 'function', function: { name, parameters: schema } }], { name, arguments: serialized })
+  const error = validateSchemaValue(JSON.parse(serialized), schema)
   if (error) throw new Error(`${label}无效：${error}`)
 }

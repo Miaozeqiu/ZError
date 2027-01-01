@@ -7,7 +7,6 @@ import {
   listAppBrowsers,
   peekAppBrowserUrl,
 } from '../browser/appBrowser'
-import { freshTextOnlyPage } from '../browser/engine/pageSnap'
 import { siteGraphAgentSnap } from '../browser/siteGraph'
 import { hasUsableVisionModel, modelConfigManager, modelHasVision } from '../model/config'
 import { estimateImageTokens } from '../model/imageBudget'
@@ -17,7 +16,7 @@ import { redactObject } from '../security/secretRedaction'
 import { runTextModel } from '../model/runner'
 import { runStudyProgressEvaluation } from '../study/progressAgent'
 import { describeActivity } from './activity'
-import { displaySiteName, shouldAttachLiveRefs } from './browserLoop'
+import { displaySiteName } from './browserLoop'
 import type { AgentChatMessage } from './chatTypes'
 import {
   dropStep,
@@ -43,33 +42,6 @@ import { isWebsiteHostCommand } from './websiteRuntime/protocol'
 import { resolveSitePackForUrl } from './sitePack'
 import { siteAccountsPrompt } from './siteAccounts'
 import { websiteDomains, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
-
-export const loadLiveExploreRefs = async (browserId: string, url: string) => {
-  if (!browserId || !shouldAttachLiveRefs(url)) return null
-  const { userControlsBrowser } = await import('../browser/control')
-  const owner = sessions.value.find(session => session.browserId === browserId || session.browserIds?.includes(browserId))
-  if (owner && userControlsBrowser(owner.id)) return null
-  const { isEvalActBusy } = await import('../browser/eval')
-  const { listCachedPageRefs } = await import('../browser/engine')
-  // 模型刚从 get_state / get_page 拿到的 e3 必须还能点到同一个元素。
-  // 每轮再拍一次 CDP 会重编号，点「登录」会点到备案号。
-  const cached = listCachedPageRefs(browserId)
-  if (cached.length || isEvalActBusy(browserId) || freshTextOnlyPage(browserId, url)) return cached
-  const { readBrowserPage } = await import('../browser/appBrowser')
-  let timer = 0
-  try {
-    const page = await Promise.race([
-      readBrowserPage(browserId).catch(() => null),
-      new Promise<null>((resolve) => {
-        timer = window.setTimeout(() => resolve(null), 1000)
-      }),
-    ])
-    if (page?.refs?.length) return page.refs
-  } finally {
-    if (timer) window.clearTimeout(timer)
-  }
-  return listCachedPageRefs(browserId)
-}
 
 export const browserStatePrefix = async (sessionId: string) => {
   const browserId = String(sessions.value.find((item) => item.id === sessionId)?.browserId || '').trim()
@@ -143,7 +115,7 @@ export const studyStatePrefix = async (sessionId: string) => {
     const subject = subjects.find((item) => item.id === id)
     if (!subject) return ''
     const pct = Math.round((Number(subject.progress) || 0) * 100)
-    return `【学习状态】当前对话挂着科目「${subject.name}」（subject_id=${subject.id}）。掌握进度 ${pct}%，约 ${subject.node_count || 0} 个知识点。讲解、出题、改图谱时默认用这个科目，不要另建同名科目。订正或复习错题时调用 list_recent_wrong_questions。\n\n`
+    return `【学习状态】当前对话挂着科目「${subject.name}」（subject_id=${subject.id}）。掌握进度 ${pct}%，约 ${subject.node_count || 0} 个知识点。讲解、出题、改图谱时默认用这个科目，不要另建同名科目。订正或复习错题时调用 list_recent_wrong_questions。实际讲解后或用户要求评估时用 evaluate_study_progress，整组答完请求解析时自动评估。\n\n`
   } catch {
     return ''
   }
@@ -151,11 +123,8 @@ export const studyStatePrefix = async (sessionId: string) => {
 
 export const isGraphCatalogMessage = (item: AgentChatMessage) => {
   if (item.role !== 'assistant') return false
-  const drew = (item.steps || []).some((step) =>
-    ['patch_knowledge_graph', 'set_knowledge_graph', 'create_subject'].includes(step.name),
-  )
-  const text = String(item.content || '')
-  return drew && /知识图谱|共\s*\d+\s*章|覆盖从/.test(text)
+  return item.steps.some(step => step.status === 'done'
+    && ['patch_knowledge_graph', 'set_knowledge_graph', 'create_subject'].includes(step.name))
 }
 
 const formatQuizEvidence = (item: AgentChatMessage) =>
@@ -205,7 +174,8 @@ const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP
   let tokens = 0
   let start = kept.length
   for (let i = kept.length - 1; i >= 0; i -= 1) {
-    const images = includeImages ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
+    // 只有用户图片进入模型历史，助手生成的原图始终留在本地。
+    const images = includeImages && kept[i].role === 'user' ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
     const size = estimateTextTokens(messageHistoryText(kept[i])) + images.reduce((sum, item) => sum + estimateImageTokens(item.imageUrl), 0)
     const overMin = kept.length - i > CONTEXT_KEEP_MIN_MESSAGES
     if (overMin && tokens + size > keepTokens) break
@@ -317,77 +287,6 @@ const markEvalStart = (sessionId: string) => {
 const markEvalEnd = (sessionId: string) => {
   if (!evalInFlightIds.value.includes(sessionId)) return
   evalInFlightIds.value = evalInFlightIds.value.filter((id) => id !== sessionId)
-}
-
-const NAV_EVAL_TOOLS = new Set([
-  'open_knowledge_graph',
-  'focus_knowledge_graph',
-  'list_subjects',
-  'get_subject',
-  'attach_study_subject',
-  'detach_study_subject',
-  'create_subject',
-  'rename_subject',
-  'delete_subject',
-  'set_knowledge_graph',
-  'patch_knowledge_graph',
-  'get_knowledge_graph',
-  'list_folders',
-  'get_folder_info',
-  'get_file_info',
-  'list_questions',
-  'search_questions',
-  'list_recent_wrong_questions',
-  'get_practice_history',
-  'list_knowledge_questions',
-  'present_quiz',
-  'get_campus_status',
-  'list_campus_courses',
-  'list_campus_papers',
-  'list_campus_questions',
-  'list_campus_uncategorized_questions',
-  'check_campus_question_duplicate',
-  'search_campus_questions',
-  'list_campus_tags',
-])
-
-export const lastUserText = (sessionId: string) => {
-  const messages = sessions.value.find((item) => item.id === sessionId)?.messages || []
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'user' && String(messages[i].content || '').trim()) {
-      return String(messages[i].content)
-    }
-  }
-  return ''
-}
-
-export const shouldAutoEvalStudy = (sessionId: string, message: AgentChatMessage) => {
-  const session = sessions.value.find((item) => item.id === sessionId)
-  const subjectId = Number(session?.studySubjectId)
-  if (!Number.isFinite(subjectId) || subjectId <= 0) return { yes: false, force: false, subjectId: 0 }
-  if (message.status !== 'done') return { yes: false, force: false, subjectId }
-  if (isGraphCatalogMessage(message)) return { yes: false, force: false, subjectId }
-  if ((message.steps || []).some((step) => step.name === 'evaluate_study_progress')) {
-    return { yes: false, force: false, subjectId }
-  }
-
-  const userText = lastUserText(sessionId)
-  const asked = /学过|复习过|复习了|忘了|忘记|不记得|记得|进度|掌握|保持率|不会|生疏|印象/.test(userText)
-  const quizTurn = /第\s*\d+\s*题|答对了|答错了|我选[：:]/.test(userText)
-  const lastQuiz = /这是本轮最后一题/.test(userText)
-  const tools = (message.steps || []).map((step) => step.name)
-  const presentedQuiz = tools.includes('present_quiz')
-  const onlyNav = tools.length > 0 && tools.every((name) => NAV_EVAL_TOOLS.has(name))
-  const content = String(message.content || '').trim()
-  const substantial = content.length >= 180 && !presentedQuiz
-
-  if (asked) return { yes: true, force: true, subjectId }
-  if (lastQuiz || (quizTurn && lastQuiz)) return { yes: true, force: false, subjectId }
-  if (quizTurn && !lastQuiz) return { yes: false, force: false, subjectId }
-  if (presentedQuiz) return { yes: false, force: false, subjectId }
-  if (onlyNav && !substantial) return { yes: false, force: false, subjectId }
-  if (substantial) return { yes: true, force: false, subjectId }
-  return { yes: false, force: false, subjectId }
 }
 
 const applyEvalNotice = (

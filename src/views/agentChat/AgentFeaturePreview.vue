@@ -1,11 +1,15 @@
 <template>
   <span class="feature-preview" aria-hidden="true">
-    <span v-if="kind === 'study'" class="sheet plan">
-      <strong>今日学习</strong>
-      <span><Icon icon="lucide:circle-check" />英语听力</span>
-      <span><Icon icon="lucide:circle-check" />高等数学</span>
-      <span><Icon icon="lucide:circle" />数据结构</span>
-    </span>
+    <svg v-if="kind === 'course'" class="course-player" viewBox="0 0 176 104" fill="white" focusable="false">
+      <path d="M0 28C54 30 81 90 176 44V104H0Z" fill="#3877ef" opacity=".45" />
+      <path d="M0 75C70 72 98 17 176 24V104H0Z" fill="#255be0" opacity=".43" />
+      <path d="M0 88C70 55 128 91 176 51V104H0Z" fill="#173fae" opacity=".32" />
+      <path d="M78 32a3 3 0 0 1 4.5-2.6l21 12a3 3 0 0 1 0 5.2l-21 12A3 3 0 0 1 78 56Z" />
+      <rect x="14" y="87" width="126" height="3" rx="1.5" opacity=".35" />
+      <rect x="14" y="87" width="78" height="3" rx="1.5" />
+      <circle cx="92" cy="88.5" r="3.5" />
+      <path d="M152 87v-4h4m3 0h4v4m0 3v4h-4m-3 0h-4v-4" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" />
+    </svg>
 
     <span v-else-if="kind === 'import'" class="documents">
       <span class="sheet document word"><b>DOC</b></span>
@@ -43,7 +47,7 @@
 import { Icon } from '@iconify/vue/offline'
 import '../../utils/ui/agentIcons'
 
-defineProps<{ kind: 'study' | 'import' | 'organize' | 'explain' | 'quiz' | 'graph' }>()
+defineProps<{ kind: 'course' | 'import' | 'organize' | 'explain' | 'quiz' | 'graph' }>()
 </script>
 
 <style scoped>
@@ -78,22 +82,24 @@ defineProps<{ kind: 'study' | 'import' | 'organize' | 'explain' | 'quiz' | 'grap
   box-shadow: 0 0 0 1px #20243506, 0 3px 12px #23273a12, 0 1px 2px #23273a0a;
 }
 
-.plan, .question {
-  position: absolute;
-  top: 14%;
-  width: 65%;
-  min-height: 92%;
-  padding: 1.15em 1.25em;
-  display: flex;
-  flex-direction: column;
-  gap: 0.65em;
-  font-size: min(4.6cqw, 11px);
+.course-player {
+  width: min(68%, 176px);
+  border-radius: min(4.5cqw, 12px);
+  background: linear-gradient(145deg, #86d9ff, #549bff 48%, #5063e7);
+  box-shadow: 0 5px 12px -4px #194ba64d, 0 1px 2px #174a9b1a;
 }
 
-.plan strong { font-size: 1.26em; margin-bottom: 0.2em; }
-.plan > span, .question > span { display: flex; align-items: center; gap: 0.65em; }
-.plan svg { width: 1.28em; height: 1.28em; color: #316bea; }
-.plan > span:last-child svg { color: #c4c9d4; }
+.question {
+  position: absolute;
+  top: 14%;
+  width: 74%;
+  min-height: 92%;
+  padding: 1em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25em;
+  font-size: min(4.6cqw, 11px);
+}
 
 .documents {
   display: grid;
@@ -194,9 +200,8 @@ defineProps<{ kind: 'study' | 'import' | 'organize' | 'explain' | 'quiz' | 'grap
 }
 
 .solution mark { background: #ffe588; padding: 0 0.14em; color: inherit; }
-.question { width: 74%; gap: 0.25em; padding: 1em; }
 .question strong { font-size: 1.08em; margin-bottom: 0.25em; }
-.question > span { padding: 0.24em 0.5em; }
+.question > span { display: flex; align-items: center; gap: 0.65em; padding: 0.24em 0.5em; }
 .question b { font-size: 0.9em; font-weight: 500; }
 .correct { color: #087449; background: #dff6e9; border-radius: 0.4em; }
 .correct svg { margin-inline-start: auto; font-size: 1.25em; }

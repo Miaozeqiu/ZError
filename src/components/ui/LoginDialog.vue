@@ -2,14 +2,9 @@
   <Teleport to="body">
     <div v-if="visible" class="dialog-overlay dialog-overlay--vue" @click="handleOverlayClick">
       <div class="dialog-panel login-dialog-panel" @click.stop>
-        <div class="dialog-header">
-          <button class="btn-back" type="button" title="关闭" @click="close">
-            <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-              <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-            </svg>
-          </button>
+        <div class="dialog-header dialog-header--centered">
           <h3 class="dialog-title">登录 ZError</h3>
-          <span class="header-spacer" aria-hidden="true"></span>
+          <DialogCloseButton @click="close" />
         </div>
 
         <div class="dialog-body">
@@ -20,8 +15,9 @@
             </div>
             <div class="code-col">
               <div class="verification-text">
-                <span class="verification-label">{{ verificationCode && !busy ? '验证码已生成' : '正在生成验证码' }}</span>
-                <div class="verification-code-container">
+                <span class="verification-label">{{ busy ? '正在生成验证码' : verificationCode ? '验证码已生成' : '验证码不可用' }}</span>
+                <button v-if="!busy && !verificationCode" class="login-retry" type="button" @click="requestCode">重新获取验证码</button>
+                <div v-else class="verification-code-container">
                   <span v-if="!busy && verificationCode" class="tooltip">{{ copyStatus }}</span>
                   <div
                     class="verification-code-wrapper"
@@ -40,14 +36,14 @@
                     </Transition>
                   </div>
                 </div>
-                <div class="code-timer-bar">
+                <div v-if="busy || verificationCode" class="code-timer-bar">
                   <div class="code-timer-progress" :style="{ width: `${codeTimerPercent}%` }"></div>
                 </div>
               </div>
               <p class="hint">
                 关注公众号 <strong>未耕之地</strong>，把这串 6 位验证码原样发给它。页面会自动登录。
               </p>
-              <p v-if="statusText" class="status" :class="{ 'is-error': Boolean(error) }">{{ statusText }}</p>
+              <p v-if="statusText" role="status" class="status" :class="{ 'is-error': Boolean(error) }">{{ statusText }}</p>
             </div>
           </div>
         </div>
@@ -57,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from './DialogCloseButton.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import wechatQr from '../../assets/wechat-oa-qr.jpg'
@@ -75,7 +72,9 @@ const verificationCode = ref('')
 const busy = ref(false)
 const error = ref('')
 const copyStatus = ref('复制')
-const waiting = ref(false)
+const CODE_LIFETIME_MS = 5 * 60 * 1000
+const MAX_MISMATCHES = 3
+let pending: AbortController | null = null
 const codeTimerPercent = ref(100)
 const codeIssuedAt = ref(0)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -83,7 +82,7 @@ let codeTimerRaf: number | null = null
 
 const statusText = computed(() => {
   if (error.value) return error.value
-  if (waiting.value && verificationCode.value) return '等待公众号确认…'
+  if (verificationCode.value) return '等待公众号确认…'
   return ''
 })
 
@@ -96,27 +95,33 @@ const stopCodeTimer = () => {
 
 const startCodeTimer = (startTime: number) => {
   stopCodeTimer()
-  const duration = 5 * 60 * 1000
-  const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
   const updateProgress = () => {
-    const progress = Math.min(Math.max((Date.now() - startTime) / duration, 0), 1)
-    codeTimerPercent.value = Math.max(0, (1 - easeOutCubic(progress)) * 100)
-    if (progress >= 1) {
-      codeTimerPercent.value = 0
-      codeTimerRaf = null
+    const remaining = startTime + CODE_LIFETIME_MS - Date.now()
+    if (remaining <= 0) {
+      invalidateCode('验证码已过期，请重新获取。')
       return
     }
+    codeTimerPercent.value = Math.min(100, remaining / CODE_LIFETIME_MS * 100)
     codeTimerRaf = requestAnimationFrame(updateProgress)
   }
   updateProgress()
 }
 
 const stopPolling = () => {
-  waiting.value = false
+  pending?.abort()
+  pending = null
+  busy.value = false
+  stopCodeTimer()
   if (pollTimer) {
     clearTimeout(pollTimer)
     pollTimer = null
   }
+}
+
+const invalidateCode = (message: string) => {
+  stopPolling()
+  verificationCode.value = ''
+  error.value = message
 }
 
 const close = () => {
@@ -149,69 +154,76 @@ const copyCode = async () => {
   }
 }
 
-const tick = async () => {
-  if (!verificationCode.value) return
+const tick = async (mismatches = 0) => {
+  if (!props.visible || !verificationCode.value) return
+  if (Date.now() - codeIssuedAt.value >= CODE_LIFETIME_MS) {
+    invalidateCode('验证码已过期，请重新获取。')
+    return
+  }
+  const request = new AbortController()
+  pending = request
   try {
-    const result = await pollWechatLogin(verificationCode.value)
+    const result = await pollWechatLogin(verificationCode.value, request.signal)
+    if (request.signal.aborted) return
     if (result.loggedIn) {
       stopPolling()
+      verificationCode.value = ''
       emit('success')
       emit('close')
       return
     }
+    mismatches = 0
   } catch (err) {
+    if (request.signal.aborted) return
     const message = err instanceof Error ? err.message : String(err)
-    if (/IP mismatch/i.test(message)) {
-      stopPolling()
-      if (!busy.value) void requestCode()
+    // 出口变化或服务端记录过期都会返回 IP mismatch。先用原码重试，禁止自动循环申请。
+    mismatches = /IP mismatch/i.test(message) ? mismatches + 1 : 0
+    if (mismatches >= MAX_MISMATCHES) {
+      invalidateCode('网络出口可能已变化或验证码已过期，请检查网络后重新获取。')
       return
     }
+  } finally {
+    if (pending === request) pending = null
   }
-  pollTimer = setTimeout(() => { void tick() }, 1000)
+  pollTimer = setTimeout(() => { void tick(mismatches) }, 1000)
 }
 
 const requestCode = async () => {
+  if (!props.visible || busy.value) return
   stopPolling()
+  const request = new AbortController()
+  pending = request
   busy.value = true
+  verificationCode.value = ''
   error.value = ''
   copyStatus.value = '复制'
   codeTimerPercent.value = 100
   try {
-    verificationCode.value = await triggerWechatLogin()
+    const code = await triggerWechatLogin(request.signal)
+    if (request.signal.aborted) return
+    verificationCode.value = code
     codeIssuedAt.value = Date.now()
-    startCodeTimer(codeIssuedAt.value)
-    waiting.value = true
-    void tick()
   } catch (err) {
-    verificationCode.value = ''
-    error.value = err instanceof Error ? err.message : '申请验证码失败'
-    stopCodeTimer()
-    codeTimerPercent.value = 0
-  } finally {
-    busy.value = false
+    if (!request.signal.aborted) invalidateCode(err instanceof Error ? err.message : '申请验证码失败')
+    return
   }
+  pending = null
+  busy.value = false
+  startCodeTimer(codeIssuedAt.value)
+  void tick()
 }
 
 watch(() => props.visible, (open) => {
-  if (open) {
-    if (!verificationCode.value) void requestCode()
-    else {
-      if (codeIssuedAt.value) startCodeTimer(codeIssuedAt.value)
-      if (!waiting.value) {
-        waiting.value = true
-        void tick()
-      }
-    }
-    return
+  if (!open) return stopPolling()
+  if (!verificationCode.value || Date.now() - codeIssuedAt.value >= CODE_LIFETIME_MS) {
+    void requestCode()
+  } else {
+    startCodeTimer(codeIssuedAt.value)
+    void tick()
   }
-  stopPolling()
-  stopCodeTimer()
-})
+}, { immediate: true })
 
-onUnmounted(() => {
-  stopPolling()
-  stopCodeTimer()
-})
+onUnmounted(stopPolling)
 </script>
 
 <style>
@@ -221,11 +233,6 @@ onUnmounted(() => {
 <style scoped>
 .login-dialog-panel {
   max-width: 520px;
-}
-
-.header-spacer {
-  width: 32px;
-  flex-shrink: 0;
 }
 
 .login-layout {
@@ -276,6 +283,18 @@ onUnmounted(() => {
   position: relative;
   display: inline-block;
 }
+
+.login-retry {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-tertiary, #f4f4f5);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.login-retry:hover { background: var(--hover-bg, #e9e9eb); }
 
 .verification-code-wrapper {
   position: relative;

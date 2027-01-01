@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 export const secureStorageState = reactive({ error: '', requiresAuthorization: false, authorizing: false })
 export const isNativeSecureStore = () => typeof window !== 'undefined'
   && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
-export const isSecretReference = (value: unknown): value is string => typeof value === 'string' && /^\{\{secret:[^{}]+\}\}$/.test(value)
+export { isSecretReference } from './secretReference'
 const volatile = new Map<string, unknown>()
 const volatileImages = new Map<string, string>()
 const queues = new Map<string, Promise<unknown>>()

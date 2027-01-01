@@ -1,5 +1,5 @@
 import { browserWorkflowForTurn } from './prompts'
-import { turnPromptScope } from './promptScope'
+import { promptTopics } from './promptScope'
 import { getEnabledSkillCatalog } from './agentSkills'
 import { getActiveAgentProfile } from './agentProfiles'
 import { modelAgentTools } from './toolDiscovery'
@@ -60,29 +60,31 @@ export const estimateAgentContext = (
 ): AgentContextUsage => {
   const model = modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.()
   const budget = resolveContextBudget(model, agentOutputLimit(draftText, model?.enableThinking))
-  const platforms = modelConfigManager.getSettings?.().platforms || []
+  const settings = modelConfigManager.getSettings?.()
+  const platforms = settings?.platforms || []
   const previous = latestContextSample(session?.messages)
   const sample = model && previous?.modelId === model.id ? previous : undefined
   const sameBrowser = sample && sample.browserId === session?.browserId
   const { summary, kept, compactedCount } = splitCompactedHistory(session)
   const browserUrl = peekAppBrowserUrl(session?.browserId || '')
-  const available = availableAgentTools(assembleAgentTools(browserUrl), useSettings().settings.search)
+  const available = availableAgentTools(assembleAgentTools(browserUrl, undefined, settings), useSettings().settings.search)
   const attachments = Array.isArray(pending) ? pending : []
   const messages = session?.messages || []
   const recovery = turnRecovery(messages, recoveryMode(draftText))
   const taskText = goalTextFrom([...recovery.goalHistory, { content: draftText }])
+  const scope = { topics: promptTopics(session, attachments, recovery), catalog: getEnabledSkillCatalog() }
   const tools = modelAgentTools(available, session, { content: taskText, attachments }, installedWebsiteRuntimeTool, browserUrl, modelHasVision(model))
   const latest = session?.messages.at(-1)
   const workflow = session?.browserId && !sameBrowser
     ? browserWorkflowForTurn(available, latest?.role === 'assistant' && latest.status === 'streaming' ? latest.steps : [],
-      { url: browserUrl, text: taskText, hasAttachments: Boolean(attachments.length) })
+      { url: browserUrl, browserId: session.browserId, hasAttachments: Boolean(attachments.length) })
     : ''
   const summaryText = contextSummaryPrompt(summary)
   const summaryTokens = estimateTextTokens(summaryText)
   const system = turnSystemContext({
-    ...turnPromptScope(taskText, session, attachments, getEnabledSkillCatalog(), browserUrl),
+    ...scope,
     overlay: (getActiveAgentProfile()?.systemOverlay || '').trim(),
-    platforms, summary: summaryText, recovery: recoveryPrompt(recovery, kept), environment: '',
+    summary: summaryText, recovery: recoveryPrompt(recovery, kept), environment: '',
   })
   const systemTokens = estimateContextTokens({ role: 'system', content: system }) - summaryTokens
   const live = sameBrowser ? sample.live + (sample.browserPrefix || 0) : estimateTextTokens(workflow + (session?.browserId ? browserUrl : ''))

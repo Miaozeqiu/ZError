@@ -167,6 +167,8 @@ interface Props {
   header?: string;
   maxHeight?: number;
   menuClass?: string;
+  /** 从更多按钮打开时靠按钮右边缘对齐，右键菜单仍使用指针位置。 */
+  anchor?: HTMLElement | null;
   /** 稳定互斥键；同键视为同一菜单，不同键同时只保留一个 */
   exclusiveKey?: string;
   /** 点击外部时仅关闭菜单，不触发底层控件的点击事件。 */
@@ -200,6 +202,7 @@ const close = () => emit('close');
 
 const onDocumentPointerDown = (event: Event) => {
   if (isInsideMenu(event)) return;
+  if (event.type === 'pointerdown' && props.anchor && event.composedPath().includes(props.anchor)) return;
   // 普通点击留到 click 捕获阶段处理，避免先关闭菜单后仍触发底层模型的选择事件。
   if (props.consumeOutsideClick && event.type === 'pointerdown' && (event as PointerEvent).button === 0) return;
   close();
@@ -213,7 +216,10 @@ const onDocumentClick = (event: MouseEvent) => {
 };
 
 const onKeydown = (event: KeyboardEvent) => {
-  if (event.key === 'Escape') close();
+  if (event.key === 'Escape') {
+    props.anchor?.focus({ preventScroll: true });
+    close();
+  }
 };
 
 const unbindOutside = () => {
@@ -251,9 +257,15 @@ const handleItemClick = (item: MenuItem) => {
 
 // 按菜单实际尺寸避开窗口边缘，offsetWidth/Height 不受入场缩放影响。
 watch(
-  [menuRef, () => props.x, () => props.y, () => props.menuItems, () => props.header, () => props.maxHeight],
+  [menuRef, () => props.x, () => props.y, () => props.menuItems, () => props.header, () => props.maxHeight, () => props.anchor],
   ([el, x, y]) => {
     if (!el) return;
+    const anchor = props.anchor?.getBoundingClientRect();
+    if (anchor) {
+      x = anchor.right - el.offsetWidth;
+      y = anchor.bottom + 4;
+      if (y + el.offsetHeight > window.innerHeight - 10) y = anchor.top - el.offsetHeight - 4;
+    }
     const left = Math.min(x, window.innerWidth - el.offsetWidth - 10);
     const top = Math.min(y, window.innerHeight - el.offsetHeight - 10);
     el.style.left = `${Math.max(10, left)}px`;

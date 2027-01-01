@@ -5,7 +5,7 @@
       <div
         v-for="provider in SEARCH_PROVIDERS" :key="provider.id"
         class="provider-item" :class="{ active: isSelected(provider.id) }"
-        @contextmenu.prevent="openMenu($event, provider)"
+        @contextmenu.stop.prevent="openMenu($event, provider)"
       >
         <button type="button" class="provider-select" :aria-pressed="isSelected(provider.id)"
           @click="selectProvider(provider.id)">
@@ -14,24 +14,17 @@
           <span class="provider-name">{{ provider.name }}</span>
           <span class="provider-selection"><span v-if="isSelected(provider.id)" class="provider-dot"></span></span>
         </button>
-        <div class="provider-actions">
-          <a class="provider-action" :href="provider.website" target="_blank" rel="noopener noreferrer"
-            :aria-label="`${provider.name} 官网`" :title="`打开 ${provider.name} 官网`"
-            @click="openProviderWebsite($event, provider.website)">
-            <Icon icon="lucide:external-link" width="15" height="15" aria-hidden="true" />
-          </a>
-          <button class="provider-action" type="button"
-            :aria-label="`${getProviderKey(provider) ? '修改' : '填写'} ${provider.name} API 密钥`"
-            :title="`${getProviderKey(provider) ? '修改' : '填写'} API 密钥`"
-            @click="openDialog(provider, 'key')">
-            <Icon icon="lucide:key-round" width="15" height="15" aria-hidden="true" />
-          </button>
-        </div>
+        <button type="button" class="provider-more icon-action-btn icon-action-btn--ghost icon-action-btn--sm"
+          title="更多操作" :aria-label="provider.name + ' 的更多操作'"
+          aria-haspopup="menu" :aria-expanded="menu.visible && menuProvider.id === provider.id"
+          @click="openMenu($event, provider)" @keydown.shift.f10.prevent="openMenu($event, provider)">
+          <Icon icon="lucide:ellipsis" width="18" height="18" aria-hidden="true" />
+        </button>
       </div>
     </div>
     <UnifiedContextMenu
-      :visible="menu.visible" :x="menu.x" :y="menu.y" :menu-items="menuItems"
-      exclusive-key="search-provider-menu" menu-class="settings-popup" @close="menu.visible = false" @item-click="onMenuItem"
+      :visible="menu.visible" :x="menu.x" :y="menu.y" :menu-items="menuItems" :anchor="menu.anchor"
+      exclusive-key="search-provider-menu" menu-class="search-provider-menu settings-popup" @close="menu.visible = false" @item-click="onMenuItem"
     />
     <Teleport to="body">
       <div v-if="dialog && dialogProvider" class="dialog-overlay settings-popup" @click.self="closeDialog" @keydown.esc.stop.prevent="closeDialog">
@@ -52,10 +45,9 @@
           </div>
         </form>
         <div v-else ref="dialogPanel" class="dialog-panel search-dialog" role="dialog" aria-modal="true" aria-labelledby="search-dialog-title" tabindex="-1">
-          <div class="dialog-header">
-            <button class="btn-back" type="button" title="关闭" @click="closeDialog"><Icon icon="lucide:chevron-left" width="18" height="18" /></button>
+          <div class="dialog-header dialog-header--centered">
             <h3 id="search-dialog-title" class="dialog-title">测试连接：{{ dialogProvider.name }}</h3>
-            <button class="btn-confirm" type="button" @click="closeDialog">{{ testing ? '停止' : '关闭' }}</button>
+            <DialogCloseButton :label="testing ? '关闭并停止测试' : '关闭'" @click="closeDialog" />
           </div>
           <div class="dialog-body">
             <p v-if="testing" class="test-status" role="status">正在搜索，请稍候…</p>
@@ -82,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { isNativeSecureStore, isSecretReference } from '../../services/security/secureStore'
 import SecureSecretInput from '../../components/ui/SecureSecretInput.vue'
 import { nextTick, reactive, ref, toRef, onUnmounted } from 'vue'
@@ -121,22 +114,37 @@ const selectProvider = (id: SearchProviderId) => {
   search.value.provider = id
   search.value.enabled = !selected
 }
-const openProviderWebsite = (event: MouseEvent, url: string) => {
-  if (!isNativeSecureStore()) return
-  event.preventDefault()
+const openProviderWebsite = (url: string) => {
+  if (!isNativeSecureStore()) {
+    window.open(url, '_blank', 'noopener,noreferrer')
+    return
+  }
   void import('@tauri-apps/plugin-opener')
     .then(({ openUrl }) => openUrl(url))
     .catch(() => window.open(url, '_blank', 'noopener,noreferrer'))
 }
-const menu = reactive({ visible: false, x: 0, y: 0 })
+const menu = reactive({ visible: false, x: 0, y: 0, anchor: null as HTMLElement | null })
 const menuProvider = ref<SearchProvider>(SEARCH_PROVIDERS[0])
 const menuItems: MenuItem[] = [
-  { id: 'key', label: '配置 API Key', action: 'key' },
-  { id: 'test', label: '开始测试', action: 'test' },
+  { icon: 'lucide:key-round', label: '配置 API Key', action: 'key' },
+  { icon: 'lucide:play', label: '测试连接', action: 'test' },
+  { icon: 'lucide:external-link', label: '打开官网', action: 'website' },
 ]
-const openMenu = (event: MouseEvent, provider: SearchProvider) => {
+const openMenu = async (event: MouseEvent | KeyboardEvent, provider: SearchProvider) => {
+  if (event.type === 'click' && menu.visible && menuProvider.value.id === provider.id) {
+    menu.visible = false
+    return
+  }
+  const keyboard = event instanceof KeyboardEvent || (!event.clientX && !event.clientY)
+  const target = event.currentTarget as HTMLElement
+  const anchor = target instanceof HTMLButtonElement ? target : null
+  const rect = target.getBoundingClientRect()
   menuProvider.value = provider
-  Object.assign(menu, { visible: true, x: event.clientX, y: event.clientY })
+  Object.assign(menu, { visible: true, anchor, x: keyboard ? rect.left : event.clientX, y: keyboard ? rect.bottom : event.clientY })
+  if (keyboard) {
+    await nextTick()
+    document.querySelector<HTMLElement>('.search-provider-menu [role="menuitem"]')?.focus()
+  }
 }
 const dialog = ref<'key' | 'test' | null>(null)
 const dialogProvider = ref<SearchProvider | null>(null)
@@ -175,6 +183,10 @@ const openDialog = async (provider: SearchProvider, action: 'key' | 'test') => {
   if (dialog.value === 'test') void runTest()
 }
 const onMenuItem = (item: MenuItem) => {
+  if (item.action === 'website') {
+    menu.visible = false
+    openProviderWebsite(menuProvider.value.website)
+  }
   if (item.action === 'key' || item.action === 'test') void openDialog(menuProvider.value, item.action)
 }
 const closeDialog = () => {
@@ -220,6 +232,7 @@ onUnmounted(() => controller?.abort())
 <style>
 @import '../../styles/dialog.css';
 </style>
+<style scoped src="../../styles/icon-action-button.css"></style>
 <style scoped>
 .search-settings > .settings-group-heading {
   border-block-end: 0;
@@ -232,7 +245,6 @@ onUnmounted(() => controller?.abort())
 
 .provider-item {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
   padding: 8px 4px;
@@ -242,11 +254,10 @@ onUnmounted(() => controller?.abort())
 .provider-item:hover { background: var(--model-item-hover-bg); }
 .provider-item.active { background: var(--model-item-active-bg); color: var(--model-item-active-text); }
 .provider-select { display: flex; flex: 1 1 145px; min-width: 0; align-items: center; gap: 10px; padding: 5px 7px; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; }
-.provider-actions { display: flex; align-items: center; gap: 4px; margin-inline: auto 3px; }
-.provider-action { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-tertiary, #6e6e73); text-decoration: none; cursor: pointer; }
-.provider-action:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+.provider-more.icon-action-btn { width: 24px; height: 24px; margin-inline-end: 5px; }
+.provider-more[aria-expanded="true"] { color: var(--text-primary); background: var(--platform-config-toggle-button-hover-bg); }
 .provider-select:focus-visible,
-.provider-action:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.provider-more:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
 .provider-icon { flex: 0 0 22px; display: flex; align-items: center; width: 22px; height: 22px; object-fit: contain; }
 .provider-icon :deep(svg) { width: 100%; height: 100%; }
 .provider-name { flex: 1; font-size: 14px; font-weight: 500; color: var(--model-item-name-text); }

@@ -15,6 +15,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   BaseDirectory: { Home: 1 },
   readTextFile: async () => { throw new Error('ENOENT') },
   readDir: async () => [],
+  writeTextFile: vi.fn(), mkdir: vi.fn(), remove: vi.fn(),
 }))
 vi.mock('../../src/services/agent/websiteRepositoryGitHub', async original => ({
   ...await original<typeof import('../../src/services/agent/websiteRepositoryGitHub')>(), downloadWebsiteRepository: storage.download, discoverWebsiteRepositories: storage.discover,
@@ -35,6 +36,29 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 describe('website repository registry', () => {
+  it('列表仅拉取 Open 目录，与显式安装共享目录缓存，刷新可发现新仓库', async () => {
+    const root = 'https://open.zerrorai.com/v1/website-experience'
+    const row = (id: string, host: string) => {
+      const entry = candidate(id, host)
+      return { ...entry.source, ...entry.website }
+    }
+    const sites = [row('academy', 'academy.example')]
+    const fetcher = vi.fn(async (url: string) => url === root
+      ? Response.json({ sites }) : Response.json(snapshot('academy', 'academy.example')))
+    vi.stubGlobal('fetch', fetcher)
+    const mod = await import('../../src/services/agent/websiteRepository')
+    expect(await mod.listOpenWebsiteRepositories()).toEqual([
+      { id: 'academy', name: 'academy', host: 'academy.example', url: 'https://github.com/owner/website' },
+    ])
+    expect(mod.hasWebsiteRepository('academy.example')).toBe(false)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await mod.installWebsiteExperience('https://academy.example')
+    expect(mod.isOpenWebsiteRepository('academy.example')).toBe(true)
+    sites.push(row('second', 'second.example'))
+    expect(await mod.listOpenWebsiteRepositories(true)).toHaveLength(2)
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([root, root + '/academy.example', root])
+  })
+
   it('首页浏览从已安装仓库读取入口，不联网，不把登录或其他站点当作当前站点', async () => {
     const host = 'academy.example', id = 'academy'
     const { source } = candidate(id, host)
@@ -47,14 +71,12 @@ describe('website repository registry', () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
     const mod = await import('../../src/services/agent/websiteRepository')
-    expect(await mod.installedBrowseEntry('帮我看看我的课堂还有什么任务')).toEqual({ host, url })
-    expect(await mod.installedLoginEntry('登录我的课堂')).toBeUndefined()
-    expect(await mod.installedBrowseEntry('打开我的课堂和在浙学')).toBeUndefined()
-    expect(await mod.installedBrowseEntry('打开在浙学')).toBeUndefined()
-    expect(await mod.uninstalledBrowseTarget('帮我把在浙学的作业做一下，先别交，我看下')).toBe('zjooc.cn')
-    expect(await mod.uninstalledBrowseTarget('打开我的课堂和在浙学')).toBeUndefined()
-    expect(await mod.uninstalledBrowseTarget('打开我的课堂')).toBeUndefined()
-    expect(await mod.installedBrowseEntry('我的课堂是什么')).toBeUndefined()
+    for (const text of ['帮我看看我的课堂还有什么任务', '登录我的课堂', '我的课堂是什么', '别打开我的课堂']) {
+      expect(await mod.websiteEntryHints(text)).toEqual({ host, installed: true, browse: url })
+    }
+    expect(await mod.websiteEntryHints('打开我的课堂和在浙学')).toBeUndefined()
+    expect(await mod.websiteEntryHints('帮我把在浙学的作业做一下，先别交，我看下')).toEqual({ host: 'zjooc.cn', installed: false })
+    expect(await mod.websiteEntryHints('打开在浙学')).toEqual({ host: 'zjooc.cn', installed: false })
     expect(fetch).not.toHaveBeenCalled()
     expect(storage.download).not.toHaveBeenCalled()
   })
@@ -470,6 +492,41 @@ describe('website repository registry', () => {
     await mod.importWebsiteRepository(candidate('school', host))
     expect(await mod.websiteRepositoryHosts()).toContain(host)
     expect((await mod.readWebsiteRepositoryFile(host, 'SKILL.md')).content).not.toContain('private notes')
+  })
+
+  it('网站列表只读取本地快照，后台 HTTP 更新未完成也能列出内置和自定义网站', async () => {
+    const school = 'school.example'
+    const customUrl = 'http://127.0.0.1:8819/experience.json'
+    const fetcher = vi.fn(async (url: string) => Response.json(url === customUrl
+      ? snapshot('school', school) : snapshot('chaoxing', 'chaoxing.com')))
+    vi.stubGlobal('fetch', fetcher)
+    const setup = await import('../../src/services/agent/websiteRepository')
+    await setup.setWebsiteExperienceUrl('chaoxing.com', 'http://127.0.0.1:8817/experience.json')
+    await setup.setWebsiteExperienceUrl(school, customUrl)
+    vi.resetModules()
+    fetcher.mockClear()
+    const repo = await import('../../src/services/agent/websiteRepository')
+    const { listWebsiteSettings } = await import('../../src/services/agent/websiteSettings')
+    const sites = await listWebsiteSettings()
+    expect(sites.find(site => site.host === 'chaoxing.com')?.files).toContain('SKILL.md')
+    expect(sites.find(site => site.host === school)).toMatchObject({
+      name: 'school', iconUrl: snapshot('school', school).icon.dataUrl,
+      files: expect.arrayContaining([`sites/${school}/SKILL.md`]),
+    })
+    expect(fetcher).not.toHaveBeenCalled()
+    let finish!: (response: Response) => void
+    fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const refresh = repo.refreshWebsiteRepository(school, true)
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+    try {
+      expect(await listWebsiteSettings()).toEqual(sites)
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally {
+      finish(new Response(null, { status: 503 }))
+      await refresh
+    }
+    expect(repo.websiteRepositoryStates[school].error).toContain('503')
+    expect(await listWebsiteSettings()).toEqual(sites)
   })
 
   it('uses a persisted HTTP endpoint, reloads changes, and restores the default source without losing notes', async () => {

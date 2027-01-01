@@ -2,6 +2,7 @@ import type { ImportTaskStep } from '../app/importTasks'
 import type { HomeworkProgress } from './homeworkProgress'
 
 export interface AgentQuizAttempt {
+  subject_id?: number
   stepId: string
   uid: string
   question_id?: number
@@ -47,6 +48,8 @@ export interface AgentChatAttachment {
   folderName?: string
   folderPath?: string
   imageUrl?: string
+  /** 生成结果随助手消息加密保存，模型只接收工具回执。 */
+  generatedBy?: { modelId: string; displayName: string; toolCallId: string; questionCalls?: number }
   /** 已加密的图片附件引用，旧记录只包含 imageUrl。 */
   imageRef?: { id: string }
   mimeType?: string
@@ -84,6 +87,8 @@ export interface AgentChatMessage {
   reasoning?: string
   reasoningDurationMs?: number
   kind?: 'watch' | 'tool'
+  /** 未完成凭据脱敏的发送占位，不能进入历史、概括或任务恢复。 */
+  inputUnavailable?: true
   /** 完整的模型输入，供含引用的消息和监控钩子回放。 */
   modelContent?: string
   attachments?: AgentChatAttachment[]

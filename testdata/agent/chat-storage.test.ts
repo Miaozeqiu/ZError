@@ -18,9 +18,7 @@ vi.mock('../../src/services/agent/agentWait', () => ({ wakeAgentWait: vi.fn() })
 vi.mock('../../src/services/agent/subagent/owner', () => ({ abortChildrenOf: vi.fn() }))
 vi.mock('../../src/services/agent/toolShared', () => ({ clearListedQuestions: vi.fn() }))
 vi.mock('../../src/services/agent/questionImport', () => ({ clearQuestionImportResults: vi.fn() }))
-vi.mock('../../src/services/agent/browserTask', () => ({ clearBrowserTaskIntent: vi.fn() }))
 vi.mock('../../src/services/agent/failGate', () => ({ clearFailGate: vi.fn() }))
-vi.mock('../../src/services/agent/browserTodo', () => ({ clearTodoRounds: vi.fn() }))
 vi.mock('../../src/services/agent/chatStudy', () => ({ clearStudyEvalCooldown: vi.fn() }))
 
 const reply = (status: AgentChatMessage['status'] = 'done'): AgentChatMessage => ({
@@ -53,7 +51,7 @@ describe('会话保留与运行检查点', () => {
     await store.flushChatCheckpoint()
     expect(lastSnapshot()[0].messages[0].content).toBe(content)
     const { rememberRedaction } = await import('../../src/services/security/secretRedaction')
-    rememberRedaction('example-sensitive-value', '{{secret:test/field}}')
+    rememberRedaction('example-sensitive-value', '{{secret:test/field}}', new AbortController().signal)
     await store.flushChatCheckpoint()
     expect(lastSnapshot()[0].messages[0].content).toContain('{{secret:test/field}}')
     expect(JSON.stringify(lastSnapshot())).not.toContain('example-sensitive-value')

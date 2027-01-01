@@ -1349,7 +1349,8 @@ struct InputField {
 }
 
 
-const INPUT_FIELDS: &str = r#"(function(){
+const INPUT_FIELDS: &str = concat!("(function(){const credentialField = ",
+  include_str!("../browser_credential_field.js"), r#";
   var out = [];
   var nodes = [];
   try { nodes = document.querySelectorAll('input, textarea'); } catch (e) { return out; }
@@ -1359,6 +1360,8 @@ const INPUT_FIELDS: &str = r#"(function(){
     try { type = String(el.type || 'text').toLowerCase(); } catch (e2) { type = 'text'; }
     if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'checkbox' || type === 'radio' || type === 'image' || type === 'file') continue;
     out.push({
+      loginInput: credentialField(el, 'login') && el.getClientRects().length > 0 &&
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
       id: el.id || '',
       name: el.getAttribute('name') || '',
       placeholder: el.getAttribute('placeholder') || '',
@@ -1367,7 +1370,7 @@ const INPUT_FIELDS: &str = r#"(function(){
     });
   }
   return out;
-})()"#;
+})()"#);
 
 
 pub struct SnapshotQuery {
@@ -1378,6 +1381,7 @@ pub struct SnapshotQuery {
 
 
 struct FrameSnap {
+  login_input: bool,
   url: String,
   path: String,
   label: String,

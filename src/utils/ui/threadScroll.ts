@@ -1,3 +1,5 @@
+import { prefersReducedMotion } from '../../services/ui/motion'
+
 /** One owner for chat scroll writes. Native wheel/gesture movement is never animated here. */
 export const createThreadScroll = (
   element: () => HTMLElement | null,
@@ -6,7 +8,8 @@ export const createThreadScroll = (
   let following = true
   let direction = 0
   let lastTop: number | null = null
-  let frame = 0
+  let followFrame = 0
+  let jumpFrame = 0
   let generation = 0
   let disposed = false
   const maximum = (pane: HTMLElement) => Math.max(0, pane.scrollHeight - pane.clientHeight)
@@ -19,8 +22,9 @@ export const createThreadScroll = (
   }
   const cancel = () => {
     generation++
-    cancelAnimationFrame(frame)
-    frame = 0
+    cancelAnimationFrame(followFrame)
+    cancelAnimationFrame(jumpFrame)
+    followFrame = jumpFrame = 0
   }
   const hold = () => { cancel(); direction = 0; following = false; syncPinned(element()) }
   const release = () => {
@@ -66,15 +70,23 @@ export const createThreadScroll = (
     // Only subsequent, actual downward movement may re-enable following.
     observe()
   }
+  // DOM 已完成布局时直接跟随，避免先绘制旧滚动位置。主动回到底部的动画仍由 jump 控制。
+  const syncLayout = () => {
+    observe()
+    const pane = element()
+    if (disposed || !following || jumpFrame || !pane) return
+    if (followFrame) cancel()
+    const bottom = maximum(pane)
+    if (pane.scrollTop < bottom) write(bottom)
+  }
   const changed = () => {
     observe()
-    if (disposed || !following || frame) return
+    if (disposed || !following || followFrame || jumpFrame) return
     const revision = generation
-    frame = requestAnimationFrame(() => {
-      frame = 0
-      observe()
-      const pane = element()
-      if (revision === generation && following && pane) write(maximum(pane))
+    followFrame = requestAnimationFrame(() => {
+      if (revision !== generation) return
+      followFrame = 0
+      syncLayout()
     })
   }
   const jump = (animate = true) => {
@@ -86,23 +98,24 @@ export const createThreadScroll = (
     syncPinned(pane)
     lastTop = position(pane)
     const start = lastTop
-    if (!animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    if (!animate || prefersReducedMotion()) {
       write(maximum(pane))
       return
     }
     const revision = generation
     const started = performance.now()
     const tick = (now: number) => {
-      frame = 0
+      if (revision !== generation) return
+      jumpFrame = 0
       observe()
       const current = element()
       if (disposed || revision !== generation || !following || !current) return
       // 同一帧内点击发送时，rAF 的帧时间可能早于上面读取的 performance.now()。
       const progress = Math.max(0, Math.min(1, (now - started) / 240))
       write(start + (maximum(current) - start) * (1 - (1 - progress) ** 3))
-      if (progress < 1) frame = requestAnimationFrame(tick)
+      if (progress < 1) jumpFrame = requestAnimationFrame(tick)
     }
-    frame = requestAnimationFrame(tick)
+    jumpFrame = requestAnimationFrame(tick)
   }
   const reset = () => {
     cancel()
@@ -110,10 +123,10 @@ export const createThreadScroll = (
     lastTop = null
     following = true
     onPinned(true)
-    // The caller schedules changed() after the new conversation's DOM commits.
+    // The caller syncs layout after the new conversation's DOM commits.
   }
   return {
-    input, observe, changed, jump, reset, hold, release,
+    input, observe, changed, syncLayout, jump, reset, hold, release,
     drag: () => { hold(); direction = 1 },
     dispose: () => { disposed = true; cancel() },
   }

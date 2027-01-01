@@ -38,9 +38,39 @@ describe('通用完成检查', () => {
       const end = createTaskCompletionCheck(() => state)
       expect(end.beforeComplete(3)).toBeUndefined()
       expect(end.outcome).toBe('blocked')
-      for (const question of ['看看我能不能访问项目清单', '我有没有权限查看？', '检查 HTTP 403 的原因', 'Do I have access?']) {
-        expect((await check(question)).accessDenied).toBeUndefined()
+      for (const question of ['看看我能不能访问项目清单', '我有没有权限查看？', '检查 HTTP 403 的原因', 'Do I have access?',
+        '先检查有没有权限，再下载全部材料', '提取题目，章节标题叫“状态码”']) {
+        const result = await check(question)
+        expect(result.accessDenied).toBe(true)
+        expect(judgeFinish('done', '已经下载', { ...result, reportOnly: true }).ok).toBe(false)
       }
+      const read = (extra = {}) => ({ ...click, name: 'browser_get_page', id: 'read', result: JSON.stringify({
+        ok: true, url, snapshot, httpStatus: 403, observed_browser_id: 'denied',
+        observation_id: 'read', observed_at: Date.now(), ...extra,
+      }) })
+      const diagnose = (extra = {}) => collectFinishEvidence('denied', 'test', {
+        steps: [read(extra)], goalText: '为什么打不开', reportOnly: true,
+      })
+      const diagnostic = await diagnose()
+      expect(diagnostic).toMatchObject({ accessDenied: true, accessRead: 'read' })
+      expect(judgeFinish('done', '已打开清单', { ...diagnostic, reportOnly: false }).ok).toBe(false)
+      expect(judgeFinish('done', '已打开清单', diagnostic)).toEqual({
+        ok: true, status: 'done', summary: '当前页面返回 HTTP 403，访问被拒绝，未读取到受限内容。',
+      })
+      for (const extra of [{ observation_id: 'other' }, { observed_at: Date.now() - 125_000 },
+        { observed_at: Date.now() + 60_000 }, { pendingOperations: ['write'] }, { captcha: true }, { challenge: true },
+        { loginRequired: true }, { protectedSnapshot: true }, { userTakeover: true }]) {
+        expect(judgeFinish('done', '检查过', await diagnose(extra)).ok).toBe(false)
+      }
+      const afterClick = await collectFinishEvidence('denied', 'test', {
+        steps: [click, read()], goalText, reportOnly: true,
+      })
+      expect(judgeFinish('done', '已打开清单', afterClick).ok).toBe(false)
+      const reported = { id: 'end', name: 'browser_finish', status: 'done', result: JSON.stringify({
+        ok: true, finished: true, status: 'done', report_only: true,
+      }) }
+      const checked = createTaskCompletionCheck(() => ({ ...diagnostic, steps: [read(), reported], todos: [] }))
+      expect(checked.terminal()).toBe('done')
       expect((await check(goalText, click, 'different')).accessDenied).toBeUndefined()
       expect((await check(goalText, { ...click, result: JSON.stringify({ url, snapshot, httpStatus: 403, snapshotStale: true }) })).accessDenied).toBeUndefined()
       rememberPageSnap('denied', { url, title: '', snapshot: '403 拒绝访问', refs: [] })
@@ -66,6 +96,19 @@ describe('通用完成检查', () => {
   it('只读复核需要新证据，不能要求完成整站任务', () => {
     expect(judgeFinish('done','只读检查完毕',{reviewRequested:true}).ok).toBe(false)
     expect(judgeFinish('done','只读检查完毕',{reviewRequested:true,reviewObservationId:'new'}).ok).toBe(true)
+  })
+  it('收尾引用必须来自最新页面，真实引用不能覆盖待办、进度或无结果的写入', async () => {
+    const read = { id: 'read', kind: 'tool', label: '', name: 'browser_get_page', status: 'done',
+      result: JSON.stringify({ observation_id: 'read', observed_browser_id: 'tab', observed_at: Date.now(),
+        url: 'https://academy.example/lesson', snapshot: '当前进度' }) } as const
+    const check = (observationId: unknown) => collectFinishEvidence('tab', 'chat', { steps: [read], observationId })
+    const valid = await check('read')
+    expect(judgeFinish('done', '已读到当前进度', valid).ok).toBe(true)
+    for (const invalid of ['', 'not-read', 1]) expect(judgeFinish('done', '已完成', await check(invalid)).ok).toBe(false)
+    for (const extra of [{ planTotal: 3, planComplete: false }, { unresolved: 'incomplete' as const },
+      { playing: true }, { packagePending: true, progressRead: 'read', reviewRequested: true, reviewObservationId: 'read' }]) {
+      expect(judgeFinish('done', '已完成', { ...valid, ...extra }).ok).toBe(false)
+    }
   })
   it('只采纳当前标签、当前工具调用的工作流状态', async () => {
     const step = { id:'call',name:'browser_site_academy__study',status:'done',kind:'tool',result:JSON.stringify({ok:true,observation_id:'call',observed_browser_id:'tab',result:{workflowPending:true}}) } as any
@@ -94,15 +137,28 @@ it('超长回执和短回执必须给出相同的结束判定，保留只读来�
   }
 })
 
-it('独立回执不依赖显示文本，拒绝把未登录的结果当成已完成登录', async () => {
+it('未登录只能报告当前状态，不能凭句式或模型摘要宣称登录成功', async () => {
   const step = { id: 'a', name: 'browser_site_academy__login', status: 'done', kind: 'tool', result: '{}',
-    receipt: { ok: true, observed: true, read_only: true, result: { loggedIn: false } } } as any
-  const finish = async (goalText: string) => judgeFinish('done', '核对完成',
-    await collectFinishEvidence('tab', 'chat', { steps: [step], goalText }))
-  expect((await finish('帮我登录')).ok).toBe(false)
-  expect((await finish('查看是否登录')).ok).toBe(true)
-  step.receipt.read_only = false
-  expect((await finish('查看是否登录')).ok).toBe(false)
+    receipt: { ok: true, observed: true, read_only: true, observation_id: 'a', observed_browser_id: 'tab', observed_at: Date.now(),
+      result: { loggedIn: false } } } as any
+  const finish = async (goalText: string, reportOnly = false, steps = [step], prior: any[] = []) =>
+    judgeFinish('done', '已成功登录', await collectFinishEvidence('tab', 'chat', { steps, prior, goalText, reportOnly }))
+  for (const goal of ['帮我登录', '查看是否登录', 'Am I signed in?', '这账号还连着吗']) {
+    expect((await finish(goal)).ok).toBe(false)
+  }
+  expect(await finish('session?', true)).toMatchObject({ ok: true, summary: '当前网站未登录。' })
+  const read = (changes: object) => ({ ...step, receipt: { ...step.receipt, ...changes } })
+  const goal = '查看是否登录'
+  for (const changes of [{ read_only: false }, { observed: false }, { authentication_only: true }, { denied: true },
+    { observed_at: undefined }, { observed_at: Date.now() + 60_000 }, { observed_at: Date.now() - 125_000 },
+    { observation_id: 'other' }, { observed_browser_id: 'new-tab' }, { observation_id: undefined },
+    { result: { loggedIn: false, challenge: true } }, { result: { loggedIn: false, loginRequired: true } },
+    { result: { loggedIn: false, status: 'pending' } }, { result: { loggedIn: false, pageLoadTimedOut: true } }]) {
+    expect((await finish(goal, true, [read(changes)])).ok, JSON.stringify(changes)).toBe(false)
+  }
+  expect((await finish(goal, true, [step, { id: 'next', name: 'browser_get_page', status: 'done' }])).ok).toBe(false)
+  expect((await finish(goal, true, [step], [read({ read_only: false })])).ok).toBe(false)
+  expect((await finish(goal, true, [step], [{ ...step, name: 'browser_site_other__login' }])).ok).toBe(false)
 })
 
 it('无观察的新待办和同标签其他工具的成功都不能覆盖原流程', async () => {
@@ -127,10 +183,27 @@ it('明确要求完成时保留仓库内层 complete，旧待办不能用缺字�
       observed_browser_id: 'tab', observation_id: id, result }),
   }) as any
   const unfinished = step('1', { complete: false })
-  const judge = async (goalText: string, steps: any[], prior: any[] = []) =>
-    judgeFinish('done', '核对结束', await collectFinishEvidence('tab', 'chat', { goalText, steps, prior })).ok
-  expect(await judge('看看还有哪些未完成', [unfinished])).toBe(true)
-  expect(await judge('开始播放当前视频', [unfinished])).toBe(true)
+  const judge = async (goalText: string, steps: any[], prior: any[] = [], reportOnly = false) =>
+    judgeFinish('done', '核对结束', await collectFinishEvidence('tab', 'chat', { goalText, steps, prior, reportOnly })).ok
+  const status = (changes = {}) => ({ ...unfinished, result: JSON.stringify({
+    ...JSON.parse(unfinished.result), read_only: true, observed_at: Date.now(), ...changes,
+  }) })
+  const read = status()
+  expect(await judge('看看还有哪些未完成', [read], [], true)).toBe(true)
+  for (const invalid of [{ observed_at: undefined }, { observed_at: Date.now() + 60_000 },
+    { observed_at: Date.now() - 125_000 }, { loginRequired: true }, { watching: true },
+    { result: { complete: false, loginRequired: true } }]) {
+    expect(await judge('看看还有哪些未完成', [status(invalid)], [], true)).toBe(false)
+  }
+  expect(await judge('看看还有哪些未完成', [read, step('later', {})], [], true)).toBe(false)
+  expect(await judge('看看还有哪些未完成', [{ ...read, status: 'failed' }], [], true)).toBe(false)
+  expect(await judge('看看还有哪些未完成', [read], [read], true)).toBe(false)
+  expect(await judge('看看还有哪些未完成', [unfinished], [], true)).toBe(false)
+  expect(await judge('看看还有哪些未完成', [read], [unfinished], true)).toBe(false)
+  expect(await judge('看看还有哪些未完成', [read], [step('0', { workflowPending: true })], true)).toBe(false)
+  expect(await judge('开始播放当前视频', [step('v', { status: 'started' })])).toBe(true)
+  expect(await judge('开始播放当前视频', [unfinished])).toBe(false)
+  expect(await judge('帮我把作业做了', [read])).toBe(false)
   expect(await judge('完成当前任务', [unfinished])).toBe(false)
   expect(await judge('完成当前任务', [step('2', {})], [unfinished])).toBe(false)
   expect(await judge('完成当前任务', [step('3', { complete: true }, 'browser_site_other__workflow')], [unfinished])).toBe(false)

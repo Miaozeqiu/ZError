@@ -7,10 +7,10 @@ import { redactObject } from '../security/secretRedaction'
 import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatter } from './skillFormat'
 import { createWebsiteRepository, recoverCachedWebsiteDocument, repositoryPath, validateWebsiteSnapshot, type StoredWebsiteRepositoryDocument, type WebsiteRepositoryDocument, type WebsiteSnapshot } from './websiteRepositoryCore'
 import { publishedWebsite, CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
-import { findOpenWebsite, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
+import { findOpenWebsite, listOpenWebsites, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
 import { parseGitHubWebsiteUrl, type GitHubWebsiteSource } from './websiteRepositoryManifest'
 import { BUILTIN_WEBSITES, normalizeWebsiteHost, loadWebsiteIdentities, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
-import { browseEntryUrl, browseTarget, loginEntryUrl, loginTarget } from './websiteLoginEntry'
+import { browseEntryUrl, loginEntryUrl, mentionedWebsite } from './websiteLoginEntry'
 import { websiteHostAwait } from './websiteRuntime/abortable'
 export { CHAOXING_REPOSITORY, ZJOOC_REPOSITORY }
 export type { WebsiteRepositoryCandidate }
@@ -250,37 +250,36 @@ const wasRemovedFromOpen = (host: string) => registry.removedOpenHosts?.includes
 export const repositorySourceFor = (host: string) => configurations.get(host)?.source
 export const websiteRepositoryHosts = async () => { await loadRegistry(); return [...configurations.keys()] }
 
-export async function installedLoginEntry(goal: string) {
+export async function listOpenWebsiteRepositories(refresh = false) {
   await loadRegistry()
-  const site = loginTarget(goal, [...configurations.values()])
+  return listOpenWebsites(await request(), refresh)
+}
+
+export type WebsiteEntryHints = {
+  host: string
+  installed: boolean
+  browse?: string
+  login?: { url: string; tool: string }
+}
+
+/** Match a single site, including uninstalled sites for disambiguation. Read
+ * only the installed snapshot. This never navigates, installs or logs in. */
+export async function websiteEntryHints(text: string): Promise<WebsiteEntryHints | undefined> {
+  await loadRegistry()
+  const site = mentionedWebsite(text, [...configurations.values(), ...BUILTIN_WEBSITES.filter(site => !configurations.has(site.host))])
   if (!site || wasRemovedFromOpen(site.host)) return
-  const graph = await repositoryForHost(site.host).read('site-graph.json')
-  const tool = websiteToolsForHost(site.host).find(row => row.function.name.endsWith('__login'))
-  if (!tool || !graph.content) return
-  const url = loginEntryUrl(graph.content, site.host)
-  if (url) return { url, host: site.host, tool: tool.function.name }
-}
-
-function namedWebsite(goal: string) {
-  return browseTarget(goal, [...configurations.values(), ...BUILTIN_WEBSITES.filter(site => !configurations.has(site.host))])
-}
-
-/** 新用户仅提示首页查找入口，不能把内置站点名当成已安装的网站工具。 */
-export async function uninstalledBrowseTarget(goal: string) {
-  await loadRegistry()
-  const site = namedWebsite(goal)
-  if (site && !configurations.has(site.host) && !wasRemovedFromOpen(site.host)) return site.host
-}
-
-export async function installedBrowseEntry(goal: string) {
-  await loadRegistry()
-  // 未安装的已知网站也参与消歧。入口查找只读本地快照，不主动安装或刷新。
-  const site = namedWebsite(goal)
-  if (!site || !configurations.has(site.host) || wasRemovedFromOpen(site.host)) return
-  const graph = await repositoryForHost(site.host).read('site-graph.json')
-  if (!graph.content || !websiteToolsForHost(site.host).some(row => !row.function.name.endsWith('__login'))) return
-  const url = browseEntryUrl(graph.content, site.host)
-  if (url && installedExperienceHost(websitePrimaryHost(url)) === site.host) return { url, host: site.host }
+  const { host } = site
+  if (!configurations.has(host)) return { host, installed: false }
+  const graph = await repositoryForHost(host).read('site-graph.json')
+  if (!graph.content) return
+  const tools = websiteToolsForHost(host)
+  const browse = tools.some(row => !row.function.name.endsWith('__login')) ? browseEntryUrl(graph.content, host) : undefined
+  const login = tools.find(row => row.function.name.endsWith('__login'))
+  const url = login && loginEntryUrl(graph.content, host)
+  const hints: WebsiteEntryHints = { host, installed: true }
+  if (browse && installedExperienceHost(websitePrimaryHost(browse)) === host) hints.browse = browse
+  if (login && url && installedExperienceHost(websitePrimaryHost(url)) === host) hints.login = { url, tool: login.function.name }
+  if (hints.browse || hints.login) return hints
 }
 
 const pending = new Map<string, Promise<void>>()

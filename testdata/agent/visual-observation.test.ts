@@ -46,7 +46,7 @@ describe('按本轮的可用证据切换网页观察方式', () => {
     expect(hint([read, step('browser_get_page', { ...page, busy: true })])).toBeUndefined()
   })
   it('受保护、尚未稳定或存在未核实操作的页面不做主动视觉建议', () => {
-    for (const flag of ['busy', 'sensitive', 'captcha', 'protectedSnapshot']) {
+    for (const flag of ['busy', 'sensitive', 'captcha', 'protectedSnapshot', 'loginInput']) {
       rememberPageSnap(browserId, { ...page, hasGraphics: true, [flag]: true })
       expect(hint([miss, miss]), flag).toBeUndefined()
     }
@@ -58,9 +58,11 @@ describe('按本轮的可用证据切换网页观察方式', () => {
     expect(hint([], { run: { operations: [{ state: 'uncertain' }] } })).toBeUndefined()
     expect(hint([], { run: { operations: [{ state: 'pending' }] } })).toBeUndefined()
     expect(hint([], { run: { needsObservation: true } })).toBeUndefined()
-    const login = url + '/login'
-    rememberPageSnap(browserId, { ...page, url: login, hasGraphics: true })
-    expect(hint([], { url: login })).toBeUndefined()
+    for (const address of [url + '/login', url + '?access_token=test', url + '#/sign-in',
+      url + '?api%5fkey=test', 'https://name:pass@example.test/', url + '?next=%2Fcaptcha']) {
+      rememberPageSnap(browserId, { ...page, url: address, hasGraphics: true })
+      expect(hint([], { url: address })).toBeUndefined()
+    }
   })
   it('换了搜索词但仍只找到同一行旧信息时才建议换方法，不把新行和新上下文当成重复', () => {
     rememberPageSnap(browserId, page)

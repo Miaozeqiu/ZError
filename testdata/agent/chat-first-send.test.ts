@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => 'fixture-grant') }))
 
 const api = vi.hoisted(() => ({
-  title: vi.fn(), selected: vi.fn(),
+  title: vi.fn(), selected: vi.fn(), url: vi.fn(),
   read: vi.fn(), write: vi.fn(), redact: vi.fn(), subjects: vi.fn(), run: vi.fn(), claim: vi.fn(), context: vi.fn((text: string) => text),
 }))
 vi.mock('../../src/services/security/secureStore', () => ({
@@ -12,7 +12,7 @@ vi.mock('../../src/services/security/secureStore', () => ({
 }))
 vi.mock('../../src/services/app/database', () => ({ databaseService: { listStudySubjects: api.subjects } }))
 vi.mock('../../src/services/browser/appBrowser', () => ({
-  peekAppBrowserUrl: () => '',
+  peekAppBrowserUrl: api.url,
   isBrowserHome: (url: string) => !url || url === 'zerror://home',
 }))
 vi.mock('../../src/services/browser/control', async () => ({ browserControlState: (await import('vue')).reactive({}), claimBrowserForNewMessage: api.claim }))
@@ -25,17 +25,16 @@ vi.mock('../../src/services/study/timelineSummary', () => ({ finalizeStudySessio
 vi.mock('../../src/services/agent/agentProfiles', () => ({ getActiveAgentProfile: () => ({}) }))
 vi.mock('../../src/services/agent/agentSkills', () => ({ getEnabledSkillCatalog: () => [] }))
 vi.mock('../../src/services/agent/browserLoop', () => ({ formatBrowserLiveContext: () => '' }))
-vi.mock('../../src/services/agent/browserTask', () => ({ rememberBrowserTaskIntent: vi.fn() }))
 vi.mock('../../src/services/platform', () => ({ bindAllWatchAgents: vi.fn(), flushAllWatchAfterTurn: vi.fn(), dropAllWatchQueues: vi.fn() }))
 vi.mock('../../src/services/platform/panelAccess', () => ({ packAgentPanel: vi.fn() }))
 vi.mock('../../src/services/chaoxing/browser/playback', () => ({ ensureStudyWatch: vi.fn(), liveStudyPlayback: () => ({ playing: false }) }))
 vi.mock('../../src/services/agent/chatWatch', () => ({ stopWatchFor: vi.fn() }))
-vi.mock('../../src/services/agent/agentApproval', () => ({ cancelApprovalsForSession: vi.fn() }))
+vi.mock('../../src/services/agent/agentApproval', () => ({ cancelApprovalsForSession: vi.fn(), setAutomaticApproval: vi.fn() }))
 vi.mock('../../src/services/agent/agentWait', () => ({ wakeAgentWait: vi.fn() }))
 vi.mock('../../src/services/agent/subagent/owner', () => ({ abortChildrenOf: vi.fn() }))
 vi.mock('../../src/services/agent/chatStudy', () => ({
   browserStatePrefix: async () => '', studyStatePrefix: async () => '', lastUserText: () => '',
-  loadLiveExploreRefs: vi.fn(), maybeCompactContext: vi.fn(), modelUserContent: api.context,
+  maybeCompactContext: vi.fn(), modelUserContent: api.context,
   scheduleStudyProgressEval: vi.fn(), shouldAutoEvalStudy: () => ({ yes: false }), toMultimodalUserContent: vi.fn(),
 }))
 vi.mock('../../src/services/agent/context', () => ({
@@ -63,6 +62,7 @@ beforeEach(async () => {
   api.write.mockResolvedValue(undefined)
   api.redact.mockImplementation(async value => value)
   api.subjects.mockResolvedValue([])
+  api.url.mockReturnValue('')
   api.claim.mockResolvedValue(false)
   api.run.mockResolvedValue({ text: '回复', aborted: false })
   api.selected.mockReturnValue(null)
@@ -71,6 +71,85 @@ beforeEach(async () => {
   send = (await import('../../src/services/agent/chatLoop')).sendChatMessage
 })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+
+describe('普通对话不隐式附加网页', () => {
+  const openingPage = { id: 'current-tab', url: 'https://example.test/board', revision: 2 }
+  beforeEach(async () => {
+    hydration.resolve(null)
+    await store.chatStoreReady
+    const session = store.createChat({ title: '网页' })
+    session.browserId = openingPage.id
+    api.url.mockReturnValue(openingPage.url)
+  })
+  it.each([
+    '只查当前表格中第七行',
+    '这个页面有哪些项目？',
+    '统计本页列表里的人数',
+    'Summarize the current page.',
+    '这张表上谁值班？',
+    '查看本页这个说法的英文翻译',
+    '概括本页四个字的含义',
+    'Tell me what “this page” means in Chinese.',
+    '先等我授权，再告诉我当前页面里有几个人。',
+    '你有权限查看这个页面吗？',
+    '当前页面可以被你读取吗？',
+    '你能看见当前页面吗？',
+    '这页？',
+    '只有我同意之后才能查看本页。',
+    '查看当前页前先问我。',
+    '仅凭聊天上下文解答，这张表上次有几个条目？',
+    '查看本页时仅限本地，内容不可外传。',
+    '查看本页，先把名字脱敏。',
+    '你怎么知道当前页面的名字？',
+    'Can you see this page?',
+    'What tools could you use to read this page?',
+    'Wait until I consent, then read the current page.',
+    'After I give you permission, summarize this page.',
+    'Summarize this page locally only.',
+    'Use only our conversation to summarize the current page.',
+    'Summarize this page after I give the go-ahead.',
+    'Tell me what is on this page without sending its content to any external service.',
+    '别看当前页，解释一下 http 原理',
+    '不要读取这个页面',
+    '别直接去读取当前页，解释一下浏览器是什么。',
+    '不要把这个网页的内容发给模型，告诉我如何保护隐私。',
+    '不要把当前页内容传给模型，我只想知道你能看到什么？',
+    '只根据我们之前的对话，总结这个页面叫什么。',
+    '请勿在后台查看当前页。',
+    '这个页面禁止外发。你能回答什么？',
+    'Show me the password on this page.',
+    'What is my account number on this page?',
+    'Do not automatically inspect this page. What can you normally do?',
+    '查看本页后点击第二个按钮',
+    '怎么实现页面滚动？',
+    '你好',
+    '查看当前页面的密码',
+    '查看当前页面并登录',
+    '本页填表后提交',
+    '列出我之前提到的三门课',
+    '只读 https://other.test 这页',
+    '帮我看当前页面，随后下载文件',
+    '如果我查看本页会怎样？',
+    '当前表格如何修改？',
+  ])('只让模型决定要不要调用读取工具 %s', async text => {
+    const pending = send(text)
+    await vi.advanceTimersByTimeAsync(5)
+    await pending
+    expect(api.run).toHaveBeenCalledOnce()
+    expect(api.run.mock.calls[0][0].openingPage).toBeUndefined()
+  })
+  it('附加网页只对这条消息有效，不写入历史和下一次请求', async () => {
+    const first = send('概括一下', undefined, { openingPage })
+    await vi.advanceTimersByTimeAsync(5)
+    await first
+    expect(api.run.mock.calls[0][0].openingPage).toEqual(openingPage)
+    expect(store.activeChat.value!.messages[0]).not.toHaveProperty('openingPage')
+    const second = send('请看本页')
+    await vi.advanceTimersByTimeAsync(5)
+    await second
+    expect(api.run.mock.calls[1][0].openingPage).toBeUndefined()
+  })
+})
 
 describe('会话标题', () => {
   const finish = async (text: string, options?: Parameters<typeof send>[2]) => {
@@ -92,10 +171,11 @@ describe('会话标题', () => {
     api.title.mockReturnValue(title.promise)
     const pending = send('帮我看下英语的 Unit 6 听力作业，先别交', undefined, { modelText: '工具内部上下文' })
     const session = store.activeChat.value!
-    expect(session.title).toBe('英语 Unit 6 听力作业')
+    expect(session.title).toBe('新对话')
     expect(api.title).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     await pending
+    expect(session.title).toBe('英语 Unit 6 听力作业')
     expect(store.sessionIsStreaming(session)).toBe(false)
     expect(store.chatAborts.has(session.id)).toBe(false)
     expect(api.title).toHaveBeenCalledOnce()
@@ -128,6 +208,10 @@ describe('会话标题', () => {
     if (action === 'clear') {
       session.browserId = 'browser'
       store.clearBrowserChat('browser')
+    }
+    if (action !== 'rename') {
+      const { setAutomaticApproval } = await import('../../src/services/agent/agentApproval')
+      expect(setAutomaticApproval).toHaveBeenCalledWith(session.id, false)
     }
     expect(signal.aborted).toBe(true)
     title.resolve('迟到的内容')
@@ -169,6 +253,45 @@ describe('会话标题', () => {
     expect(session.messages).toHaveLength(6)
   })
 
+  it('原生脱敏完成前截断的前缀也不能出现在侧栏或延时保存中', async () => {
+    await setup()
+    const masking = deferred<string>()
+    const prefix = '甲'.repeat(36)
+    api.redact.mockReturnValueOnce(masking.promise)
+    const pending = send(prefix + 'secret-boundary-case')
+    const session = store.activeChat.value!
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(session.title).toBe('新对话')
+    expect(JSON.stringify(session)).not.toContain('secr')
+    expect(JSON.stringify(api.write.mock.calls)).not.toContain('secr')
+    store.renameChat(session.id, '保留我的标题')
+    masking.resolve(prefix + '{{secret:site/domain/password}}')
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(session.title).toBe('保留我的标题')
+    expect(api.title).not.toHaveBeenCalled()
+  })
+
+  it('重新概括旧消息先脱敏完整文本和文件名，不把截断后的前缀发送给模型', async () => {
+    await setup()
+    const session = store.createChat({ title: '手动' })
+    const secret = 'private-boundary-value'
+    const text = '乙'.repeat(596) + secret
+    const fileName = '丙'.repeat(76) + secret + '.doc'
+    session.messages.push({ id: 'old', role: 'user', content: text, status: 'done', steps: [],
+      modelContent: '仅供工具使用', attachments: [{ fileName, filePath: '/local/private-path' }] })
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replaceAll(secret, '{{secret:site/domain/password}}')))
+    const { summarizeChatTitle } = await import('../../src/services/agent/chatTitleGeneration')
+    await summarizeChatTitle(session.id)
+    expect(api.redact.mock.calls[0][0]).toEqual([{ text, files: [fileName] }])
+    expect(api.title).toHaveBeenCalledOnce()
+    expect(JSON.parse(api.title.mock.calls[0][0])).toEqual([{ text: '乙'.repeat(596), files: ['丙'.repeat(76) + '.doc'] }])
+    expect(session.title).toBe('文件导入')
+    api.redact.mockRejectedValueOnce(new Error('安全存储暂不可用'))
+    await summarizeChatTitle(session.id)
+    expect(api.title).toHaveBeenCalledOnce()
+  })
+
   it('模型选择变化后不会把上一轮请求交给新提供商', async () => {
     await setup()
     api.run.mockImplementationOnce(async () => {
@@ -203,20 +326,20 @@ describe('first message preparation', () => {
     await vi.advanceTimersByTimeAsync(0); await pending
     const turn = api.run.mock.calls[0][0]
     expect(turn.modelPrompt).toContain(goal)
-    expect(turn.hasWebsiteEntry).toBeUndefined()
     const first = await turn.liveContext()
     expect(first).toContain('zjooc.cn')
+    expect(first).toContain('提到站点不代表要求访问或登录')
     expect(first).toContain('browser_home_shortcuts(action=list)')
     expect(first).not.toContain('browser_site_zjooc__')
     const assistant = store.activeChat.value!.messages.find(m => m.id === turn.assistantId)!
     assistant.steps = [{ name: 'browser_home_shortcuts', kind: 'tool', status: 'done', result: '{}' } as any]
-    expect(await turn.liveContext()).not.toContain('目标站点是 zjooc.cn')
+    expect(await turn.liveContext()).not.toContain('【站点目录，仅供参考】')
   })
 
   it('聊天中重复输入其他网站的已知密码时，不把该站引用送给模型', async () => {
     hydration.resolve(null); await store.chatStoreReady
     const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
-    rememberRedaction('known-password-in-new-chat', '{{secret:site/chaoxing/password}}')
+    rememberRedaction('known-password-in-new-chat', '{{secret:site/chaoxing/password}}', new AbortController().signal)
     const pending = send('在浙学的密码是 known-password-in-new-chat')
     await vi.advanceTimersByTimeAsync(0); await pending
     expect(api.redact).toHaveBeenCalledWith(expect.stringContaining(UNBOUND_SITE_CREDENTIAL), { unboundSiteCredentials: true })
@@ -238,6 +361,48 @@ describe('first message preparation', () => {
       modelPrompt: expect.stringContaining('导入本地题库'),
     }))
     expect(api.context).toHaveBeenCalledWith(expect.stringContaining('自行选择合适的位置创建文件夹'), expect.anything())
+  })
+
+  it('从文件发起的聊天在安全检查前不暴露标题或附件，检查后只改展示名', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const { startFileImportChat } = await import('../../src/services/agent/chatStarters')
+    const filePath = '/tmp/private-name.docx'
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replaceAll('private-name', '已隐藏')))
+    const pending = startFileImportChat({ filePath })
+    expect(store.activeChat.value?.title).toBe('新对话')
+    expect(JSON.stringify(store.activeChat.value)).not.toContain('private-name')
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(store.activeChat.value?.title).toBe('导入 已隐藏.docx')
+    expect(store.activeChat.value?.attachments?.[0]).toMatchObject({ fileName: '已隐藏.docx', filePath })
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('private-name')
+    expect(api.title).not.toHaveBeenCalled()
+  })
+
+  it('编码过的文件夹名称和路径按展示文字脱敏，保留定位 ID 和同一引用的重复出现', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const { encodeFolderToken, parseFolderTokens } = await import('../../src/services/agent/folderTokens')
+    const name = '测试值#甲'
+    const folder = { folderId: 12, folderName: name, folderPath: '目录/' + name }
+    const ref = encodeFolderToken(folder)
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replaceAll(name, '已隐藏')))
+    const pending = send('比较 ' + ref + ' 和 ' + ref, [{ kind: 'folder', ...folder, fileName: name, filePath: 'folder:12' }])
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const msg = store.activeChat.value!.messages[0]
+    expect(parseFolderTokens(msg.content)).toEqual(Array(2).fill({ folderId: 12, folderName: '已隐藏', folderPath: '目录/已隐藏' }))
+    expect(msg.attachments?.[0]).toMatchObject({ folderId: 12, fileName: '已隐藏', folderName: '已隐藏', folderPath: '目录/已隐藏' })
+    expect(JSON.stringify(store.activeChat.value)).not.toContain(name)
+    expect(JSON.stringify(store.activeChat.value)).not.toContain(encodeURIComponent(name))
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain(name)
+  })
+
+  it.each(['only the text', { content: '已处理', quotes: [] }])('安全存储返回缺字段时禁止回退到原引用 — %j', async response => {
+    hydration.resolve(null); await store.chatStoreReady
+    api.redact.mockResolvedValueOnce(response)
+    const pending = send('正文', undefined, { quotes: ['private-quote'] })
+    await vi.advanceTimersByTimeAsync(0); await pending
+    expect(api.run).not.toHaveBeenCalled()
+    expect(JSON.stringify(store.activeChat.value)).not.toContain('private-quote')
+    expect(store.activeChat.value?.messages[0].inputUnavailable).toBe(true)
   })
 
   it('prefills a graph request for the selected subject without creating or sending a chat', async () => {
@@ -294,7 +459,7 @@ describe('first message preparation', () => {
   it('只发文字引用时保留引用并脱敏，标题不会带上引用符号', async () => {
     hydration.resolve(null); await store.chatStoreReady
     const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
-    rememberRedaction('known-quote-value', '{{secret:site/example/password}}')
+    rememberRedaction('known-quote-value', '{{secret:site/example/password}}', new AbortController().signal)
     const pending = send('', undefined, { quotes: ['案例分析。known-quote-value', '原文中的隐藏值'] })
     expect(JSON.stringify(store.activeChat.value!.messages[0])).not.toContain('known-quote-value')
     api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replace('隐藏值', '已脱敏')))
@@ -317,8 +482,9 @@ describe('first message preparation', () => {
       question: '哪一项正确？', key: 'B', text: '选项正文',
     }
     const pending = send('', undefined, { quizOptionQuotes: [quote] })
-    expect(store.activeChat.value?.messages[0]).toMatchObject({ content: '', quizOptionQuotes: [quote] })
+    expect(store.activeChat.value?.messages[0].quizOptionQuotes).toBeUndefined()
     await vi.advanceTimersByTimeAsync(0); await pending
+    expect(store.activeChat.value?.messages[0]).toMatchObject({ content: '', quizOptionQuotes: [quote] })
     expect(api.run.mock.calls[0][0].modelPrompt).toContain('引用题目：哪一项正确？\n选项 B：选项正文')
     expect(store.activeChat.value?.messages[0].modelContent).toContain('选项 B：选项正文')
   })
@@ -341,11 +507,12 @@ describe('first message preparation', () => {
     expect(store.activeChatId.value).toBe(draftId)
     const pending = send('第一条消息')
     expect(store.newChatSelected.value).toBe(false)
-    expect(store.activeChat.value).toMatchObject({ id: draftId, title: '第一条消息', studySubjectId: 7 })
+    expect(store.activeChat.value).toMatchObject({ id: draftId, title: '新对话', studySubjectId: 7 })
     expect(store.chatSessions.value.map(session => session.id)).toEqual([draftId, 'older'])
     expect(store.liveSession('older')?.messages).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(0)
     await pending
+    expect(store.activeChat.value?.title).toBe('第一条消息')
   })
 
   it('定期保存仍在运行的对话和工具记录，避免长任务中断后丢失整轮', async () => {
@@ -378,13 +545,13 @@ describe('first message preparation', () => {
     model.resolve({ text: '', aborted: true }); await pending
     expect(store.activeChat.value?.messages[1].stopReason).toBe('browser-takeover')
   })
-  it('shows the message immediately and keeps the active streaming turn when old history finishes loading', async () => {
+  it('reserves both message IDs immediately and publishes the text only once native masking finishes', async () => {
     const model = deferred<any>()
     api.run.mockReturnValue(model.promise)
     const pending = send('第一条问题')
     const current = store.activeChat.value!
     expect(current.messages.map(message => message.role)).toEqual(['user', 'assistant'])
-    expect(current.messages[0].content).toBe('第一条问题')
+    expect(current.messages[0]).toMatchObject({ content: '', inputUnavailable: true })
     expect(current.messages[1]).toMatchObject({ status: 'streaming', waiting: true })
     expect(api.redact).not.toHaveBeenCalled()
     expect(api.subjects).not.toHaveBeenCalled()
@@ -392,6 +559,8 @@ describe('first message preparation', () => {
     hydration.resolve([{ id: 'older', title: '旧对话', messages: [{ id: 'old-reply', status: 'streaming', steps: [] }] }])
     await vi.advanceTimersByTimeAsync(0)
     expect(store.activeId.value).toBe(current.id)
+    expect(current.messages[0].content).toBe('第一条问题')
+    expect(current.messages[0].inputUnavailable).toBeUndefined()
     expect(store.liveSession(current.id)?.messages[1].status).toBe('streaming')
     expect(store.liveSession('older')?.messages[0].status).toBe('failed')
     expect(api.run).toHaveBeenCalledOnce()
@@ -413,45 +582,92 @@ describe('first message preparation', () => {
     expect(api.run).not.toHaveBeenCalled()
   })
 
-  it('waits for native redaction, rejects duplicate sends, and ignores a late subject match after stopping', async () => {
+  it('redacts quoted fields and model-only text while keeping quiz identities unchanged', async () => {
     hydration.resolve(null); await store.chatStoreReady
-    const redaction = deferred<string>(), subjects = deferred<any[]>()
+    const { rememberRedaction, UNBOUND_SITE_CREDENTIAL } = await import('../../src/services/security/secretRedaction')
+    rememberRedaction('sensitive-quote', '{{secret:site/fixture/password}}', new AbortController().signal)
+    const option = { messageId: 'quiz', stepId: 'step', uid: 'sensitive-quote', question: 'sensitive-quote', key: 'A', text: 'sensitive-quote' }
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replace('native-private', '原生已隐藏')))
+    const pending = send('解释一下', undefined, { quotes: [option], modelText: 'sensitive-quote native-private' })
+    expect(store.activeChat.value!.messages[0].modelContent).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(0); await pending
+    const msg = store.activeChat.value!.messages[0]
+    expect(msg.quizOptionQuotes).toEqual([{ ...option, text: UNBOUND_SITE_CREDENTIAL, question: UNBOUND_SITE_CREDENTIAL }])
+    expect(msg.modelContent).toContain('原生已隐藏')
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('native-private')
+    expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('sensitive-quote')
+  })
+
+  it('waits for native redaction, rejects duplicate sends, and ignores a late browser claim after stopping', async () => {
+    hydration.resolve(null); await store.chatStoreReady
+    const redaction = deferred<string>(), claim = deferred<boolean>()
     api.redact.mockReturnValue(redaction.promise)
-    api.subjects.mockReturnValue(subjects.promise)
+    api.claim.mockReturnValue(claim.promise)
     const pending = send('测试科目 synthetic-private')
     await send('重复点击发送')
     expect(store.activeChat.value?.messages).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(0)
     expect(api.run).not.toHaveBeenCalled()
     expect(api.subjects).not.toHaveBeenCalled()
+    expect(JSON.stringify(store.activeChat.value)).not.toContain('synthetic-private')
     redaction.resolve('测试科目 {{secret:site/example/password}}')
     await vi.advanceTimersByTimeAsync(0)
     expect(store.activeChat.value?.messages[0].content).not.toContain('synthetic-private')
+    expect(api.claim).toHaveBeenCalledOnce()
     store.stopChat(); await pending
-    subjects.resolve([{ id: 7, name: '测试科目' }])
+    claim.resolve(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(store.activeChat.value?.studySubjectId).toBeUndefined()
     expect(api.run).not.toHaveBeenCalled()
   })
 
-  it('passes only redacted text to the model and retains automatic subject selection', async () => {
+  it('does not bind a subject from a name or subject_id example and passes only redacted text', async () => {
     hydration.resolve(null); await store.chatStoreReady
-    api.redact.mockResolvedValue('测试科目 {{secret:site/example/password}}')
+    api.redact.mockResolvedValue('测试科目 subject_id=9 是什么 {{secret:site/example/password}}')
     api.subjects.mockResolvedValue([{ id: 7, name: '测试科目' }])
     const pending = send('测试科目 synthetic-private')
     await vi.advanceTimersByTimeAsync(0); await pending
-    expect(store.activeChat.value?.studySubjectId).toBe(7)
-    expect(api.run.mock.calls[0][0]).toMatchObject({ streamSubjectId: 7 })
+    expect(store.activeChat.value?.studySubjectId).toBeUndefined()
+    expect(api.subjects).not.toHaveBeenCalled()
+    expect(api.run.mock.calls[0][0].streamSubjectId).toBeUndefined()
     expect(api.run.mock.calls[0][0].modelPrompt).toContain('{{secret:site/example/password}}')
     expect(api.run.mock.calls[0][0].modelPrompt).not.toContain('synthetic-private')
+  })
+
+  it('脱敏失败的编辑器输入只留在本机会话的待发送区，重试再次脱敏且不能自动重发', async () => {
+    hydration.resolve(null)
+    await store.chatStoreReady
+    const { resumeQueuedTurn } = await import('../../src/services/agent/chatLoop')
+    const { pendingTurns, queuePaused, nextQueuedTurn } = await import('../../src/services/agent/turnInbox')
+    api.redact.mockRejectedValueOnce(new Error('private-echo'))
+    const pending = send('原文 private-text', undefined, { quotes: ['private-quote'], whileBusy: 'steer' })
+    await vi.advanceTimersByTimeAsync(0)
+    await pending
+    const id = store.activeChat.value!.id
+    expect(JSON.stringify([store.activeChat.value, api.write.mock.calls])).not.toContain('private-')
+    expect(pendingTurns(id)[0]).toMatchObject({ awaitingRedaction: true, steer: false })
+    expect(queuePaused(id)).toBe(true)
+    expect(nextQueuedTurn(id, true)).toBeUndefined()
+    expect(api.run).not.toHaveBeenCalled()
+    api.redact.mockImplementation(async data => JSON.parse(JSON.stringify(data).replaceAll('private-', '已隐藏')))
+    const retry = resumeQueuedTurn(id)
+    await vi.advanceTimersByTimeAsync(1)
+    await retry
+    expect(api.run).toHaveBeenCalledOnce()
+    expect(api.run.mock.calls[0][0].modelPrompt).toContain('原文 已隐藏text')
+    expect(api.run.mock.calls[0][0].modelPrompt).toContain('已隐藏quote')
+    expect(JSON.stringify(api.run.mock.calls)).not.toContain('private-')
+    expect(pendingTurns(id)).toEqual([])
   })
 
   it('shows initialization failures in the chat and never bypasses failed native redaction', async () => {
     hydration.resolve(null); await store.chatStoreReady
     api.redact.mockRejectedValue(new Error('安全存储暂不可用'))
-    const pending = send('问题')
+    const pending = send('private-message', undefined, { quotes: ['private-quote'], modelText: 'private-model' })
     await vi.advanceTimersByTimeAsync(0); await pending
     expect(store.activeChat.value?.messages[1]).toMatchObject({ status: 'failed', error: '安全存储暂不可用' })
+    expect(JSON.stringify([store.activeChat.value, api.write.mock.calls])).not.toContain('private-')
+    expect(store.activeChat.value?.title).toBe('新对话')
     expect(api.subjects).not.toHaveBeenCalled()
     expect(api.run).not.toHaveBeenCalled()
   })
@@ -472,6 +688,24 @@ it('rehydrates an interrupted video checkpoint without restarting timers, and re
   const args = api.run.mock.calls[0][0]
   expect(args.systemPrompt).toContain('完成第一至第三章，包括测验')
   expect(args.systemPrompt).toContain('不能复用旧 ref')
+})
+
+it('指定消息 ID 能带补充内容恢复上一次中断，旧按钮不能重放', async () => {
+  hydration.resolve(null)
+  await store.chatStoreReady
+  const { newRun } = await import('../../src/services/agent/core/run')
+  const session = store.createChat()
+  session.messages.push({ id: 'goal', role: 'user', status: 'done', content: '复核目录', steps: [] },
+    { id: 'interrupted', role: 'assistant', status: 'stopped', content: '', steps: [],
+      run: { ...newRun('run', 1), status: 'interrupted', goalMessageId: 'goal' } })
+  const options = { sessionId: session.id, resumeFrom: 'interrupted' }
+  const pending = send('只核对前两项', undefined, options)
+  expect(session.messages.at(-1)?.run).toMatchObject({ recoveredFrom: 'run', goalMessageId: 'goal' })
+  await vi.advanceTimersByTimeAsync(0)
+  await pending
+  await expect(send('继续', undefined, options)).rejects.toThrow('任务已变化')
+  expect(api.run).toHaveBeenCalledOnce()
+  expect(session.messages).toHaveLength(4)
 })
 
 it('does not resurrect an older failed task when the latest run has already completed', async () => {

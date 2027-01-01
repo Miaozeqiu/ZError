@@ -1,4 +1,7 @@
 import type { CliHandlerGroup } from '../contracts'
+import { captureOpeningPage, pageUnavailable } from '../../agent/openingObservation'
+import { browserControlRevision, userControlsBrowser } from '../../browser/control'
+import { peekAppBrowserUrl } from '../../browser/appBrowser'
 import { cliAttachment } from '../../agent/attachmentGrants'
 import { requiredText } from '../values'
 import { taskSnapshot, sessionBusy } from '../tasks'
@@ -18,11 +21,19 @@ export const agentHandlers = {
     await modelConfigManager.ready; await context.assertActive()
     if (!modelConfigManager.getSelectedAgentModel()) throw new Error('请先使用 models select 选择 Agent 模型')
     const text = requiredText(p.text, 'text')
+    const resumeFrom = p.resumeFrom === undefined ? undefined : requiredText(p.resumeFrom, 'resumeFrom')
+    if (resumeFrom && !p.sessionId) throw new Error('恢复任务需要指定 sessionId')
+    if (p.includePage === true && !p.sessionId) throw new Error('附加当前网页需要指定 sessionId')
     const session = p.sessionId !== undefined ? store.liveSession(requiredText(p.sessionId, 'sessionId')) : store.createChat({ activate: false })
     if (!session) throw new Error('对话不存在')
     if (sessionBusy(session) || store.chatAborts.has(session.id)) throw new Error('对话正在运行，请等待或先停止')
+    const id = session.browserId
+    const openingPage = p.includePage === true && id ? captureOpeningPage({
+      id, url: peekAppBrowserUrl(id), revision: browserControlRevision(session.id), userControls: userControlsBrowser(session.id),
+    }) : undefined
+    if (p.includePage === true && !openingPage) throw new Error(pageUnavailable)
     const messageId = crypto.randomUUID()
-    const execution = sendChatMessage(text, p.file ? [cliAttachment(p.file)] : undefined, { sessionId: session.id, assistantId: messageId })
+    const execution = sendChatMessage(text, p.file ? [cliAttachment(p.file)] : undefined, { sessionId: session.id, assistantId: messageId, openingPage, resumeFrom })
     if (!session.messages.some(message => message.id === messageId)) {
       await execution
       throw new Error('任务未被接受，没有创建任务消息')

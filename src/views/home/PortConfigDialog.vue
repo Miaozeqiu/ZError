@@ -2,14 +2,9 @@
   <Teleport to="body">
     <div v-if="show" class="dialog-overlay" @click="handleOverlayClick">
       <div class="dialog-panel port-config-panel" @click.stop>
-        <div class="dialog-header">
-          <button class="btn-back" @click="$emit('close')" title="取消">
-            <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-              <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-            </svg>
-          </button>
-          <h3 class="dialog-title" style="visibility:hidden">配置端口</h3>
-          <button class="btn-confirm" @click="handleConfirm" :disabled="!isValid">确认</button>
+        <div class="dialog-header dialog-header--centered">
+          <h3 class="dialog-title">配置端口</h3>
+          <DialogCloseButton @click="$emit('close')" />
         </div>
 
         <div class="dialog-body">
@@ -29,12 +24,17 @@
             <div v-if="error" class="error-message">{{ error }}</div>
           </div>
         </div>
+        <footer class="dialog-actions">
+          <button type="button" class="account-dialog-cancel" @click="$emit('close')">取消</button>
+          <button type="button" class="btn-confirm" @click="handleConfirm" :disabled="!isValid">确认</button>
+        </footer>
       </div>
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { ref, watch, computed, nextTick } from 'vue'
 
 interface Props {

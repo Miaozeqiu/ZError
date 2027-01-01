@@ -19,8 +19,8 @@
           <button
             type="button"
             class="import-repository-button icon-action-btn icon-action-btn--add icon-action-btn--sm"
-            title="导入 GitHub 仓库"
-            aria-label="导入 GitHub 仓库"
+            title="添加网站仓库"
+            aria-label="添加网站仓库"
             @click="openRepositoryImport"
           >
             <Icon icon="lucide:plus" width="16" height="16" aria-hidden="true" />
@@ -31,10 +31,7 @@
         <div v-if="accountNamesError" class="install-error" role="alert">{{ accountNamesError }}</div>
         <div v-if="websites.length" class="network-group">
           <div v-for="site in websites" :key="site.id" class="setting-item website-row" :data-website="site.id"
-            tabindex="0" aria-haspopup="menu" :aria-expanded="menu.siteId === site.id"
             @contextmenu.stop.prevent="openWebsiteMenu(site, $event)"
-            @keydown.shift.f10.prevent="openWebsiteMenu(site, $event)"
-            @keydown.enter.self.prevent="openWebsiteMenu(site, $event)"
           >
             <div class="setting-info website-heading">
               <span class="website-icon" aria-hidden="true">
@@ -54,6 +51,18 @@
                 <span class="setting-description website-domain-label">{{ site.domains.join(', ') }}</span>
               </div>
             </div>
+            <button
+              type="button"
+              class="website-more icon-action-btn icon-action-btn--ghost icon-action-btn--sm"
+              title="更多操作"
+              :aria-label="site.name + '的更多操作'"
+              aria-haspopup="menu"
+              :aria-expanded="menu.siteId === site.id"
+              @click="openWebsiteMenu(site, $event)"
+              @keydown.shift.f10.prevent="openWebsiteMenu(site, $event)"
+            >
+              <Icon icon="lucide:ellipsis" width="18" height="18" aria-hidden="true" />
+            </button>
             <p class="website-sync-status" role="status">{{ repositoryState(site)?.error }}</p>
           </div>
         </div>
@@ -63,6 +72,7 @@
     </div>
 
     <UnifiedContextMenu :visible="Boolean(menuSite)" :x="menu.x" :y="menu.y" :menu-items="websiteMenuItems"
+      :anchor="menu.anchor"
       exclusive-key="website-settings-menu" menu-class="website-context-menu settings-popup"
       @close="menu.siteId = ''" @item-click="selectWebsiteAction" />
 
@@ -82,12 +92,20 @@
         </div>
       </div>
       <div v-if="repositoryImportOpen" class="dialog-overlay settings-popup" @click="closeRepositoryImport">
-        <form class="dialog-panel account-dialog" role="dialog" aria-modal="true" aria-labelledby="repository-import-title" @click.stop @submit.prevent="repositoryCandidates.length ? confirmRepositoryImport() : inspectRepository()" @keydown.escape.prevent="closeRepositoryImport">
-          <div class="dialog-header"><h3 id="repository-import-title" class="dialog-title">导入 GitHub 网站仓库</h3></div>
+        <form class="dialog-panel account-dialog repository-dialog" role="dialog" aria-modal="true" aria-labelledby="repository-import-title" @click.stop @submit.prevent="repositoryCandidates.length ? confirmRepositoryImport() : inspectRepository()" @keydown.escape.prevent="closeRepositoryImport">
+          <div class="dialog-header">
+            <h3 id="repository-import-title" class="dialog-title">添加网站仓库</h3>
+            <DialogCloseButton ref="repositoryClose" :disabled="repositoryImportBusy" @click="closeRepositoryImport" />
+          </div>
           <div class="dialog-body">
-            <div class="form-group">
-              <label class="form-label" for="repository-import-url">仓库链接</label>
-              <input id="repository-import-url" v-model="repositoryImportUrl" class="form-input" placeholder="https://github.com/用户名/网站仓库" :disabled="repositoryImportBusy" autocomplete="off" spellcheck="false" required>
+            <OpenWebsiteCatalog v-if="!repositoryCandidates.length" :busy="repositoryImportBusy"
+              @busy="openInstallBusy = $event" @installed="refreshWebsites" />
+            <label class="form-label" for="repository-import-url">从 GitHub 导入</label>
+            <div class="repository-url-row">
+              <input id="repository-import-url" v-model="repositoryImportUrl" class="form-input" placeholder="GitHub 仓库链接或 owner/repo" :disabled="repositoryImportBusy" autocomplete="off" spellcheck="false" required>
+              <button v-if="!repositoryCandidates.length" type="submit" class="account-dialog-cancel" :disabled="repositoryImportBusy || !repositoryImportUrl.trim()">
+                {{ githubBusy ? '读取中…' : '读取仓库' }}
+              </button>
             </div>
             <div v-if="repositoryCandidates.length" class="repository-candidates" role="radiogroup" aria-label="选择要导入的网站">
               <label v-for="(candidate, index) in repositoryCandidates" :key="candidate.website.host" class="repository-candidate">
@@ -98,9 +116,9 @@
               <p class="group-hint">Agent 将参考所选网站的操作经验；修改只保存在本机。</p>
             </div>
             <p v-if="repositoryImportError" class="install-error" role="alert">{{ repositoryImportError }}</p>
-            <div class="account-dialog-footer">
-              <button type="button" class="account-dialog-cancel" :disabled="repositoryImportBusy" @click="closeRepositoryImport">取消</button>
-              <button type="submit" class="btn-confirm" :disabled="repositoryImportBusy || !repositoryImportUrl.trim()">{{ repositoryImportBusy ? '处理中…' : repositoryCandidates.length ? '确认导入' : '读取仓库' }}</button>
+            <div v-if="repositoryCandidates.length" class="account-dialog-footer">
+              <button type="button" class="account-dialog-cancel" :disabled="repositoryImportBusy" @click="repositoryCandidates = []; repositoryCandidateIndex = 0; repositoryImportError = ''">返回</button>
+              <button type="submit" class="btn-confirm" :disabled="repositoryImportBusy">{{ repositoryImportBusy ? '导入中…' : '确认导入' }}</button>
             </div>
           </div>
         </form>
@@ -182,12 +200,14 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { invoke } from '@tauri-apps/api/core'
 import { defineAsyncComponent, computed, nextTick, reactive, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import '../../utils/ui/agentIcons'
 import UnifiedContextMenu, { type MenuItem } from '../../components/ui/UnifiedContextMenu.vue'
 import AgentBehaviorSettings from './AgentBehaviorSettings.vue'
+import OpenWebsiteCatalog from './OpenWebsiteCatalog.vue'
 import { agentSkillsState } from '../../services/agent/agentSkills'
 import SecureSecretInput from '../../components/ui/SecureSecretInput.vue'
 import { isNativeSecureStore, isSecretReference } from '../../services/security/secureStore'
@@ -221,7 +241,7 @@ const experienceStatus = (site: WebsiteSettingsItem) => {
   if (state?.refreshing) return '同步中…'
   return state?.source === 'repository' ? '已同步' : '离线资料'
 }
-const menu = reactive({ siteId: '', x: 0, y: 0 })
+const menu = reactive({ siteId: '', x: 0, y: 0, anchor: null as HTMLElement | null })
 const menuSite = computed(() => websites.value.find(site => site.id === menu.siteId))
 const websiteMenuItems = computed<MenuItem[]>(() => {
   const site = menuSite.value
@@ -237,10 +257,14 @@ const websiteMenuItems = computed<MenuItem[]>(() => {
   ]
 })
 const openWebsiteMenu = async (site: WebsiteSettingsItem, event: MouseEvent | KeyboardEvent) => {
-  const row = event.currentTarget as HTMLElement
   const keyboard = event instanceof KeyboardEvent || (!event.clientX && !event.clientY)
-  const rect = row.getBoundingClientRect()
-  Object.assign(menu, { siteId: site.id, x: keyboard ? rect.left : event.clientX, y: keyboard ? rect.bottom : event.clientY })
+  const anchor = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null
+  if (event.type === 'click' && menu.siteId === site.id) {
+    menu.siteId = ''
+    return
+  }
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  Object.assign(menu, { siteId: site.id, anchor, x: keyboard ? rect.left : event.clientX, y: keyboard ? rect.bottom : event.clientY })
   if (keyboard) {
     await nextTick()
     document.querySelector<HTMLElement>('.website-context-menu [role="menuitem"]:not([aria-disabled="true"])')?.focus()
@@ -278,24 +302,36 @@ const confirmDeletion = async () => {
     deletionError.value = error instanceof Error ? error.message : String(error)
   } finally { deleting.value = false }
 }
-const repositoryImportOpen = ref(false), repositoryImportBusy = ref(false), repositoryImportUrl = ref(''), repositoryImportError = ref('')
+const repositoryImportOpen = ref(false), repositoryImportUrl = ref(''), repositoryImportError = ref('')
+const githubBusy = ref(false), openInstallBusy = ref(false)
+const repositoryImportBusy = computed(() => githubBusy.value || openInstallBusy.value)
 const repositoryCandidates = ref<WebsiteRepositoryCandidate[]>([]), repositoryCandidateIndex = ref(0)
-const openRepositoryImport = () => { repositoryImportUrl.value = ''; repositoryImportError.value = ''; repositoryCandidates.value = []; repositoryImportOpen.value = true }
+const repositoryClose = ref<InstanceType<typeof DialogCloseButton>>()
+// 操作结束后按钮可能已被“已安装”替换，保留弹窗的键盘焦点。
+watch(repositoryImportBusy, busy => {
+  if (!busy && document.activeElement === document.body) repositoryClose.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
+const openRepositoryImport = () => {
+  repositoryImportUrl.value = ''; repositoryImportError.value = ''; repositoryCandidates.value = []
+  repositoryImportOpen.value = true
+  nextTick(() => repositoryClose.value?.focus({ preventScroll: true }))
+}
 const closeRepositoryImport = () => { if (!repositoryImportBusy.value) repositoryImportOpen.value = false }
 watch(repositoryImportUrl, () => { repositoryCandidates.value = []; repositoryCandidateIndex.value = 0; repositoryImportError.value = '' })
 const inspectRepository = async () => {
-  repositoryImportBusy.value = true; repositoryImportError.value = ''
+  if (repositoryImportBusy.value || !repositoryImportUrl.value.trim()) return
+  githubBusy.value = true; repositoryImportError.value = ''
   try { repositoryCandidates.value = await previewWebsiteRepository(repositoryImportUrl.value) }
   catch (error) { repositoryImportError.value = error instanceof Error ? error.message : '读取仓库失败' }
-  finally { repositoryImportBusy.value = false }
+  finally { githubBusy.value = false }
 }
 const confirmRepositoryImport = async () => {
   const candidate = repositoryCandidates.value[repositoryCandidateIndex.value]
-  if (!candidate) return
-  repositoryImportBusy.value = true; repositoryImportError.value = ''
+  if (!candidate || repositoryImportBusy.value) return
+  githubBusy.value = true; repositoryImportError.value = ''
   try { await importWebsiteRepository(candidate); await refreshWebsites(); repositoryImportOpen.value = false }
   catch (error) { repositoryImportError.value = error instanceof Error ? error.message : '导入失败，已有资料保持不变' }
-  finally { repositoryImportBusy.value = false }
+  finally { githubBusy.value = false }
 }
 let websiteRevision = 0
 const refreshWebsites = async () => {
@@ -481,13 +517,21 @@ const submitWebsite = async () => {
 
 .agent-section-title { margin: 0; font: inherit; }
 .website-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.repository-candidates { display: flex; flex-direction: column; gap: 10px; }
+.repository-dialog { display: flex; flex-direction: column; width: 460px; max-height: min(480px, 90vh); box-sizing: border-box; }
+.repository-dialog .dialog-header { flex: none; padding: var(--close-inset) var(--close-inset) var(--close-inset) 24px; }
+.repository-dialog .dialog-body { min-height: 0; max-height: none; padding-top: 16px; }
+.repository-dialog .dialog-body:has(.open-catalog) { display: flex; flex-direction: column; }
+.repository-dialog button:disabled { opacity: .5; cursor: default; }
+.repository-url-row { display: flex; align-items: center; gap: 10px; }
+.repository-url-row .form-input { min-width: 0; font-size: 13px; }
+.repository-url-row button { flex: none; font-size: 13px; padding: 8px 12px; }
+.repository-candidates { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; }
 .repository-candidate { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; cursor: pointer; }
 .repository-candidate img { flex-shrink: 0; object-fit: contain; }
 .repository-candidate > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .repository-candidate > span > span { color: var(--text-secondary); font-size: 12px; }
 .group-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
-.website-row { position: relative; }
+.settings-form .website-row { position: relative; grid-template-columns: minmax(0, 1fr) auto; }
 .website-heading { display: flex; align-items: center; gap: 10px; }
 .website-label {
   display: flex;
@@ -501,7 +545,9 @@ const submitWebsite = async () => {
 .website-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 24px; width: 24px; height: 24px; color: var(--text-secondary); }
 .website-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 5px; opacity: 0; }
 .website-icon img.is-loaded { opacity: 1; }
-.website-row:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; border-radius: 6px; }
+.website-more.icon-action-btn { width: 24px; height: 24px; }
+.website-more[aria-expanded="true"] { color: var(--text-primary); background: var(--platform-config-toggle-button-hover-bg); }
+.website-more:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .website-delete-confirm { background: var(--color-error, #be3030); }
 .website-sync-status { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .account-site-label { margin-bottom: 16px; }

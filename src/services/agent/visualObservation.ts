@@ -1,15 +1,15 @@
 import { cachedPageSnap } from '../browser/engine/pageSnap'
 import type { AgentChatMessage } from './chatTypes'
+import { allowsPageContext } from './pageContextUrl'
 
 const noScreenshots = /(?:不要|不许|不允许|不用|无需|禁止|别|勿|不能|不得|避免)[^，。！？\n]{0,10}(?:截图|截屏|拍屏|看图|图像)|只(?:读|看|用)(?:页面)?(?:文字|文本)|\b(?:no|without|don't|do not|avoid|never)\b[^.,!?\n]{0,24}(?:screenshots?|screen ?captures?|images?)/i
-const privatePage = /(?:^|[./_-])(?:login|sign[-_]?in|passport\d*|password|auth|oauth\d*|captcha|checkout|payment|pay)(?:[./_?#-]|$)/i
 
 // Only recommend a different observation method, never take a screenshot or
 // grant permission. The evidence is local to this task, tab and current URL.
 export function visualObservationHint(browserId: string, url: string, task: string, active: AgentChatMessage) {
   const page = cachedPageSnap(browserId)
-  if (!task || !page || !/^https?:\/\//i.test(url) || page.url !== url || page.captcha || page.busy ||
-      page.protectedSnapshot || page.sensitive || page.httpStatus === 403 || privatePage.test(url) || noScreenshots.test(task) ||
+  if (!task || !page || page.url !== url || page.captcha || page.loginInput || page.busy ||
+      page.protectedSnapshot || page.sensitive || page.httpStatus || !allowsPageContext(url) || noScreenshots.test(task) ||
       active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')) return ''
 
   let lastMatches: string | undefined

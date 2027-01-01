@@ -121,7 +121,7 @@
     opacity 0.2s ease, filter 0.2s ease;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .platform-item.platform-list-move {
     transition: none;
   }
@@ -745,6 +745,22 @@ input[type="password"].api-key-input::-ms-reveal {
   color: var(--model-item-active-text);
 }
 
+button.model-item {
+  min-height: 44px;
+  font: inherit;
+  text-align: left;
+}
+
+.model-image-price {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.model-list-hint [role="alert"] {
+  color: var(--text-danger, #c44);
+}
+
 .model-info {
   flex: 1;
   min-width: 0;
@@ -839,10 +855,11 @@ input[type="password"].api-key-input::-ms-reveal {
   to   { transform: scale(1); opacity: 1; }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .model-more-button { transition: none; }
   .model-more-button:active { transform: none; }
-  .model-dot { animation: none; }
+  .model-dot, .invite-gift-wrap { animation: none; }
+  .gift-lid, .invite-gift-wrap { transition: none; }
 }
 
 /* 空状态样式 */
@@ -1113,6 +1130,16 @@ input[type="password"].api-key-input::-ms-reveal {
 }
 
 @container (max-width: 440px) {
+  button.model-item {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+
+  .model-image-price {
+    flex-basis: 100%;
+    padding-left: 34px;
+  }
+
   .ze-detail .platform-overview .ze-guest {
     grid-template-columns: auto minmax(0, 1fr);
   }

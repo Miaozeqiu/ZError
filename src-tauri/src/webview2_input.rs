@@ -290,8 +290,15 @@ pub(crate) async fn dispatch(app: &AppHandle, id: &str, args: &Value) -> Result<
 }
 
 async fn fill_selection(view: &Webview, object: &str, phase: &str) -> Result<Value, String> {
+    const SELECT: &str = concat!(
+        "function(phase){return ",
+        include_str!("webview2_input/select_for_fill.js"),
+        ".call(this,phase,",
+        include_str!("browser_credential_field.js"),
+        ");}",
+    );
     let response = cdp(view, "Runtime.callFunctionOn", json!({
-        "objectId": object, "functionDeclaration": include_str!("webview2_input/select_for_fill.js"),
+        "objectId": object, "functionDeclaration": SELECT,
         "arguments": [{"value": phase}], "returnByValue": true
     })).await?;
     Ok(response["result"]["value"].clone())
@@ -542,7 +549,10 @@ async fn act(
         let text = args["text"].as_str().ok_or("缺少填写内容")?;
         crate::browser_cursor::show_webview_cursor(view, "type", x, y);
         let selection = fill_selection(view, object, "focus").await?;
-        if selection == "keyboard" {
+        if selection == "credential" {
+            return Ok(json!({"ok":false,"filled":false,"reason":"invalid","dispatched":false,"retry":false,
+                "error":"账号密码请通过 browser_request_credentials 获取本站引用，再用 browser_type(secret_ref=变量) 填写。"}));
+        } else if selection == "keyboard" {
             verify(view, doc).await?;
             key(view, "a", "KeyA", 65, 2).await?;
         } else if selection != "range" {

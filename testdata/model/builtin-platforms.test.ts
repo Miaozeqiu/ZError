@@ -40,6 +40,73 @@ it('全新安装包含 ZE 平台、完整 API 地址和内置官网图标，不�
   expect(decodeURIComponent(ze.icon!)).toContain('fill="#ffd400"')
 })
 
+it('本机未设置密钥时默认关闭，手动选择优先于密钥变化、重启和目录更新', async () => {
+  const platform = { id: 'third', name: 'Third', baseUrl: 'https://third.test/v1', enabled: true, models: [{ id: 'third-model' }] }
+  remote.fetch.mockResolvedValue({ platforms: [platform] })
+  let manager = await load()
+  const current = () => manager.getPlatforms().find(item => item.id === platform.id)!
+  await manager.syncRemotePlatforms()
+  expect(current().enabled).toBe(false)
+  manager.updatePlatform(platform.id, { apiKey: '  ' })
+  expect(current().enabled).toBe(false)
+  manager.updatePlatform(platform.id, { apiKey: 'test-key' })
+  expect(current().enabled).toBe(true)
+  manager.setSelectedAgentModel('third-model')
+  expect(manager.getSelectedAgentModel()?.id).toBe('third-model')
+  manager.updatePlatform(platform.id, { apiKey: '' })
+  expect(current().enabled).toBe(false)
+  expect(manager.getSettings().selectedAgentModel).toBeNull()
+  manager.updatePlatform(platform.id, { enabled: true })
+  await manager.save()
+  manager = await load()
+  expect(current().enabled).toBe(true)
+  remote.fetch.mockResolvedValue({ platforms: [{ ...platform, enabled: false }] })
+  await manager.syncRemotePlatforms()
+  expect(current().enabled).toBe(true)
+  manager.updatePlatform(platform.id, { enabled: false })
+  manager.updatePlatform(platform.id, { apiKey: 'new-test-key' })
+  await manager.save()
+  manager = await load()
+  expect(current().enabled).toBe(false)
+})
+
+it('旧配置只迁移主动关闭的开关，自动关闭状态不会在重启后锁死', async () => {
+  const base = { name: 'Test', displayName: 'Test', baseUrl: 'https://example.test/v1', models: [] }
+  storage.saved = { platforms: [
+    { ...base, id: 'empty', apiKey: '', enabled: true },
+    { ...base, id: 'disabled', apiKey: 'test-key', enabled: false },
+  ], globalSettings: {} } as ModelSettings
+  let manager = await load()
+  const id = manager.addPlatform({ ...base, apiKey: '' })
+  expect(manager.getPlatforms().filter(p => p.enabled).map(p => p.id)).toEqual(['ze-default'])
+  await manager.save()
+  manager = await load()
+  for (const platformId of ['empty', 'disabled', id]) manager.updatePlatform(platformId, { apiKey: 'new-key' })
+  expect(manager.getPlatforms().filter(p => !p.enabled).map(p => p.id)).toEqual(['disabled'])
+})
+
+it('共享密钥和 CLI 写入遵循相同的本地平台开关', async () => {
+  const manager = await load()
+  remote.fetch.mockResolvedValue({ platforms: [{
+    name: 'DeepSeek', id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', models: [{ id: 'chat' }],
+  }] })
+  await manager.syncRemotePlatforms()
+  const current = () => manager.getPlatforms().find(item => item.id === 'deepseek')!
+  expect(current().enabled).toBe(false)
+  manager.setDeepSeekApiKey('shared-key')
+  expect(current().enabled).toBe(true)
+  manager.setDeepSeekApiKey('')
+  expect(current().enabled).toBe(false)
+  const { modelHandlers } = await import('../../src/services/cli/handlers/models')
+  const setKey = (apiKey: string) => modelHandlers['models.key']({ platformId: 'deepseek', apiKey }, { assertActive: async () => {} })
+  await setKey('cli-key')
+  expect(manager.getPlatformApiKey(current())).toBe('cli-key')
+  expect(current().enabled).toBe(true)
+  manager.updatePlatform('deepseek', { enabled: false })
+  await setKey('updated-key')
+  expect(current().enabled).toBe(false)
+})
+
 it('旧配置升级和导入只补充一次内置平台，并保留原有平台', async () => {
   const custom = { id: 'custom_test', name: '已有平台', displayName: '已有平台', baseUrl: 'https://example.test/v1', apiKey: 'synthetic-key', models: [], enabled: true }
   storage.saved = { platforms: [custom], globalSettings: {} } as ModelSettings
@@ -89,6 +156,48 @@ it('Open 新增的 ZE 模型和能力在同步和重启后保留，连接仍使�
   }
 })
 
+it('单独同步生图目录，CLI 选择在重启、目录重排和停用后保留，移除型号时回退', async () => {
+  let manager = await load()
+  const ze = manager.getPlatforms()[0]
+  const image = (modelId: string) => ({ id: 'ze-default_' + modelId, modelId, displayName: modelId,
+    category: 'image', apiProtocol: 'openai-images', endpoint: '/ai/v1/images/generations' })
+  const first = { ...image('artist'), questionCallsPerImage: 31.25 }
+  const second = { ...image('studio'), questionCallsPerImage: -1 }
+  const catalog = (imageModels: unknown[]) => remote.fetch.mockResolvedValue({ platforms: [{ ...ze, imageModels }] })
+  catalog([first, second, second, null, { ...image('forged'), id: 'custom_forged' },
+    { ...image('url'), endpoint: 'https://other.test/images' }, { ...image('bad'), apiProtocol: 'openai-chat' }])
+  await manager.syncRemotePlatforms()
+  expect(manager.getSettings().selectedImageModel).toBe(first.id)
+  expect(manager.getPlatforms()[0].imageModels?.map(m => [m.modelId, m.questionCallsPerImage])).toEqual([['artist', 31.25], ['studio', undefined]])
+  expect(manager.getPlatforms()[0].models.some(m => m.id === first.id)).toBe(false)
+  const { modelHandlers } = await import('../../src/services/cli/handlers/models')
+  const ctx = { assertActive: async () => {} }
+  await expect(modelHandlers['models.select']({ role: 'image', id: ze.models[0].id }, ctx)).rejects.toThrow('生图模型')
+  await expect(modelHandlers['models.select']({ role: 'agent', id: first.id }, ctx)).rejects.toThrow('模型不存在')
+  await modelHandlers['models.select']({ role: 'image', id: second.id }, ctx)
+  expect(manager.getSettings().selectedAgentModel).toBeNull()
+  manager = await load()
+  expect(manager.getSettings().selectedImageModel).toBe(second.id)
+  manager.updatePlatform(ze.id, { enabled: false })
+  const { imageModelCatalog } = await import('../../src/services/model/builtinPlatforms')
+  expect(imageModelCatalog(manager.getSettings()).models).toEqual([])
+  manager.updatePlatform(ze.id, { enabled: true })
+  catalog([image('latest'), first, second])
+  await manager.syncRemotePlatforms()
+  expect(imageModelCatalog(manager.getSettings()).defaultModel.id).toBe(second.id)
+  await manager.save()
+  manager = await load()
+  catalog([first])
+  await manager.syncRemotePlatforms()
+  expect(manager.getSettings().selectedImageModel).toBe(first.id)
+  await manager.save()
+  manager = await load()
+  catalog([])
+  await manager.syncRemotePlatforms()
+  expect(manager.getSettings().selectedImageModel).toBeNull()
+  expect(imageModelCatalog(manager.getSettings()).models).toEqual([])
+})
+
 it('删除后重启不恢复，主动重置配置才恢复干净的默认项', async () => {
   let manager = await load()
   manager.updatePlatform('ze-default', { apiKey: 'synthetic-key', name: '用户修改' })
@@ -122,7 +231,7 @@ it('未登录时禁止选择 ZE 模型，退出后只暂停已有选择，其他
   const ze = manager.getPlatforms().find(platform => platform.id === 'ze-default')!
   const id = ze.models[0].id
   const other = { ...ze.models[0], platformId: 'custom', id: 'custom_model' }
-  manager.getPlatforms().push({ ...ze, id: 'custom', models: [other] })
+  manager.getPlatforms().push({ ...ze, id: 'custom', apiKey: 'test-key', models: [other] })
   expect(config.availableModels.value.map(model => model.id)).toEqual([other.id])
   for (const select of [
     config.toggleSelectedTextModel, config.toggleSelectedAgentModel, config.toggleSelectedSummaryModel,
@@ -211,6 +320,7 @@ it('未登录时 ZE 不占答题名额，选满后仍遵守数量上限', async 
     ...ze.models[0], platformId: 'custom', id: 'custom_' + i,
   }))
   manager.getPlatforms().push({ ...ze, id: 'custom', models })
+  manager.updatePlatform('custom', { enabled: true })
   authToken.value = 'test-token'
   manager.toggleSelectedTextModel(ze.models[0].id)
   authToken.value = ''

@@ -2,21 +2,81 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import {
-  cancelApprovalsForSession, pendingAgentApproval, requestAgentApproval, resolveAgentApproval,
+  cancelApprovalsForSession, pendingAgentApproval, requestAgentApproval, resolveAgentApproval, setAutomaticApproval,
   type AgentApprovalKind,
 } from '../../src/services/agent/agentApproval'
 import AgentApprovalBar from '../../src/components/agent/AgentApprovalBar.vue'
+import { setAgentPolicy } from '../../src/services/agent/agentPolicy'
 
 const ask = (sessionId: string, title: string, signal?: AbortSignal, kind: AgentApprovalKind = 'write_skill') =>
   requestAgentApproval({ sessionId, title, detail: '目标文件', signal, kind })
 
 afterEach(() => {
+  setAutomaticApproval('a', false)
   cancelApprovalsForSession('a')
   cancelApprovalsForSession('b')
   vi.useRealTimers()
 })
 
 describe('按对话确认 Agent 操作', () => {
+  it('帮我批准只影响当前对话的新请求，切回请求批准后恢复询问', async () => {
+    const pending = ask('a', '尚未处理')
+    setAutomaticApproval('a', true)
+    expect(pendingAgentApproval('a')?.title).toBe('尚未处理')
+    const other = ask('b', '其他对话')
+    expect(pendingAgentApproval('b')?.title).toBe('其他对话')
+    for (const kind of ['agreement', 'submit', 'write_skill', 'delete_folder', 'delete_subject', 'question_server'] as const) {
+      await expect(ask('a', '后续请求', undefined, kind)).resolves.toBe(true)
+    }
+    await expect(ask('a', '已取消', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+    setAutomaticApproval('a', false)
+    resolveAgentApproval('a', pendingAgentApproval('a')!.id, false)
+    await expect(pending).resolves.toBe(false)
+    const next = ask('a', '再次确认')
+    expect(pendingAgentApproval('a')?.title).toBe('再次确认')
+    cancelApprovalsForSession('a')
+    cancelApprovalsForSession('b')
+    await expect(Promise.all([next, other])).resolves.toEqual([false, false])
+  })
+
+  it('总是允许一键批准当前服务操作，仅记住相同方向，支持撤销', async () => {
+    const server = (sessionId: string, serverAction: 'start' | 'stop') => requestAgentApproval({
+      sessionId, kind: 'question_server', serverAction, title: '本机题库服务',
+    })
+    const once = server('a', 'stop')
+    const stale = pendingAgentApproval('a')!.id
+    resolveAgentApproval('a', stale, true)
+    await expect(once).resolves.toBe(true)
+    const stop = server('a', 'stop')
+    const request = pendingAgentApproval('a')!
+    resolveAgentApproval('a', stale, 'always')
+    expect(pendingAgentApproval('a')).toBe(request)
+    const root = document.createElement('div')
+    const app = createApp(() => h(AgentApprovalBar, { request }))
+    app.mount(root)
+    try {
+      expect(root.querySelector('input')).toBeNull()
+      expect(Array.from(root.querySelectorAll('button'), b => b.textContent)).toEqual(['总是允许此操作', '拒绝', '允许'])
+      root.querySelector<HTMLButtonElement>('.remember-action')!.click()
+      await expect(stop).resolves.toBe(true)
+      expect(JSON.parse(localStorage.getItem('zerror-agent-policy')!)).toMatchObject({
+        alwaysStopQuestionServer: true, alwaysStartQuestionServer: false,
+      })
+      await expect(server('b', 'stop')).resolves.toBe(true)
+      const start = server('b', 'start')
+      expect(pendingAgentApproval('b')?.serverAction).toBe('start')
+      resolveAgentApproval('b', pendingAgentApproval('b')!.id, false)
+      await expect(start).resolves.toBe(false)
+    } finally {
+      app.unmount()
+      setAgentPolicy({ alwaysStopQuestionServer: false })
+    }
+    const revoked = server('a', 'stop')
+    expect(pendingAgentApproval('a')?.serverAction).toBe('stop')
+    cancelApprovalsForSession('a')
+    await expect(revoked).resolves.toBe(false)
+  })
+
   it.each(['write_skill', 'submit'] as const)('%s 只能显式允许，等待不会自动放行', async kind => {
     vi.useFakeTimers()
     const completed = vi.fn()

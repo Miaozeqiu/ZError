@@ -1,10 +1,11 @@
 import { cachedPageSnap, snapshotContentChanged, type CachedPageSnap } from '../../browser/engine/pageSnap'
 import type { BrowserReadScope } from './clickReview'
+import { freshObservation } from './run'
 
 const complete = (page: CachedPageSnap | null): page is CachedPageSnap => Boolean(page
   && page.documentStamp && page.snapshot.trim() && !page.busy && !page.sensitive && !page.captcha
   && !page.httpStatus && !page.protectedSnapshot && !page.textTruncated && !page.framesCapped
-  && page.at <= Date.now() && Date.now() - page.at <= 120_000)
+  && freshObservation(page.at))
 
 // A scroll at the boundary may return an identical, newly captured document.
 // Bind that no-op to a prior observation. It never verifies a pending write.
