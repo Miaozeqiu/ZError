@@ -6,8 +6,8 @@
     @after-enter="finishPaneEnter"
     @enter-cancelled="finishPaneEnter"
   >
-  <aside v-show="visible" class="agent-browser-pane"
-    :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS, 'blur-workspace': isWindows && visible && agentBrowserExpanded }"
+  <aside v-show="paneVisible" class="agent-browser-pane" :inert="obscured || undefined"
+    :class="{ 'is-expanded': agentBrowserExpanded, 'is-macos': isMacOS, 'blur-workspace': isWindows && nativeVisible && agentBrowserExpanded }"
     :style="browserFrameStyle" aria-label="浏览器工作区">
     <div class="browser-pane-inner">
     <header class="browser-pane-head" :data-tauri-drag-region="agentBrowserExpanded ? '' : undefined">
@@ -21,7 +21,9 @@
     <button v-if="!agentBrowserExpanded" ref="previewButtonRef" class="browser-preview" type="button" aria-label="放大浏览器" @click="expandBrowser">
       <span class="browser-preview-frame">
         <span ref="previewHostRef" class="browser-preview-screen">
-          <span v-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
+          <img v-if="frozenPreview" class="browser-preview-still" :src="frozenPreview" alt="" draggable="false" />
+          <span v-else-if="obscured" class="browser-preview-placeholder"><Icon icon="lucide:monitor" width="28" height="28" /></span>
+          <span v-else-if="busy || paneEntering || !currentAgentBrowser" class="browser-preview-placeholder">
             <Icon icon="lucide:monitor" width="28" height="28" />
             <span>{{ error ? '浏览器未能打开' : '正在打开浏览器…' }}</span>
           </span>
@@ -103,7 +105,7 @@ import {
   browserAudioMuted, browserHomeUrl, goBackBrowserView,
   goForwardBrowserView, hideAllBrowserViews, hostBounds, hostnameOf, isBrowserHome, listenBrowserLoad,
   navigateBrowserView, normalizeBrowserUrl, patchAppBrowser, reloadBrowserView,
-  setBrowserAudioMuted, setBrowserBounds, setBrowserZoom, showBrowserView,
+  screenshotBrowserView, setBrowserAudioMuted, setBrowserBounds, setBrowserZoom, showBrowserView,
 } from '../../services/browser/appBrowser'
 import { isTauriEnvironment } from '../../services/app/environmentDetector'
 import { browserCapabilities, type BrowserCapabilities } from '../../services/browser/capabilities'
@@ -140,9 +142,31 @@ const loading = ref(false)
 const controlBusy = ref(false)
 const closingTabId = ref('')
 const shownId = ref('')
-const visible = computed(() => props.active && !props.obscured)
+// 原生网页不能盖住弹窗。侧栏保留布局，全屏浏览器仍需整体让出弹窗层级。
+const nativeVisible = computed(() => props.active && !props.obscured)
+const paneVisible = computed(() => props.active && (!agentBrowserExpanded.value || !props.obscured))
 const userInControl = computed(() => userControlsBrowser(activeChatId.value || ''))
 const verificationPending = computed(() => awaitingBrowserVerification(currentAgentBrowser.value?.id))
+const frozenPreview = ref('')
+
+// 只在遮挡开始时取一帧，不等待截图才隐藏原生窗口，也不把图片写入会话。
+watch(
+  [() => props.obscured, paneVisible, activeChatId, () => currentAgentBrowser.value?.id,
+    () => currentAgentBrowser.value?.url, verificationPending] as const,
+  ([covered, inPane, chat, id, url, verifying], [wasCovered, , previousChat, previousId, previousUrl], onCleanup) => {
+    const samePage = chat === previousChat && id === previousId && url === previousUrl
+    // 关闭弹窗后保留这一帧，直到同一网页重新显示。
+    if (!covered && inPane && !verifying && samePage) return
+    frozenPreview.value = ''
+    if (!covered || wasCovered || !inPane || verifying || !samePage || !id || id !== shownId.value) return
+    let current = true
+    onCleanup(() => { current = false })
+    void screenshotBrowserView(id).then(shot => {
+      if (current && (!shot.url || shot.url === url)) frozenPreview.value = shot.image
+    }).catch(() => { /* 受保护页面保留占位图标。 */ })
+  },
+)
+
 const canInteract = computed(() => agentBrowserExpanded.value && userInControl.value && !controlBusy.value)
 type WebDialog = { id: string; origin: string; kind: string; message: string; defaultText: string }
 const dialog = ref<WebDialog | null>(null)
@@ -150,7 +174,7 @@ const dialogText = ref('')
 // 选中标签早于原生操作权注册。只向已显示且仍由用户控制的标签查询弹窗。
 const dialogTabId = computed(() => {
   const id = shownId.value
-  return visible.value && canInteract.value && id === currentAgentBrowser.value?.id && id !== closingTabId.value ? id : ''
+  return nativeVisible.value && canInteract.value && id === currentAgentBrowser.value?.id && id !== closingTabId.value ? id : ''
 })
 watch(dialogTabId, (id, _, onCleanup) => {
   dialog.value = null
@@ -306,7 +330,7 @@ const syncView = () => {
     do {
       syncAgain = false
       if (disposed) break
-      if (!visible.value) {
+      if (!nativeVisible.value) {
         shownKey = ''
         shownId.value = ''
         await hideAllBrowserViews().catch(() => undefined)
@@ -327,7 +351,7 @@ const syncView = () => {
         }
         const id = currentId && shownId.value === currentId ? currentId : await ensureAgentBrowser(sessionId)
         if (initializing) await nextTick()
-        if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
+        if (disposed || !nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
         if (paneEntering.value) continue
         if (!expanded && isWindows) alignPreviewFrame(previewHostRef.value)
         const bounds = expanded ? hostBounds(hostRef.value) : hostBounds(previewHostRef.value, 'preview')
@@ -343,18 +367,19 @@ const syncView = () => {
         const key = `${id}:${expanded}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}:${renderer?.width},${renderer?.height}:${window.innerWidth},${window.innerHeight},${window.devicePixelRatio}`
         if (key !== shownKey) {
           await setBrowserBounds(id, bounds)
-          if (disposed || !visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
+          if (disposed || !nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) { syncAgain = true; continue }
           if (paneEntering.value) continue
           // 位置更新不能反复 show/提升原生层级，也不能重新打开标签页。
           if (shownId.value !== id) await showBrowserView(id)
           shownId.value = id
           shownKey = key
           // 用户若在等待原生调用时收起或切换了对话，马上隐藏，禁止旧任务晚到后重新显示。
-          if (!visible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) syncAgain = true
+          if (!nativeVisible.value || activeChatId.value !== sessionId || currentAgentBrowser.value?.id !== id || agentBrowserExpanded.value !== expanded) syncAgain = true
         }
         error.value = ''
       } catch (value) { showError(value) }
       finally { if (initializing) busy.value = false }
+      if (nativeVisible.value) frozenPreview.value = ''
     } while (syncAgain)
   })().finally(() => { syncFlight = undefined })
   return syncFlight
@@ -371,9 +396,9 @@ const updateBounds = () => {
   boundsRaf = window.requestAnimationFrame(() => { boundsRaf = 0; void syncView() })
 }
 const onKey = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && agentBrowserExpanded.value && visible.value && !(event.target instanceof HTMLInputElement)) collapseBrowser()
+  if (event.key === 'Escape' && agentBrowserExpanded.value && nativeVisible.value && !(event.target instanceof HTMLInputElement)) collapseBrowser()
 }
-watch([visible, agentBrowserExpanded, () => currentAgentBrowser.value?.id, activeChatId], () => { shownKey = ''; error.value = ''; void nextTick(syncView) })
+watch([nativeVisible, agentBrowserExpanded, () => currentAgentBrowser.value?.id, activeChatId], () => { shownKey = ''; error.value = ''; void nextTick(syncView) })
 watch([() => props.dismissed, agentBrowserHasTasks, verificationHandoffCount], () => {
   suspendAgentBrowsers(() => props.dismissed)
 })
@@ -482,6 +507,7 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
   border-radius: 11px;
   background: var(--bg-tertiary, #f1f2f4);
 }
+.browser-preview-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .browser-preview-placeholder { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--text-secondary, #718096); font-size: 12px; }
 .browser-preview-expand { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--bg-secondary, #fff); color: var(--text-secondary, #718096); opacity: 0; transition: opacity 140ms ease; }
 .browser-preview:focus-visible .browser-preview-expand { opacity: 1; }
