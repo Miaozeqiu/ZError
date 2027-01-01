@@ -1,14 +1,9 @@
 <template>
   <div v-if="visible" class="dialog-overlay" @click="handleOverlayClick">
     <div class="dialog-panel delete-confirm-panel" @click.stop>
-      <div class="dialog-header">
-        <button class="btn-back" type="button" @click="$emit('cancel')" title="取消">
-          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-            <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-          </svg>
-        </button>
+      <div class="dialog-header dialog-header--centered">
         <h3 class="dialog-title">确认删除</h3>
-        <button class="btn-danger-confirm" type="button" @click="$emit('confirm')">删除</button>
+        <DialogCloseButton @click="$emit('cancel')" />
       </div>
 
       <div class="dialog-body">
@@ -42,11 +37,16 @@
           </p>
         </div>
       </div>
+      <footer class="dialog-actions">
+        <button type="button" class="account-dialog-cancel" @click="$emit('cancel')">取消</button>
+        <button class="btn-danger-confirm" type="button" @click="$emit('confirm')">删除</button>
+      </footer>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { ref, watch } from 'vue';
 
 interface Props {

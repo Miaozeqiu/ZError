@@ -1,15 +1,10 @@
 <template>
   <div v-if="show" class="dialog-overlay" @click="handleOverlayClick">
     <div class="dialog-panel model-selector-panel" @click.stop>
-      <div class="dialog-header">
-        <button class="btn-back" @click="emit('close')" title="关闭">
-          <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-            <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-          </svg>
-        </button>
-        <div class="dialog-title-placeholder"></div>
+      <div class="dialog-header dialog-header--centered">
         <ModelCategorySwitch v-if="!forceCategory" v-model="selectedCategory" />
-        <div v-else class="dialog-title-center">{{ forceCategoryTitle }}</div>
+        <h3 v-else class="dialog-title">{{ forceCategoryTitle }}</h3>
+        <DialogCloseButton @click="emit('close')" />
       </div>
 
       <div class="dialog-body">
@@ -63,6 +58,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { ZERROR_OPEN_ORIGIN } from '../../services/app/openApi'
 import { computed, ref, watch } from 'vue'
 import type { AIModel, AIPlatform, ModelSelectionCategory, RemoteModelIconMapping } from '../../services/model/config'
@@ -186,6 +182,10 @@ watch(() => props.show, async (v) => {
   max-width: 520px;
   display: flex;
   flex-direction: column;
+}
+
+.dialog-title {
+  font-size: 16px;
 }
 
 .search-wrap {
@@ -328,25 +328,6 @@ watch(() => props.show, async (v) => {
   border-radius: 4px;
   color: var(--text-tertiary);
   background: var(--bg-tertiary);
-}
-
-.dialog-title-placeholder {
-  flex: 1;
-}
-
-.dialog-title-center {
-  flex: 1;
-  text-align: center;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-  margin-right: 32px; /* 抵消左侧按钮的宽度以保持居中 */
-}
-
-.model-selector-panel {
-  max-width: 520px;
-  display: flex;
-  flex-direction: column;
 }
 
 .model-selected {

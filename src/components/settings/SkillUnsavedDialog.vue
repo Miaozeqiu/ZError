@@ -2,16 +2,9 @@
   <Teleport to="body">
     <div v-if="visible" class="dialog-overlay settings-popup" @click="handleOverlayClick">
       <div class="dialog-panel unsaved-panel" role="dialog" aria-modal="true" aria-labelledby="skill-unsaved-title" @click.stop>
-        <div class="dialog-header">
-          <button type="button" class="btn-back" title="取消" @click="emit('cancel')">
-            <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="18" height="18">
-              <path d="M768 96c19.2-19.2 19.2-51.2 0-70.4-19.2-19.2-51.2-19.2-70.4 0l-448 448c-19.2 19.2-19.2 51.2 0 70.4l448 448c19.2 19.2 51.2 19.2 70.4 0 19.2-19.2 19.2-51.2 0-70.4L358.4 512l409.6-416z" fill="currentColor"/>
-            </svg>
-          </button>
+        <div class="dialog-header dialog-header--centered">
           <h3 id="skill-unsaved-title" class="dialog-title">{{ title }}</h3>
-          <button type="button" class="btn-confirm" :disabled="saving" @click="emit('save')">
-            {{ saving ? '保存中…' : saveLabel }}
-          </button>
+          <DialogCloseButton @click="emit('cancel')" />
         </div>
         <div class="dialog-body">
           <p class="unsaved-msg">{{ message }}</p>
@@ -24,12 +17,19 @@
             <span>{{ discardLabel }}</span>
           </button>
         </div>
+        <footer class="dialog-actions">
+          <button type="button" class="account-dialog-cancel" @click="emit('cancel')">取消</button>
+          <button type="button" class="btn-confirm" :disabled="saving" @click="emit('save')">
+            {{ saving ? '保存中…' : saveLabel }}
+          </button>
+        </footer>
       </div>
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../ui/DialogCloseButton.vue'
 import { onMounted, onUnmounted, watch } from 'vue'
 
 const props = withDefaults(defineProps<{

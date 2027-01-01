@@ -10,9 +10,7 @@
               当前余额 {{ formatConsumedPoints(authUser.api_call_count) }} 积分
             </div>
           </div>
-          <button type="button" class="dialog-close" aria-label="关闭" @click="emit('close')">
-            <Icon icon="lucide:x" width="18" aria-hidden="true" />
-          </button>
+          <DialogCloseButton @click="emit('close')" />
         </header>
         <div class="dialog-body">
           <p v-if="loading" class="recharge-empty" role="status">加载中…</p>
@@ -78,6 +76,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from './DialogCloseButton.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import '../../utils/ui/agentIcons'
@@ -183,7 +182,7 @@ onUnmounted(() => { stop(); document.removeEventListener('keydown', escape); win
   font-variant-numeric: tabular-nums;
   box-shadow: 0 12px 48px rgba(0, 0, 0, .16), 0 2px 8px rgba(0, 0, 0, .06);
 }
-.recharge-panel > .dialog-header { align-items: flex-start; padding: 18px 18px 0 var(--gutter); }
+.recharge-panel > .dialog-header { align-items: flex-start; padding: var(--close-inset) var(--close-inset) 0 var(--gutter); }
 .recharge-panel .dialog-header::after { display: none; }
 .recharge-panel .dialog-title { font-size: 19px; line-height: 32px; color: inherit; }
 .recharge-balance { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; line-height: 20px; margin-top: 2px; }

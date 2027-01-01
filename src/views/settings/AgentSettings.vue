@@ -92,8 +92,11 @@
         </div>
       </div>
       <div v-if="repositoryImportOpen" class="dialog-overlay settings-popup" @click="closeRepositoryImport">
-        <form class="dialog-panel account-dialog" role="dialog" aria-modal="true" aria-labelledby="repository-import-title" @click.stop @submit.prevent="repositoryCandidates.length ? confirmRepositoryImport() : inspectRepository()" @keydown.escape.prevent="closeRepositoryImport">
-          <div class="dialog-header"><h3 id="repository-import-title" class="dialog-title">导入 GitHub 网站仓库</h3></div>
+        <form class="dialog-panel account-dialog repository-dialog" role="dialog" aria-modal="true" aria-labelledby="repository-import-title" @click.stop @submit.prevent="repositoryCandidates.length ? confirmRepositoryImport() : inspectRepository()" @keydown.escape.prevent="closeRepositoryImport">
+          <div class="dialog-header">
+            <h3 id="repository-import-title" class="dialog-title">导入 GitHub 网站仓库</h3>
+            <DialogCloseButton ref="repositoryClose" :disabled="repositoryImportBusy" @click="closeRepositoryImport" />
+          </div>
           <div class="dialog-body">
             <div class="form-group">
               <label class="form-label" for="repository-import-url">仓库链接</label>
@@ -192,6 +195,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { invoke } from '@tauri-apps/api/core'
 import { defineAsyncComponent, computed, nextTick, reactive, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
@@ -294,7 +298,16 @@ const confirmDeletion = async () => {
 }
 const repositoryImportOpen = ref(false), repositoryImportBusy = ref(false), repositoryImportUrl = ref(''), repositoryImportError = ref('')
 const repositoryCandidates = ref<WebsiteRepositoryCandidate[]>([]), repositoryCandidateIndex = ref(0)
-const openRepositoryImport = () => { repositoryImportUrl.value = ''; repositoryImportError.value = ''; repositoryCandidates.value = []; repositoryImportOpen.value = true }
+const repositoryClose = ref<InstanceType<typeof DialogCloseButton>>()
+// 操作结束后按钮可能已被“已安装”替换，保留弹窗的键盘焦点。
+watch(repositoryImportBusy, busy => {
+  if (!busy && document.activeElement === document.body) repositoryClose.value?.focus({ preventScroll: true })
+}, { flush: 'post' })
+const openRepositoryImport = () => {
+  repositoryImportUrl.value = ''; repositoryImportError.value = ''; repositoryCandidates.value = []
+  repositoryImportOpen.value = true
+  nextTick(() => repositoryClose.value?.focus({ preventScroll: true }))
+}
 const closeRepositoryImport = () => { if (!repositoryImportBusy.value) repositoryImportOpen.value = false }
 watch(repositoryImportUrl, () => { repositoryCandidates.value = []; repositoryCandidateIndex.value = 0; repositoryImportError.value = '' })
 const inspectRepository = async () => {
@@ -495,6 +508,7 @@ const submitWebsite = async () => {
 
 .agent-section-title { margin: 0; font: inherit; }
 .website-section-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.repository-dialog .dialog-header { flex: none; padding: var(--close-inset) var(--close-inset) var(--close-inset) 24px; }
 .repository-candidates { display: flex; flex-direction: column; gap: 10px; }
 .repository-candidate { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; cursor: pointer; }
 .repository-candidate img { flex-shrink: 0; object-fit: contain; }

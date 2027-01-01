@@ -45,10 +45,9 @@
           </div>
         </form>
         <div v-else ref="dialogPanel" class="dialog-panel search-dialog" role="dialog" aria-modal="true" aria-labelledby="search-dialog-title" tabindex="-1">
-          <div class="dialog-header">
-            <button class="btn-back" type="button" title="关闭" @click="closeDialog"><Icon icon="lucide:chevron-left" width="18" height="18" /></button>
+          <div class="dialog-header dialog-header--centered">
             <h3 id="search-dialog-title" class="dialog-title">测试连接：{{ dialogProvider.name }}</h3>
-            <button class="btn-confirm" type="button" @click="closeDialog">{{ testing ? '停止' : '关闭' }}</button>
+            <DialogCloseButton :label="testing ? '关闭并停止测试' : '关闭'" @click="closeDialog" />
           </div>
           <div class="dialog-body">
             <p v-if="testing" class="test-status" role="status">正在搜索，请稍候…</p>
@@ -75,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import DialogCloseButton from '../../components/ui/DialogCloseButton.vue'
 import { isNativeSecureStore, isSecretReference } from '../../services/security/secureStore'
 import SecureSecretInput from '../../components/ui/SecureSecretInput.vue'
 import { nextTick, reactive, ref, toRef, onUnmounted } from 'vue'
