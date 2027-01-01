@@ -2,6 +2,7 @@ import { agentSkillsState, getSkillFileContent, listSkillFiles, parseSkillFrontm
 import { removeWebsiteAccounts, siteAccountsState } from './siteAccounts'
 import { BUILTIN_WEBSITES, defaultWebsiteDomains, websiteDomains, normalizeWebsiteHost, websiteAccountId, websitePrimaryHost, websiteIdentityForHost, loadWebsiteIdentities, saveWebsiteIdentity, removeWebsiteIdentity, websiteIdentityState } from './websiteIdentity'
 import { createSkillMarkdown } from './skillFormat'
+import { resolveWebsiteSkillTarget } from './websiteSkillTarget'
 import { migrateWebsiteSkillOverrides, removeWebsiteSkillOverrides } from './websiteDataMigration'
 import { builtinWebsiteIcons } from './websiteIcons'
 import { websiteIdentityLocked, hasWebsiteRepository, websiteRepositoryHosts, removeWebsiteRepository, websiteRepositoryStates } from './websiteRepository'
@@ -31,23 +32,26 @@ export const listWebsiteSettings = async (): Promise<WebsiteSettingsItem[]> => {
   await loadWebsiteIdentities()
   await migrateWebsiteSkillOverrides()
   const installed = await websiteRepositoryHosts()
-  const [chaoxingFiles, learnedFiles] = await Promise.all([
-    listSkillFiles('chaoxing', { localOnly: true }),
-    listSkillFiles('site-learn', { localOnly: true }),
-  ])
+  const sites = BUILTIN_WEBSITES.map(site => ({
+    site, skillId: resolveWebsiteSkillTarget('site-learn', `sites/${site.host}/SKILL.md`).skillId,
+  }))
+  const skillIds = new Set(['site-learn', ...sites.map(item => item.skillId)])
+  const localFiles = new Map(await Promise.all([...skillIds].map(async id =>
+    [id, await listSkillFiles(id, { localOnly: true })] as const)))
+  const learnedFiles = localFiles.get('site-learn')!
   const rows = new Map<string, WebsiteSettingsItem>()
   const enabled = agentSkillsState.items.find(item => item.id === 'site-learn')?.enabled ?? true
-  for (const site of BUILTIN_WEBSITES) {
+  for (const { site, skillId } of sites) {
     const identity = websiteIdentityForHost(site.host)!
-    const siteFiles = site.id === 'chaoxing' ? chaoxingFiles : learnedFiles.filter(path => path.startsWith(`sites/${site.host}/`))
+    const siteFiles = skillId === 'site-learn' ? learnedFiles.filter(path => path.startsWith(`sites/${site.host}/`)) : localFiles.get(skillId)!
     if (!installed.includes(site.host) && !siteFiles.length && !siteAccountsState.rows[site.id] && !identity.iconDataUrl && !identity.credentialsApproved) continue
     rows.set(site.id, {
-      ...site, name: identity.name, domains: websiteDomains(identity), builtin: true, skillId: site.id === 'chaoxing' ? 'chaoxing' : 'site-learn',
-      siteHost: site.id === 'chaoxing' ? undefined : site.host,
+      ...site, name: identity.name, domains: websiteDomains(identity), builtin: true, skillId,
+      siteHost: skillId === 'site-learn' ? site.host : undefined,
       iconUrl: websiteIcon(site.host, builtinWebsiteIcons[site.host]),
       ...(hasWebsiteRepository(site.host) ? { repositoryHost: site.host } : {}),
       files: siteFiles,
-      enabled: site.id === 'chaoxing' ? (agentSkillsState.items.find(item => item.id === site.id)?.enabled ?? true) : enabled,
+      enabled: agentSkillsState.items.find(item => item.id === skillId)?.enabled ?? true,
     })
   }
   const hosts = new Set(learnedFiles.map(path => path.match(/^sites\/([^/]+)\//)?.[1]).filter((host): host is string => Boolean(host)))

@@ -8,7 +8,7 @@ import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatte
 import { normalizeWebsiteHost, websitePrimaryHost } from './websiteIdentity'
 import { isBuiltinRuntimeSkillFile, WEBSITE_RUNTIME_FILE_HINT } from './skillRuntimeFiles'
 import { resolveWebsiteSkillTarget } from './websiteSkillTarget'
-import { ensureChaoxingRepository, listChaoxingRepositoryFiles, readChaoxingRepositoryFile,
+import { ensureChaoxingRepository, readChaoxingRepositoryFile,
   writeChaoxingRepositoryFile, websiteRepositoryState, onWebsiteRepositoryChanged, CHAOXING_REPOSITORY,
   websiteRepositoryHosts, listWebsiteRepositoryFiles, readWebsiteRepositoryFile, writeWebsiteRepositoryFile, writeWebsiteRepositorySupplement, repositoryForHost, websiteRepositoryStates, repositorySourceFor } from './websiteRepository'
 import { WEBSITE_REPOSITORY_READ_ONLY, websiteRepositoryTarget, resolveWebsiteRepositoryTarget } from './websiteRepositoryTarget'
@@ -345,8 +345,9 @@ type SkillReadOptions = { localOnly?: boolean }
 export const listSkillFiles = async (id: string, options: SkillReadOptions = {}): Promise<string[]> => {
   const item = skillItemOf(id)
   if (!item) return []
-  if (id === 'chaoxing') {
-    const files = options.localOnly ? await repositoryForHost('chaoxing.com').list() : await listChaoxingRepositoryFiles()
+  const repository = websiteRepositoryTarget(id, SKILL_MAIN_FILE)
+  if (repository) {
+    const files = options.localOnly ? await repositoryForHost(repository.host).list() : await listWebsiteRepositoryFiles(repository.host)
     return files.sort((a, b) => a === SKILL_MAIN_FILE ? -1 : b === SKILL_MAIN_FILE ? 1 : a.localeCompare(b, 'en'))
   }
   const files = new Set<string>()
@@ -367,7 +368,6 @@ export const listSkillFiles = async (id: string, options: SkillReadOptions = {})
     for (const path of paths) files.add(`sites/${host}/${path}`)
   }
   return [...files].filter((path) => !isParserScriptPath(path) && (!item.builtin || isBuiltinRuntimeSkillFile(path))
-    && !(id === 'chaoxing' && path.startsWith('sites/'))
     && !(id === 'site-learn' && /^sites\/[^/]+\//.test(path) && path.split('/')[1] !== websitePrimaryHost(path.split('/')[1]))).sort((a, b) => {
     if (a === SKILL_MAIN_FILE) return -1
     if (b === SKILL_MAIN_FILE) return 1
@@ -433,10 +433,11 @@ const buildItems = async (config: SkillConfigFile): Promise<AgentSkillItem[]> =>
   const items: AgentSkillItem[] = []
   const hosts = await websiteRepositoryHosts().catch(() => [])
   for (const [id, def] of Object.entries(BUILTIN_SKILLS)) {
-    if (id === 'chaoxing' && !hosts.includes('chaoxing.com')) continue
+    const repository = websiteRepositoryTarget(id, SKILL_MAIN_FILE)
+    if (repository && !hosts.includes(repository.host)) continue
     const row = config.skills[id]
-    const localMain = id === 'chaoxing' ? await repositoryForHost('chaoxing.com').read(SKILL_MAIN_FILE) : null
-    const customized = localMain ? websiteRepositoryState.changedPaths.length > 0 : await hasSkillOverride(id)
+    const localMain = repository ? await repositoryForHost(repository.host).read(repository.path) : null
+    const customized = repository ? Boolean(websiteRepositoryStates[repository.host]?.changedPaths.length) : await hasSkillOverride(id)
     let name = def.name
     let description = def.description
     const markdown = localMain ? localMain.content : (customized ? await readSkillOverride(id) : null) || readBundledSkillFile(id, SKILL_MAIN_FILE)
