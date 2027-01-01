@@ -4,12 +4,14 @@ import { evalBrowserViewInFrame, evalBrowserViewMainIdle, withSameFrames } from 
 import { peekAppBrowserUrl } from '../browser/appBrowser'
 import { isWaitTruthy, waitForResponse } from '../browser/engine'
 import { packAgentPanel, videoWatchFor } from '../platform/panelAccess'
+import { inspectEvalScript } from './browserEvalGuard'
+import { protectedScriptHint, protectedScriptPage } from './browserScriptAccess'
 
 export type AgentWaitUntil = 'panel' | 'url' | 'selector' | 'idle' | 'fn' | 'response'
 
 export type AgentWaitResult = {
   ok: boolean
-  reason: 'timeout' | 'panel' | 'watch' | 'captcha' | 'url' | 'selector' | 'idle' | 'fn' | 'response'
+  reason: 'timeout' | 'invalid' | 'panel' | 'watch' | 'captcha' | 'url' | 'selector' | 'idle' | 'fn' | 'response'
   waited: number
   until: AgentWaitUntil
   event?: string
@@ -98,7 +100,7 @@ const waitShouldFinish = (browserId: string, panel: ReturnType<typeof packAgentP
   panelNeedsTakeover(panel) || watchNeedsTakeover(browserId)
 )
 
-const normalizeUntil = (input: AgentWaitInput): AgentWaitUntil => {
+export const normalizeUntil = (input: Partial<AgentWaitInput>): AgentWaitUntil => {
   const raw = String(input.until || '').trim().toLowerCase()
   if (raw === 'url' || raw === 'selector' || raw === 'idle' || raw === 'panel' || raw === 'fn' || raw === 'response') return raw
   if (String(input.fn || '').trim()) return 'fn'
@@ -108,18 +110,16 @@ const normalizeUntil = (input: AgentWaitInput): AgentWaitUntil => {
   return 'panel'
 }
 
-const urlMatches = (href: string, pattern: string) => {
-  const raw = String(pattern || '').trim()
-  const current = String(href || '')
-  if (!raw) return false
-  if (/[\\^$[*+]/.test(raw)) {
-    try {
-      return new RegExp(raw, 'i').test(current)
-    } catch {
-      return current.toLowerCase().includes(raw.toLowerCase())
-    }
-  }
-  return current.toLowerCase().includes(raw.toLowerCase())
+// A URL fragment is literal, including +, $, [] and other common query
+// characters. A full address inside an unrelated redirect parameter is not a match.
+const urlMatches = (href: string, target: string) => {
+  if (!URL.canParse(target)) return href.toLowerCase().includes(target.toLowerCase())
+  const expected = new URL(target)
+  if (expected.protocol !== 'http:' && expected.protocol !== 'https:') return href === target
+  if (!URL.canParse(href)) return false
+  const actual = new URL(href)
+  return actual.origin === expected.origin && actual.pathname === expected.pathname
+    && (!expected.search || expected.search === actual.search) && (!expected.hash || expected.hash === actual.hash)
 }
 
 const truthyEval = (value: unknown) => value === true || value === 'true' || value === 1
@@ -162,7 +162,7 @@ const wakeWaiter = (
   removeWaiter(sessionId)
   const panel = extra.panel ?? packAgentPanel(waiter.browserId)
   waiter.resolve({
-    ok: true,
+    ok: reason !== 'timeout' && reason !== 'invalid',
     until: extra.until || waiter.until,
     reason,
     waited: Math.max(0, Math.round((Date.now() - waiter.started) / 1000)),
@@ -181,7 +181,7 @@ const snapshot = (
   started: number,
   extra: Omit<AgentWaitResult, 'ok' | 'waited'>,
 ): AgentWaitResult => ({
-  ok: extra.reason !== 'timeout',
+  ok: extra.reason !== 'timeout' && extra.reason !== 'invalid',
   waited: Math.max(0, Math.round((Date.now() - started) / 1000)),
   ...extra,
   url: extra.url || cachedHref(browserId),
@@ -199,6 +199,13 @@ export const runAgentWait = async (input: AgentWaitInput): Promise<AgentWaitResu
   const selector = String(input.selector || '').trim()
   const fn = String(input.fn || '').trim()
   const response = String(input.response || '').trim()
+  if (until !== 'idle' && until !== 'panel' && !({ url: matchUrl, selector, fn, response })[until]) {
+    return { ok: false, until, reason: 'invalid', waited: 0, hint: `等待条件缺少 ${until} 参数，未开始等待。` }
+  }
+  if (until === 'fn') {
+    const blocked = inspectEvalScript(fn, 'read')
+    if (blocked) return { ok: false, until, reason: 'invalid', waited: 0, hint: blocked }
+  }
   const frame = String(input.frame || '').trim()
   const idleMs = Math.min(8000, Math.max(400, Number(input.idleMs) || 800))
   const started = Date.now()
@@ -215,7 +222,6 @@ export const runAgentWait = async (input: AgentWaitInput): Promise<AgentWaitResu
     until,
     resolve: (result) => settle?.(result),
   })
-  onStart?.(sessionId)
 
   const finish = (result: AgentWaitResult) => {
     removeWaiter(sessionId)
@@ -251,7 +257,7 @@ export const runAgentWait = async (input: AgentWaitInput): Promise<AgentWaitResu
     probes += 1
     const href = cachedHref(browserId)
     if (until === 'url' && matchUrl && urlMatches(href, matchUrl)) {
-      const changed = href.split('#')[0] !== startHref.split('#')[0]
+      const changed = href !== startHref
       if (!changed) {
         if (probes === 1) {
           return snapshot(browserId, started, {
@@ -286,6 +292,9 @@ export const runAgentWait = async (input: AgentWaitInput): Promise<AgentWaitResu
       }
     }
     if (until === 'fn' && fn) {
+      if (await protectedScriptPage(browserId, () => href)) {
+        return snapshot(browserId, started, { until, reason: 'invalid', hint: protectedScriptHint })
+      }
       const raw = frame
         ? await evalBrowserViewInFrame(browserId, fn, frame).catch(() => null)
         : await evalBrowserViewMainIdle(browserId, fn).catch(() => null)
@@ -337,6 +346,7 @@ export const runAgentWait = async (input: AgentWaitInput): Promise<AgentWaitResu
   }
 
   try {
+    onStart?.(sessionId)
     const immediate = takePanel(packAgentPanel(browserId))
     if (immediate) return finish(immediate)
 

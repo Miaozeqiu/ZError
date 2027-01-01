@@ -585,9 +585,7 @@ const releaseChatMemory = (id: string) => {
     import('./toolShared').then(mod => mod.clearListedQuestions(id)),
     import('./campusSession').then(mod => mod.clearCampusSession(id)),
     import('./questionImport').then(mod => mod.clearQuestionImportResults(id)),
-    import('./browserTask').then(mod => mod.clearBrowserTaskIntent(id)),
     import('./failGate').then(mod => mod.clearFailGate(id)),
-    import('./browserTodo').then(mod => mod.clearTodoRounds(id)),
     import('./chatStudy').then(mod => mod.clearStudyEvalCooldown(id)),
   ]).catch(error => console.error('[agent] 会话缓存清理失败', error))
 }

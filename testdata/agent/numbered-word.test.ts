@@ -109,8 +109,8 @@ describe('连续编号的 Word 题目', () => {
       return ids
     })
     const first = await tools()
-    const info = await first('get_file_info')
-    expect(info).toMatchObject({ total: 5022, truncated: false, ready_import: { count: 5021, total_saved: 0 } })
+    const info = await first('get_file_info', { for_import: true })
+    expect(info).toMatchObject({ file_id: 'doc', for_import: true, total: 5022, truncated: false, ready_import: { count: 5021, total_saved: 0 } })
     const { result_id } = info.ready_import
     expect((await first('get_file_info')).ready_import.result_id).toBe(result_id)
     expect(ranges).toEqual([[0, 1999], [2000, 20000]])
@@ -120,7 +120,7 @@ describe('连续编号的 Word 题目', () => {
     expect(receipts.size).toBe(5021)
     const resumed = await tools()
     expect((await resumed('get_file_info')).ready_import).toMatchObject({ result_id, total_saved: 5000 })
-    expect(await resumed('save_questions', { result_id })).toMatchObject({ saved: 21, total_saved: 5021, complete: true })
+    expect(await resumed('save_questions', { result_id })).toMatchObject({ file_id: 'doc', saved: 21, total_saved: 5021, complete: true })
     expect(await resumed('save_questions', { result_id })).toMatchObject({ saved: 0, total_saved: 5021 })
     expect(receipts.size).toBe(5021)
   })

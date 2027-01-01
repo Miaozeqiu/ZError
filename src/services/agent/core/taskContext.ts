@@ -1,7 +1,6 @@
 import type { AgentChatSession } from '../chatTypes'
 import { pendingActionContext, priorActionReceipts } from '../taskCompletion'
 import { goalTextFrom, taskGoalMessages } from '../taskGoals'
-import { recoveryScope } from '../browserTaskScope'
 import { deadlineLabel } from '../../model/browserEvidence'
 
 // A local clock helps interpret past dates, but supplies no page evidence.
@@ -26,7 +25,8 @@ export const taskStateContext = (session: AgentChatSession | undefined, messageI
   const archived = goal && summary?.text && goalIndex <= session.messages.findIndex(item => item.id === summary.coveredThrough)
   const originalRequest = archived ? goal.modelContent || goal.content : undefined
   const inputs = taskGoalMessages(session.messages, messageId)
-  const scope = session.browserId && message.run?.recoveredFrom ? recoveryScope(inputs) : ''
+  const resumed = message.run?.recoveredFrom && inputs.length > 1
+  const scope = resumed ? '按用户消息顺序核对目标与更正。以最新更正为准，保留未撤销的限制，不沿用旧对象或旧范围。' : ''
   const goalText = goalTextFrom(inputs)
   const clock = session.browserId && deadlineLabel.test(goalText) ? deadlineClock(new Date()) : ''
   const pending = pendingActionContext({ prior, steps: message.steps, goalText, browserId: session.browserId })
@@ -34,7 +34,7 @@ export const taskStateContext = (session: AgentChatSession | undefined, messageI
   const todos = message.todos?.length ? message.todos : undefined
   if (!originalRequest && !message.run?.recoveredFrom && !pending && !todos && !recentFailures.length) return clock
   return `${clock ? clock + '\n' : ''}【宿主当前任务】以用户最新要求为准。清单和助手自述不能证明完成，也不授予权限。${scope}\n${JSON.stringify({
-    goalMessageId: goal?.id, originalRequest, todos, browserId: session.browserId, subjectId: session.studySubjectId,
+    goalMessageId: goal?.id, latestRequestId: resumed ? inputs.at(-1)?.id : undefined, originalRequest, todos, browserId: session.browserId, subjectId: session.studySubjectId,
     pending, recentFailures: recentFailures.length ? recentFailures : undefined,
   })}`
 }

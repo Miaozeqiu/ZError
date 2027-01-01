@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 
 export const BUILTIN_WEBSITES = [
-  { id: 'chaoxing', name: '学习通', host: 'chaoxing.com' },
+  { id: 'chaoxing', name: '学习通', host: 'chaoxing.com', coverHosts: ['ananas.com', 'chaoxingcdn.com'], documentScopedCourseIds: true },
   { id: 'zhihuishu', name: '智慧树', host: 'zhihuishu.com' },
   { id: 'zjooc', name: '在浙学', host: 'zjooc.cn' },
 ] as const

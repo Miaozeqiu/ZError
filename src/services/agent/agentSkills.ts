@@ -40,6 +40,14 @@ const TEXT_SKILL_EXTENSIONS = new Set([
 const LEGACY_CHAOXING_SKILL_IDS = ['chaoxing-login', 'chaoxing-study', 'chaoxing-homework'] as const
 
 const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
+  'app-help': {
+    name: '使用帮助',
+    catalogHint: 'OCS、刷课和题库',
+    description: '了解本机题库、OCS 配置、网课学习和题目管理。',
+    triggerHint: '咨询 ZError 用法时按需查阅，个人配置直接调用 question_server。',
+    defaultEnabled: true,
+    scope: 'learning',
+  },
   chaoxing: {
     editable: true,
     name: '学习通',
@@ -75,7 +83,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'quiz-practice': {
     name: '练习与讲评',
-    catalogHint: '出题和订正',
+    catalogHint: '出题用 present_quiz',
     description: '出练习题、讲评作答、复习错题，以及查看练习记录。',
     triggerHint: '用户要出题、练习、订正或讲评时，先 read_agent_skill(quiz-practice)。',
     defaultEnabled: true,
@@ -83,7 +91,7 @@ const BUILTIN_SKILLS: Record<string, BuiltinSkillDef> = {
   },
   'folder-admin': {
     name: '题库文件夹',
-    catalogHint: '整理和移动',
+    catalogHint: '移动和改题',
     description: '查看、新建、重命名、移动或删除题库文件夹，以及移动题目、改指标、挂知识点。',
     triggerHint: '用户要整理文件夹、挪题或改题目指标时，先 read_agent_skill(folder-admin)。',
     defaultEnabled: true,

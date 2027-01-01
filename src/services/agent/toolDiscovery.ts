@@ -3,16 +3,20 @@ import { parseToolArgs } from './toolArgs'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { initialWebsiteTools, type WebsiteToolLookup } from './websiteRuntime/toolSelection'
 import { plainWebPage } from './plainWebPage'
-import { reviewObservationId } from './observationReview'
+import { usablePage } from '../model/browserEvidence'
+import { singleClickRef } from './core/clickReview'
+import { freshObservation } from './core/run'
+import { invalidatesPageProof } from './core/browserEffects'
 import { cachedPageSnap, PAGE_SNAP_FRESH_MS } from '../browser/engine/pageSnap'
-import { taskGoalText } from './taskGoals'
+import { goalTextFrom, taskGoalMessages } from './taskGoals'
+import { mayRevealAccountMenu } from './logoutObservation'
 import { clickExclusion, excludedControls } from './clickExclusion'
 import { visualObservationHint } from './visualObservation'
-import { productHelp, requestedServerAction } from './productHelp'
 
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
-const core = ['protect_credentials', 'read_agent_skill', 'browser_navigate', 'browser_home_shortcuts', 'web_search']
+const core = ['protect_credentials', 'read_agent_skill', 'browser_navigate', 'browser_home_shortcuts', 'web_search',
+  'question_server']
 const browserCore = [
   'browser_get_page', 'browser_find', 'browser_click', 'browser_type',
   'browser_scroll', 'browser_request_credentials',
@@ -49,22 +53,42 @@ const groups: Record<string, string[]> = {
 }
 const groupByName = new Map(Object.entries(groups).flatMap(([group, names]) => names.map(name => [name, group] as const)))
 
-// A host-confirmed read can still be partial. Keep page interaction and
-// discovery by name, without advertising unrelated workflows as next steps.
-const pageGroups = new Set(['页面观察', '页面操作', '标签页', '任务进度'])
-function reviewingPageContent(active: AgentChatMessage, goal: string, browserId: string, url: string, clicksExcluded: boolean) {
-  if (active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')
-    || active.todos?.some(item => item.status === 'pending') || /联网|搜索|跨站|其他网站|其它网站|图谱|历史对话|本地文件|题库|web search/i.test(goal)) return false
-  // A passive re-read can supersede the click's observation ID. Use the
-  // same whole-turn proof as completion, including any newer invalidation.
-  // A plain text query can end on the first read when the only controls
-  // are actions the user has excluded. Never infer this from page prose.
-  return (clicksExcluded || active.steps.some(step => step.name === 'browser_click' && step.status === 'done'))
-    && !!reviewObservationId(goal, active.steps, browserId, url)
+export const agentToolGroup = (name: string) => groupByName.get(name)
+
+const pageReads = new Set(['browser_get_page', 'browser_click', 'browser_screenshot'])
+const finishActions = new Set(['browser_click', 'browser_click_text', 'browser_select_tab', 'browser_navigate', 'browser_type'])
+const tabActions = new Set(['browser_navigate', 'browser_open_tab', 'browser_select_tab', 'browser_close_tab',
+  'browser_go_back', 'browser_go_forward', 'browser_click', 'browser_click_text'])
+
+// This only changes recommendations. Never remove search or navigation
+// because a phrase in the goal resembles a single-page query.
+function currentRead(active: AgentChatMessage | undefined, browserId: string, url: string) {
+  if (!active || active.run?.needsObservation || active.run?.operations?.some(op => op.state === 'pending' || op.state === 'uncertain')
+    || active.todos?.some(todo => todo.status === 'pending')) return false
+  const last = [...(active.steps || [])].reverse().find(step => pageReads.has(step.name) || invalidatesPageProof(step) || isWebsiteRuntimeToolName(step.name))
+  if (!last?.id || last.status !== 'done' || !pageReads.has(last.name)) return false
+  const result = parseToolArgs(last.result || '')
+  if (!usablePage(result) || result.url !== url || typeof result.snapshot !== 'string' || !result.snapshot.trim()) return false
+  if (last.name === 'browser_click') {
+    if (!result.disclosure || typeof result.disclosure !== 'object' || Array.isArray(result.disclosure)) return false
+    const proof = result.disclosure as Record<string, unknown>
+    return result.ok === true && !result.navigated && !result.popupNavigation && proof.revealed === true
+      && proof.call === last.id && proof.browserId === browserId && freshObservation(proof.at) &&
+      !!proof.ref && proof.ref === singleClickRef(parseToolArgs(last.arguments || ''))
+  }
+  return result.observation_id === last.id && result.observed_browser_id === browserId && freshObservation(result.observed_at)
 }
 
 function includeTemplateTools(selected: Set<string>) {
   if (templateTools.some(name => selected.has(name))) for (const name of templateTools) selected.add(name)
+}
+
+function returnedLocalQuestions(step: AgentChatMessage['steps'][number]) {
+  if (step.status !== 'done' || (step.name !== 'list_questions' && step.name !== 'search_questions')) return false
+  const result = parseToolArgs(step.result || '')
+  if (result.error || result.ok === false || result.found === false) return false
+  const valid = (id: unknown) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+  return valid(result.id) || (Array.isArray(result.questions) && result.questions.some(row => valid(row?.id)))
 }
 
 // 宿主注册表决定工具能否执行；此处只筛选本次提供给模型的参数定义。
@@ -82,7 +106,10 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     // tool names embedded in page text. No promotion executes a command.
     if (pageUrl && snap?.url === pageUrl && !snap.httpStatus && !snap.protectedSnapshot &&
       !snap.sensitive && !snap.captcha && Date.now() - snap.at <= PAGE_SNAP_FRESH_MS) {
-      if (!snap.busy) observedControls = snap.refs
+      if (!snap.busy) {
+        observedControls = snap.refs
+        if (mayRevealAccountMenu(snap.refs)) selected.add('browser_hover')
+      }
       if (snap.busy) selected.add('browser_wait')
       else for (const ref of snap.refs) {
         if (ref.disabled) continue
@@ -105,60 +132,34 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
   const active = latest?.role === 'assistant' && latest.status === 'streaming' ? latest : undefined
   const last = active ? messages.at(-2) : latest
   const user = draft || (last?.role === 'user' ? last : undefined)
-  const goal = (!draft && active?.run?.recoveredFrom && taskGoalText(messages, active.id)) || user?.content || ''
-  const help = productHelp(goal, messages)
-  const serverAction = requestedServerAction(user?.content || '', messages)
-  if (serverAction) selected.add('question_server')
-  else if (help.server) selected.add('get_question_server_config')
-  const localBank = /本机|本地|folder_id/i.test(goal)
-  const campusBank = /校园题库|校库|campus_question_id/i.test(goal)
-  if ((!campusBank || localBank) && /题库\s*(?:HTTP\s*)?服务|(?:OCS|本机题库|本地题库).{0,10}(?:端口|地址|启动|开启|停止|关闭|状态)|(?:启动|开启|停止|关闭).{0,8}(?:OCS|本机题库|本地题库)/i.test(goal)) {
-    selected.add('question_server')
-  }
-  const editQuestion = /(?:改|修正|更正|纠正|编辑|更新|更换|清空).{0,30}(?:题|答案|选项)|(?:题|答案|选项).{0,40}(?:编辑|改|更正|纠正|更新|换成|清空)/.test(goal)
-  if (editQuestion && (localBank || (!campusBank && !/网页|作业|测验|试卷|考试|练习|答题卡/.test(goal)))) {
-    selected.add('search_questions')
-    selected.add('list_questions')
-    selected.add('update_question')
-  }
-  const excluded = session?.browserId && clickExclusion(goal)
+  const inputs = !draft && active?.run?.recoveredFrom ? taskGoalMessages(messages, active.id) : []
+  const goal = inputs.length ? goalTextFrom(inputs) : user?.content || ''
+  const excluded = session?.browserId && clickExclusion(inputs.length ? inputs : goal)
   const clicksExcluded = !!(excluded && (excluded('') || (observedControls && excludedControls(excluded, observedControls).only)))
   const visualHint = vision && active && session?.browserId && !siteTools.length
     ? visualObservationHint(session.browserId, pageUrl, goal, active) : ''
   if (visualHint) selected.add('browser_screenshot')
-  // Navigation already resolves matching repositories. Do not suggest a speculative
-  // install on a generic page. Explicit requests, failed installs and tools loaded
-  // by the model still have their normal schemas and registry checks.
-  let readingPage = false
-  let reviewingContent = false
-  if (session?.browserId && !siteTools.length && plainWebPage({
-    url: pageUrl, text: goal, hasAttachments: Boolean(user?.attachments?.length),
-  }, active?.steps)) {
+  // The Skill index and its reader stay available for any question. Hide
+  // optional site setup only after the host has actually observed a plain page.
+  const readingPage = !!session?.browserId && !siteTools.length && plainWebPage({
+    url: pageUrl, browserId: session.browserId, hasAttachments: Boolean(user?.attachments?.length),
+  }, active?.steps) && currentRead(active, session.browserId, pageUrl)
+  if (readingPage) {
     selected.delete('install_website_repository')
-    selected.delete('read_agent_skill')
     selected.delete('read_agent_skill_file')
-    if (!/导航|快捷|书签|入口|首页|站点|官网|打开|访问|前往|https?:|bookmark|shortcut|home\s?page|\bopen\b/i.test(goal)) {
-      const lastRead = [...(active?.steps || [])].reverse().find(step => /^browser_(get_page|click|find|screenshot|select_tab|navigate|open_tab)$/.test(step.name))
-      if (lastRead?.status === 'done' && /^browser_(get_page|click|find|screenshot)$/.test(lastRead.name)) {
-        const result = parseToolArgs(lastRead.result || '')
-        // A successful browser_get_page can return the snapshot directly.
-        const read = lastRead.name === 'browser_get_page' && typeof result.snapshot === 'string' && Boolean(result.snapshot.trim())
-        readingPage = (read || result.ok === true) && result.ok !== false && result.url === pageUrl && !result.snapshotStale && !result.error
-          && (!result.observed_browser_id || result.observed_browser_id === session.browserId)
-        if (readingPage && active && reviewingPageContent(active, goal, session.browserId, pageUrl, clicksExcluded)) {
-          reviewingContent = true
-          selected.delete('web_search')
-          selected.delete('browser_navigate')
-        }
-      }
-    }
   }
   const initial = session?.browserId && !user?.attachments?.length
-    ? initialWebsiteTools(siteTools, goal, active, resolve) : siteTools
+    ? initialWebsiteTools(siteTools, active, resolve) : siteTools
   for (const name of initial) selected.add(name)
   let previous: AgentChatMessage | undefined
   for (let i = messages.length - (active ? 2 : 1); i >= 0; i--) {
     if (messages[i].role === 'assistant' && messages[i].kind !== 'tool') { previous = messages[i]; break }
+  }
+  const localResult = active?.steps?.some(returnedLocalQuestions) || previous?.steps?.some(returnedLocalQuestions)
+  if (localResult || user?.attachments?.some(item => item.kind === 'folder')) {
+    selected.add('search_questions')
+    selected.add('list_questions')
+    if (localResult) selected.add('update_question')
   }
   const collect = (steps: AgentChatMessage['steps']) => {
     const names = new Set<string>()
@@ -204,7 +205,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
         if (data.questions.some(q => q?.visual === true && q.supported === false)) selected.add('browser_screenshot')
         const sinceRead = recent.slice(0, recent.indexOf(siteStep))
         lookingUpReference = sinceRead.some(step => step.name === 'web_search' && step.status === 'done')
-          && !sinceRead.some(step => /^browser_(navigate|open_tab|select_tab|close_tab|go_back|go_forward|click|click_text)$/.test(step.name))
+          && !sinceRead.some(step => tabActions.has(step.name))
         if (lookingUpReference) selected.add('browser_open_tab')
       }
     }
@@ -217,14 +218,10 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
       selected.add('browser_verify_operation')
     }
     if (selected.has('browser_watch') || selected.has('browser_course_plan') || active?.awaitingVideo
-      || active?.steps?.some(step => step.status === 'done' && /^browser_(click|click_text|select_tab|navigate|type)$/.test(step.name))) {
+      || active?.steps?.some(step => step.receipt?.read_only && (step.receipt.result?.complete === false || step.receipt.result?.loggedIn === false))
+      || active?.steps?.some(step => step.status === 'done' && finishActions.has(step.name))) {
       selected.add('browser_finish')
     }
-  }
-  if (session?.browserId) {
-    if (/悬停|鼠标移|hover/i.test(goal)) selected.add('browser_hover')
-    if (/按键|按下|回车|快捷键|press|enter/i.test(goal)) selected.add('browser_press')
-    if (/等待|等一|wait/i.test(goal)) selected.add('browser_wait')
   }
   if (user?.attachments?.some(item => item.kind === 'file')) {
     selected.add('get_file_info')
@@ -242,9 +239,7 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     registry.delete('browser_click_text')
   }
   for (const name of registry.keys()) {
-    // Hiding a shortcut schema should not advertise its exact name in the
-    // discovery prompt instead. An explicit load still uses the live catalog.
-    if (selected.has(name) || (readingPage && name === 'browser_home_shortcuts')) continue
+    if (selected.has(name)) continue
     directory.add(groupByName.get(name) || name)
   }
   // 常用定义在前，本轮新加载的参数追加在后。
@@ -255,22 +250,20 @@ export function modelAgentTools<T extends NamedTool>(available: T[], session?: A
     const hint = name === 'browser_screenshot' ? visualHint
       : name === 'browser_navigate' && lookingUpReference && registry.has('browser_open_tab')
         ? '本操作会离开答题页。查外部资料请用 browser_open_tab，查完用 browser_select_tab 返回原页。'
-      : name === 'browser_find' && reviewingContent ? '仅查快照缺项或冲突。目标记录和所需字段已显示就直接回答，不重复查找。' : ''
+      : name === 'browser_find' && readingPage ? '仅查快照缺项或冲突。目标记录和所需字段已显示就直接回答，不重复查找。' : ''
     visible.push(hint
       ? { ...tool, function: { ...tool.function, description: hint + (tool.function.description || '') } }
       : tool)
   }
   if (!directory.size) return visible
-  const lookupOnly = reviewingContent && clicksExcluded
-  const pageMenu = [...directory].filter(group => pageGroups.has(group) && !(lookupOnly && group === '页面操作'))
+  const lookupOnly = readingPage && clicksExcluded
+  const menu = [...directory].filter(group => !lookupOnly || group !== '页面操作')
   return [...visible, {
     type: 'function' as const,
     function: {
       name: LOAD_AGENT_TOOLS,
-      description: reviewingContent
-        ? (lookupOnly ? '已见操作控件均被用户排除。仅凭文字即可核对的记录请直接答复，不点击标题或条目。字段含义不明时引用匹配行的原文并说明不确定处。' : '')
-          + '仅缺少必要的页面能力时按工具名或组名加载。' + pageMenu.join('、')
-        : `names 填工具名或组名，已知参数可直接调用。可选 ${[...directory].join('、')}`,
+      description: (lookupOnly ? '已见操作控件均被用户排除。仅凭文字即可核对的记录请直接答复，缺项请说明。' : '')
+        + `填工具名或组名，已知参数可直接调用。可选 ${menu.join('、')}`,
       parameters: { type: 'object', required: ['names'], additionalProperties: false, properties: {
         names: { type: 'array', minItems: 1, items: { type: 'string' } },
       } },

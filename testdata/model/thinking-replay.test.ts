@@ -24,7 +24,7 @@ beforeEach(() => { api.fetch.mockReset(); api.model.apiProtocol = 'anthropic' })
 describe('actual model runner and protocol thinking replay', () => {
   it('reports redacted thinking when the stream ends at its output cap', async () => {
     api.model.apiProtocol = 'openai-chat'
-    rememberRedaction('synthetic-hidden-key', '{{secret:test/key}}')
+    rememberRedaction('synthetic-hidden-key', '{{secret:test/key}}', new AbortController().signal)
     const onEvent = vi.fn()
     const events = [
       { choices: [{ delta: { reasoning_content: '思考 synthetic-hidden-' } }] },

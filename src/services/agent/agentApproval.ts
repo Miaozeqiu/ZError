@@ -1,6 +1,7 @@
 import { shallowReactive } from 'vue'
+import { ApprovalAbortedError } from './core/run'
 
-export type AgentApprovalKind = 'agreement' | 'submit' | 'write_skill' | 'delete_folder' | 'delete_subject'
+export type AgentApprovalKind = 'agreement' | 'submit' | 'write_skill' | 'delete_folder' | 'delete_subject' | 'question_server'
 
 export type AgentApprovalRequest = {
   id: string
@@ -34,7 +35,7 @@ export const requestAgentApproval = (input: {
 }) => new Promise<boolean>((resolve, reject) => {
   const { sessionId, signal } = input
   if (signal?.aborted) {
-    reject(new DOMException('已停止', 'AbortError'))
+    reject(new ApprovalAbortedError())
     return
   }
   // Diagnostics only. This does not grant the CLI a website submission.
@@ -57,7 +58,7 @@ export const requestAgentApproval = (input: {
     const remaining = queues.get(sessionId)?.filter(item => item.request.id !== request.id)
     if (remaining?.length) queues.set(sessionId, remaining)
     else queues.delete(sessionId)
-    if (decision === 'abort') reject(new DOMException('已停止', 'AbortError'))
+    if (decision === 'abort') reject(new ApprovalAbortedError())
     else resolve(decision === true)
   }
   signal?.addEventListener('abort', onAbort, { once: true })

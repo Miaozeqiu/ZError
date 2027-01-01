@@ -209,7 +209,7 @@ const fireReady = async (
   if (cdp.ok) {
     return finish({
       ok: true,
-      text: op === 'fill' ? (cdp.password ? undefined : String(cdp.text ?? '')) : String(cdp.text || found.text || fallback),
+      text: op === 'fill' ? undefined : String(cdp.text || found.text || fallback),
       frameId: found.frameId ? String(found.frameId) : undefined,
       loaderId: found.loaderId ? String(found.loaderId) : undefined,
       password: cdp.password === true,
@@ -222,7 +222,7 @@ const fireReady = async (
     ...cdp,
     reason: cdp.reason || 'unstable',
     retry: cdp.retry !== false,
-    text: cdp.text || found.text,
+    text: op === 'fill' ? undefined : cdp.text || found.text,
   })
 }
 

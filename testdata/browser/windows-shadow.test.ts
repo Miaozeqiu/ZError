@@ -7,6 +7,7 @@ import source from '../../src-tauri/src/webview2_input.js?raw'
 import binding from '../../src-tauri/src/webview2_input/shadow.js?raw'
 import probeScript from '../../src-tauri/src/webview2_input/probe.js?raw'
 import selection from '../../src-tauri/src/webview2_input/select_for_fill.js?raw'
+import credentialField from '../../src-tauri/src/browser_credential_field.js?raw'
 
 let dom: JSDOM
 afterEach(() => {
@@ -41,7 +42,7 @@ function fixture(markup = '<label>标题<input id="shared" value="draft-123"></l
   // Exercise the same composition as the WebView2 isolated world.
   const resolve = win.eval('((loc, doc) => (' + source + ')(loc, doc, ' + binding + '))')
   const probe = win.eval('(' + probeScript + ')')
-  const select = win.eval(selection)
+  const select = win.eval('(function(phase){return ' + selection + '.call(this,phase,' + credentialField + ');})')
   return { doc, host, inner, outer, root, input, read, resolve, probe, select }
 }
 

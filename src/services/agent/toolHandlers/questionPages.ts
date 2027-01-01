@@ -50,14 +50,17 @@ export async function questionPage(sessionId: string, items: AIResponse[], meta:
 
 /** 列表里的文本只作摘要。按 ID 分段取题干、选项和答案，不在摘要上猜测被省略的文字。 */
 export async function questionText(id: number, offset = 0, folderId?: number) {
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error('题目编号无效')
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('题目原文偏移量无效')
   const [row] = await databaseService.getQuestionsByIds([id])
-  if (!row || row.id !== id || (folderId != null && row.folder_id !== folderId)) {
-    return JSON.stringify({ error: '没有在指定范围内找到这道题' })
+  if (row && row.id !== id) throw new Error('返回的题目编号与查询不一致')
+  if (!row || (folderId != null && (row.folder_id ?? 0) !== folderId)) {
+    return JSON.stringify({ ok: true, found: false, question_id: id, folderId, count: 0, next_offset: null,
+      message: '在指定范围内未找到这道题' })
   }
   const full = ['题干', row.question, '选项', row.options || '', '答案', row.answer || ''].join('\n')
   let text = full.slice(offset, offset + 8000)
   while (JSON.stringify(text).length > PAGE_CHARS - 256) text = text.slice(0, Math.floor(text.length / 2))
   const next = offset + text.length
-  return JSON.stringify({ id, folderId: row.folder_id, text, totalChars: full.length, offset, next_offset: next < full.length ? next : null })
+  return JSON.stringify({ ok: true, found: true, id, folderId: row.folder_id, text, totalChars: full.length, offset, next_offset: next < full.length ? next : null })
 }

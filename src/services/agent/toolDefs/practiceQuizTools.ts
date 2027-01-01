@@ -5,10 +5,13 @@ export const PRACTICE_QUIZ_TOOLS = [
     type: 'function',
     function: {
       name: 'get_question_server_config',
-      description: '只读本机题库配置，包括服务状态、端口、OCS 接口、局域网设置、答题模型和自动入库。用户明确要完整配置或可复制的 JSON 时传 include_json=true。无法查看外部 OCS 是否已粘贴配置。',
+      description: '读本机题库服务配置、端口、OCS 地址、答题模型和自动入库。用户要复制 JSON 时 include_json=true。',
       parameters: {
         type: 'object', additionalProperties: false,
-        properties: { include_json: { type: 'boolean' } },
+        properties: {
+          include_json: { type: 'boolean' },
+          reply_directly: { type: 'boolean', description: '仅需展示配置时设为 true，直接交付原文。' },
+        },
       },
     },
   },
@@ -16,10 +19,13 @@ export const PRACTICE_QUIZ_TOOLS = [
     type: 'function',
     function: {
       name: 'question_server',
-      description: 'ZError 本机题库 HTTP 服务（OCS 连接）。用户说“启动题库服务”默认指这里。直接 start 或 stop 即返回核实后的状态，无需先查询。仅按用户明确要求启停，查状态、地址或端口用 status。与校园题库无关。',
+      description: '本机题库服务。config 含状态，ocs_json 完整配置。仅展示用 reply_directly，启停需确认。',
       parameters: {
         type: 'object', additionalProperties: false, required: ['action'],
-        properties: { action: { type: 'string', enum: ['status', 'start', 'stop'] } },
+        properties: {
+          action: { type: 'string', enum: ['status', 'config', 'ocs_json', 'start', 'stop'] },
+          reply_directly: { type: 'boolean' },
+        },
       },
     },
   },
@@ -74,6 +80,7 @@ export const PRACTICE_QUIZ_TOOLS = [
         properties: {
           folder_id: { type: 'integer', description: '本地题库目标文件夹 Id；沿用上下文，未知时先查目录并自行选择或创建，不要求用户指定' },
           folder_name: { type: 'string', description: '文件夹名称，不知道 Id 时可用' },
+          file_id: { type: 'string', description: '按附件分批传 questions 时标明来源，多附件时必填。用 result_id 时由宿主关联。' },
           result_id: { type: 'string', description: '当前会话 get_file_info 的 ready_import.result_id、run_file_script 的解析结果，或 save_questions 未完成时返回的续传引用。沿用原目录，不要重发 questions。' },
           questions: {
             type: 'array', minItems: 1, maxItems: 20,

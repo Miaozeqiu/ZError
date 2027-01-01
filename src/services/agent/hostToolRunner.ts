@@ -13,7 +13,8 @@ export function createHostToolRunner(
   turnId: string,
 ) {
   let sequence = 0
-  return async (name: string, args: Record<string, unknown>, readTab?: string) => {
+  return async (name: string, args: Record<string, unknown>, readTab?: string,
+    auditRead?: (result: Record<string, unknown>) => Record<string, unknown>) => {
     const call = { id: `${turnId}-host-${++sequence}`, name, arguments: JSON.stringify(args),
       ...(readTab && name === 'browser_get_page' ? { hostReadTab: readTab } : {}) }
     const invalid = validateToolCall(await options.liveTools?.(name) ?? options.tools ?? [], call)
@@ -38,7 +39,9 @@ export function createHostToolRunner(
       return failure
     }
     const { text } = takeToolImages(result)
-    options.onEvent?.({ type: 'tool_end', id: call.id, name, result: text })
+    // The UI step is persisted independently of the model transcript.
+    const audit = call.hostReadTab && auditRead ? JSON.stringify(auditRead(object(text))) : text
+    options.onEvent?.({ type: 'tool_end', id: call.id, name, result: audit })
     // Inline tab evidence is already present in the outer tool receipt.
     if (!call.hostReadTab) options.onTurnTranscript?.([
       { role: 'assistant', content: '', tool_calls: [{ id: call.id, type: 'function', function: { name, arguments: call.arguments } }] },

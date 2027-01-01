@@ -17,7 +17,7 @@ vi.mock('../../src/services/agent/chat', async () => {
   state.chat = ref({ messages: [{ id: 'reply', role: 'assistant', content: 'First paragraph', status: 'done', steps: [] }] })
   state.id = ref('one')
   state.modelRequests = reactive(new Map())
-  return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: () => [], isFileAttachment: () => false, isImageAttachment: () => false }
+  return { activeChat: state.chat, activeChatId: state.id, activeModelRequests: state.modelRequests, parseMessageParts: (text: string) => [{ type: 'text', text }], isFileAttachment: () => false, isImageAttachment: () => false }
 })
 vi.mock('../../src/views/agentChat/useAgentChatPanes', async () => ({
   campusPaperStepId: (id: number) => 'campus-paper:' + id, openCampusPaper: vi.fn(),
@@ -179,6 +179,21 @@ describe('发送消息的入场动画', () => {
   afterEach(() => {
     if (original) Object.defineProperty(HTMLDivElement.prototype, 'getAnimations', original)
     else Reflect.deleteProperty(HTMLDivElement.prototype, 'getAnimations')
+  })
+
+  it('脱敏进行中不渲染空消息，正文通过检查后才播放一次发送动画', async () => {
+    const [user, assistant] = pair('pending')
+    const ready = Promise.withResolvers<void>()
+    animations.mockReturnValueOnce([{ finished: ready.promise }])
+    state.chat.value.messages.push({ ...user, content: '', inputUnavailable: true }, assistant)
+    await nextTick()
+    expect(root.querySelector('.user-turn')).toBeNull()
+    Object.assign(state.chat.value.messages[0], { inputUnavailable: undefined, content: '已处理' })
+    await nextTick()
+    expect(entering()).toHaveLength(1)
+    expect(entering()[0].textContent).toContain('已处理')
+    ready.resolve()
+    await ready.promise
   })
 
   it('首轮在新建会话的同一帧发出，正文和回复更新不重复播放', async () => {

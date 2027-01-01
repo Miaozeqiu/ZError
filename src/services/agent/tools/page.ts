@@ -23,7 +23,6 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
     collectPageCaptchaHits,
     materializeCaptchaImages,
     captchaScreenshotHint,
-    inspectEvalScript,
     listCachedPageRefs,
     getBrowserState: _gs,
     compactStudyPanel,
@@ -129,14 +128,9 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
     })
   }
   if (name === 'browser_wait') {
-    const untilRaw = String(args.until || '').trim().toLowerCase()
-    const until = untilRaw || (args.fn ? 'fn' : args.response ? 'response' : args.selector ? 'selector' : args.url ? 'url' : 'panel')
-    if (until === 'fn') {
-      const blocked = inspectEvalScript(String(args.fn || ''), 'read')
-      if (blocked) return JSON.stringify({ ok: false, error: blocked })
-    }
-    const fallbackSeconds = until === 'panel' ? 8 : 8
-    const seconds = Math.min(600, Math.max(1, Number(args.seconds) || fallbackSeconds))
+    const { runAgentWait, normalizeUntil } = await import('../agentWait')
+    const until = normalizeUntil(args)
+    const seconds = Math.min(600, Math.max(1, Number(args.seconds) || 8))
     const { videoWatchFor } = await import('../../platform/panelAccess')
     const watchLive = (row: { sessionId?: string; status?: string } | null | undefined) => (
       Boolean(row?.sessionId && (row.status === 'watching' || row.status === 'paused' || row.status === 'stalled'))
@@ -145,7 +139,6 @@ export const handlePageTools = async (ctx: Record<string, any>): Promise<string 
     if (rejectHostedWait(until, seconds, hosted)) {
       return JSON.stringify({ ok: false, error: '已在监控，finish(watching) 交给宿主' })
     }
-    const { runAgentWait } = await import('../agentWait')
     const result = await runAgentWait({
       sessionId,
       browserId,

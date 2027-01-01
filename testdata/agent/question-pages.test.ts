@@ -4,6 +4,8 @@ import { folderToolHandlers } from '../../src/services/agent/toolHandlers/folder
 import { FOLDER_QUESTION_TOOLS } from '../../src/services/agent/toolDefs/folderQuestionTools'
 import { PRACTICE_QUIZ_TOOLS } from '../../src/services/agent/toolDefs/practiceQuizTools'
 import { listedQuestionsOf } from '../../src/services/agent/toolShared'
+import { describeActivity } from '../../src/services/agent/activity'
+import { failedToolReceipt } from '../../src/services/agent/core/receipt'
 import type { ChatToolContext } from '../../src/services/agent/toolContext'
 import { runTextModel, type ModelToolCall } from '../../src/services/model/runner'
 
@@ -80,6 +82,22 @@ it('支持旧页码，一题的关联信息超限也能前进', async () => {
   api.db.listQuestionKnowledge.mockResolvedValue([{ question_id: 21, node_name: '超长知识点'.repeat(3000) }])
   const result = await query('list_questions', { folder_id: 2, page: 2, page_size: 20 })
   expect(result).toMatchObject({ page: 2, count: 1, offset: 20, next_offset: 21, questions: [{ id: 21, metadataShortened: true }] })
+})
+
+it('未找到编号是有效查询结果，不暴露其他目录的题目；真正的数据库异常不能伪装成未找到', async () => {
+  api.db.getQuestionsByIds.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 42, question: '其他目录的内容', folder_id: 4 }])
+  api.db.getFolders.mockResolvedValueOnce([{ id: 7, name: '指定目录' }])
+  for (const args of [{ question_id: 42 }, { question_id: 42, folder_id: 7 }]) {
+    const receipt = await query('list_questions', args)
+    expect(receipt).toMatchObject({ ok: true, found: false, count: 0, question_id: 42, next_offset: null })
+    expect(receipt.text).toBeUndefined()
+    expect(failedToolReceipt('list_questions', receipt)).toBe(false)
+    expect(describeActivity('list_questions', receipt, 'done', receipt).label).toContain('未找到本地题目 #42')
+  }
+  api.db.getQuestionsByIds.mockRejectedValueOnce(new Error('数据库异常'))
+  await expect(query('list_questions', { question_id: 42 })).rejects.toThrow('数据库异常')
+  api.db.getQuestionsByIds.mockResolvedValueOnce([{ id: 999 }])
+  await expect(query('list_questions', { question_id: 42 })).rejects.toThrow('编号与查询不一致')
 })
 
 it('按 ID 读取单题原文，含转义符的长文本仍能完整拼回', async () => {

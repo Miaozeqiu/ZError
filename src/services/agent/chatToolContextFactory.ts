@@ -2,7 +2,8 @@ import type { ModelToolCall } from '../model/runner'
 import type { ChatToolContext } from './toolContext'
 import { isFileAttachment } from './folderTokens'
 import { parseToolArgs } from './toolArgs'
-import { requestedServerAction } from './productHelp'
+import { fileTool } from './importEvidence'
+import { stepReceipt } from './core/receipt'
 
 type ContextInput = Pick<ChatToolContext, 'sessionId' | 'assistantId' | 'abort' | 'browserEpoch' | 'role' | 'parentSessionId' | 'parentAssistantId' | 'parentStepId' | 'jobId' | 'onBrowserNavigation' | 'invokeHostTool'> & {
   call: ModelToolCall
@@ -20,10 +21,7 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
   const session = store.liveSession(target)
   if (!session) throw new Error('对话已删除，不能继续执行工具')
   const messageId = input.parentAssistantId || input.assistantId
-  const messages = session.messages
-  const user = input.call.name === 'question_server' ? messages[messages.findIndex(m => m.id === messageId) - 1] : undefined
   return {
-    questionServerAction: user?.role === 'user' && !user.kind ? requestedServerAction(user.content, messages) : undefined,
     sessionId: input.sessionId, assistantId: input.assistantId, abort: input.abort,
     browserEpoch: input.browserEpoch, role: input.role,
     parentSessionId: input.parentSessionId, parentAssistantId: input.parentAssistantId,
@@ -69,11 +67,28 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
       if (selected?.length) return selected.filter(item => files.some(file => file.fileId === item.fileId))
       return files
     },
-    currentFileRanges: () => {
+    importSources: () => {
+      const messages = store.liveSession(target)?.messages || []
+      const current = messages.find(row => row.id === messageId)
+      const goal = current?.run?.goalMessageId
+      const files = new Set<string>()
+      for (const row of messages) {
+        if (row.role !== 'assistant' || (row !== current && (!goal || row.run?.goalMessageId !== goal))) continue
+        for (const step of row.steps || []) {
+          if (step.status !== 'done' || !fileTool(step.name)) continue
+          const source = stepReceipt(step)
+          if (source.for_import && source.file_id) files.add(source.file_id)
+        }
+        if (row === current) break
+      }
+      return [...files]
+    },
+    currentFileRanges: fileId => {
       const steps = store.liveSession(target)?.messages.find(row => row.id === messageId)?.steps || []
       return steps.flatMap(step => {
         if (step.kind !== 'tool' || step.name !== 'read_range' || step.status !== 'done' || !step.result) return []
         const result = parseToolArgs(step.result)
+        if (fileId && stepReceipt(step).file_id !== fileId) return []
         return !result.error && typeof result.content === 'string' ? [result.content] : []
       })
     },

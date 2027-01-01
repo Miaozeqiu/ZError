@@ -5,6 +5,29 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 static DOCUMENTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+// Both engines preflight and write against the same resolved node. Only
+// a freshly verified login frame may opt into its new-password workaround.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum InputPurpose {
+    Site,
+    #[cfg(windows)]
+    VerifiedLogin,
+    #[cfg(windows)]
+    VerificationCode,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const CREDENTIAL_INPUT: &str = concat!(
+    "function(...args) { return (",
+    include_str!("browser_credential_input.js"),
+    ").call(this, ",
+    include_str!("browser_credential_field.js"),
+    ", ...args) }"
+);
+
 #[cfg(target_os = "macos")]
 pub async fn loader(id: &str) -> Result<String, String> {
     let page = crate::cef::bind_page(id).await?;

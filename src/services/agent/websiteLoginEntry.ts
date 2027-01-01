@@ -1,50 +1,23 @@
 import { websiteUrlInScope } from './websiteRuntime/protocol'
 
-/** 仅给独立登录请求提供导航建议，不执行导航，不提前授予站点工具权限。 */
-export function loginTarget<T extends { name: string; host: string }>(goal: string, sites: T[]) {
-  if (goal.length > 160) return
-  const match = goal.trim().match(/^(?:(?:请|帮我|帮忙|麻烦你|试着|尝试|先)\s*)*(?:登录|登陆|登一下)(?:一下|下)?\s*([^\s，,。；;！？?!]+?)\s*[。！!]?$/u)
-  if (!match) return
-  const hits = sites.filter(site => site.name === match[1] || site.host === match[1].toLowerCase())
+// A mention picks a directory record, never an action. Questions, restrictions
+// and commands see identical metadata. Explicit URLs retain their own target.
+export function mentionedWebsite<T extends { name: string; host: string }>(text: string, sites: readonly T[]) {
+  if (!text || text.length > 2048 || text.includes('://') || /(?:[a-z0-9-]+\.)+[a-z]{2,}\//i.test(text)) return
+  const haystack = text.toLowerCase()
+  function contains(alias: string) {
+    const key = alias.trim().toLowerCase()
+    if (key.length < 2) return false
+    for (let i = haystack.indexOf(key); i !== -1; i = haystack.indexOf(key, i + key.length)) {
+      // A Latin alias cannot be part of a longer product name, email or URL.
+      if (/^[a-z0-9]/.test(key) && /[a-z0-9_@./-]/.test(haystack[i - 1] || '')) continue
+      if (/[a-z0-9]$/.test(key) && /^[a-z0-9_@/-]|^\.[a-z0-9]/.test(haystack.slice(i + key.length))) continue
+      return true
+    }
+    return false
+  }
+  const hits = sites.filter(site => contains(site.name) || contains(site.host))
   if (hits.length === 1) return hits[0]
-}
-
-/** 只识别直接点名网站的浏览指令。提问、否定、明确地址和歧义目标仍走普通导航。 */
-export function browseTarget<T extends { name: string }>(goal: string, sites: readonly T[]) {
-  if (goal.length > 240 || /:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|[\r\n]/i.test(goal)) return
-  // “别提交”“不要换账号”限制后续操作。仅匹配入口时忽略明确列出的限制，
-  // 不修改提供给模型的原始目标。指向导航、登录或站点的否定仍不推荐入口。
-  const original = goal.trim().toLowerCase()
-  const text = original.replace(/[，,。；;！？?!]\s*([^，,。；;！？?!]+)/gu, (part, clause: string) => {
-    const tail = /^(?:先|也)?(?:不用|不要|不必|无需|别|禁止)\s*(.+)$/u.exec(clause.trim())
-    const restriction = tail && tail[1].split(/\s*(?:[或和、]|也(?:不要|别|不用))\s*/u).every(action =>
-      /^(?:答题|作答|填|填写|填到网页上|保存|交|交卷|提交|发布|修改|写入|(?:切换|换)(?:账号|帐号|账户))$/u.test(action))
-    if (restriction || /^(?:之前|原来|已经)(?:写|填)(?:过|好)?的(?:别|不要)(?:改|修改|覆盖)$/u.test(clause.trim())) return ''
-    return part
-  })
-  // “分别交了没、答案分别是什么”是在问各项结果，不能把其中的
-  // “别”解释成禁止打开网站。仍用原文确认站点名、动作和其他限制。
-  const intent = text.replace(/分别(?:\s*是什么)?/gu, '逐项')
-  if (/怎么|如何|为什么|是什么|做什么的|介绍|教程|攻略|能否|是否支持|不用|不要|不必|无需|别|禁止|登录|登陆|退出|登出|不(?:要|再|去)?(?:打开|访问|进入|前往)(?:网站|网页|页面)/.test(intent)) return
-  const hits = sites.filter(site => site.name.trim().length >= 2 && text.includes(site.name.trim().toLowerCase()))
-  if (hits.length !== 1) return
-  const site = hits[0]
-  const name = site.name.trim().toLowerCase()
-  const offset = text.indexOf(name)
-  if (/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(text.slice(offset + name.length))) return
-  if (['不打开', '不访问', '不进入', '不前往'].some(verb => text.includes(verb + name))) return
-  const request = (part: string) => part.trim().replace(/^(?:(?:请你?|帮我|帮忙|麻烦你?|给我|先)\s*)+/, '')
-  const before = request(text.slice(0, offset))
-  const after = request(text.slice(offset + name.length).replace(/^(?:上|里|中)?[，,：:\s]*/, ''))
-  if (/^(?:打开|进入|访问|前往)(?:一下)?$/.test(before)) return site
-  const action = /^(?:查看|看看|看一下|看下|查询|查一下|查下|核对|检查|列出|浏览|找一下)(?:一下)?/
-  if ((before && action.exec(before)?.[0] === before && after) || (/^(?:在|去|到)?$/.test(before) && action.test(after))) return site
-  // This only recommends a starting page. The original task and all its
-  // constraints remain intact, including any limits on writing or submitting.
-  const task = after.split(/[，,。；;！？?!]/u, 1)[0] || ''
-  if (!task || /^(?:别|不|无需)|(?:不用|不要|别|不许|禁止|不能|不必|不)(?:做|完成|处理)/u.test(task)) return
-  if (/^(?:做|完成|处理)(?:一下|下)?(?:在|上)?$/u.test(before)) return site
-  if (/^(?:把|在|去|到)?$/u.test(before) && /^(?:做|完成|处理)(?:一下|下)?.+|.+(?:做一下|做下|做完|完成|处理一下|处理下)$/u.test(task)) return site
 }
 
 function staticEntryUrl(entry: unknown, host: string) {

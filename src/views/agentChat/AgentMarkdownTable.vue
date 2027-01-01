@@ -49,7 +49,8 @@ const courses = computed(() => {
     if (cells.length !== headers.length || cells.some((v, i) => i !== title && i !== teacher && v !== String(index + 1))) return
     const found = items.filter(item => plain(item.title) === cells[title] &&
       (teacher < 0 || plain(item.teacher) === cells[teacher]))
-    if (!found.length || found.some(item => item.id !== found[0].id)) return
+    if (!found.length || found.some(item => item.id !== found[0].id || item.site !== found[0].site)) return
+    if (matches.length && matches[0].site !== found[0].site) return
     matches.push(found[0])
   }
   return matches

@@ -44,6 +44,12 @@ export async function dispatchCli(method: string, params: unknown, assertActive:
   const key = typeof sessionId === 'string' ? sessionId : method.startsWith('server.') && method !== 'server.status' ? 'server' : undefined
   const operation = key ? (sessions.get(key) || Promise.resolve()).catch(() => undefined).then(() => execute(method, input, assertActive)) : execute(method, input, assertActive)
   if (key) sessions.set(key, operation)
-  try { return await redactNative(safeCliOutput(await operation)) }
+  try {
+    const result = await operation
+    // Schema properties describe inputs. Replacing password or secret_ref
+    // definitions with a configuration flag makes the CLI contract invalid.
+    if (method === 'methods') return result
+    return await redactNative(method === 'tools.list' ? result : safeCliOutput(result))
+  }
   finally { if (key && sessions.get(key) === operation) sessions.delete(key) }
 }

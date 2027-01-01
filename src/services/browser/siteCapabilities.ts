@@ -1,12 +1,11 @@
 /** Application-owned adapters implement site behavior behind these host-neutral contracts. */
 export type SiteNavigationPolicy = {
-  shellHint: string; homeworkHint: string; frameHint: string
+  shellHint: string; frameHint: string
   isShell: (id: string, url: string) => boolean
   sameCourse: (target: string, current: string) => boolean
   isFrameUrl: (url: string) => boolean
   isCourseListUrl: (url: string) => boolean
   isNavigationTab: (text: string) => boolean
-  isHomeworkDetour: (url: string, text: string) => boolean
 }
 export type SiteToolContext = Record<string, any>
 export type SiteBrowserAdapter = {
@@ -29,8 +28,8 @@ export function registerSiteBrowserAdapter(adapter: SiteBrowserAdapter) {
 export const siteBrowserAdapterFor = (url: string) => [...adapters.values()].find(adapter => adapter.matches(url))
 const no = () => false
 const ordinaryNavigation: SiteNavigationPolicy = {
-  shellHint: '', homeworkHint: '', frameHint: '', isShell: no, sameCourse: no,
-  isFrameUrl: no, isCourseListUrl: no, isNavigationTab: no, isHomeworkDetour: no,
+  shellHint: '', frameHint: '', isShell: no, sameCourse: no,
+  isFrameUrl: no, isCourseListUrl: no, isNavigationTab: no,
 }
 export const siteNavigationFor = (url: string) => siteBrowserAdapterFor(url)?.navigation ?? ordinaryNavigation
 /** Callers retain source, credentials and authorization checks before entering adapters. */

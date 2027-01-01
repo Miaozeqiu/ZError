@@ -475,6 +475,7 @@ export const readBrowserPage = async (id: string, opts: ReadPageOptions = {}) =>
       snapshot: String(cdp.snapshot || '') || formatAriaSnapshot(refs),
       refs: publicRefs(refs),
       captcha: Boolean(cdp.captcha),
+      loginInput: cdp.loginInput === true,
       iframes: (Array.isArray(cdp.iframes) ? cdp.iframes : []).map((item) => {
         if (typeof item === 'string') return { id: '', src: item }
         const row = asObject(item)

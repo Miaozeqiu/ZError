@@ -33,6 +33,7 @@
           @reveal-file="revealInFileManager"
           @quote="addQuote"
           @ask="onAskSelection"
+          @resume="resumeTask"
           @open-model="openModelSelector()"
           @hide-composer-menu="composerCompRef?.hideContextMenu()"
         />
@@ -43,6 +44,10 @@
           :speech-session-id="activeChatId"
           :thread-pinned="threadPinned"
           :composer-files="composerFiles"
+          :page-available="!!availablePage"
+          :attached-page-host="attachedPageHost"
+          @add-page="attachPage"
+          @remove-page="attachedPage = undefined"
           :composer-images="composerImages"
           :image-error="imageError"
           :quotes="quotes"
@@ -211,6 +216,8 @@ import AgentChatWritePane from './agentChat/AgentChatWritePane.vue'
 import AgentBrowserPane from './agentChat/AgentBrowserPane.vue'
 import { currentWebsiteQuestions } from '../services/agent/websiteRuntime/observations'
 import { agentBrowserExpanded, agentBrowserRevealRequest, currentAgentBrowser } from '../services/agent/agentBrowser'
+import { browserControlRevision, userControlsBrowser } from '../services/browser/control'
+import { captureOpeningPage, pageUnavailable, sameOpeningPage, type OpeningPage } from '../services/agent/openingObservation'
 import { awaitingBrowserVerification } from '../services/browser/engine/verificationHandoff'
 import {
   bindAgentChatPanes,
@@ -418,6 +425,21 @@ const composerCompRef = ref<{
   clearComposer: () => void
   hideContextMenu: () => void
 } | null>(null)
+const attachedPage = ref<OpeningPage>()
+const attachedPageHost = computed(() => attachedPage.value && new URL(attachedPage.value.url).host)
+const readAvailablePage = () => {
+  const tab = currentAgentBrowser.value
+  const sessionId = activeChatId.value
+  if (!sessionId || !tab?.url) return
+  return captureOpeningPage({ id: tab.id, url: tab.url,
+    revision: browserControlRevision(sessionId), userControls: userControlsBrowser(sessionId) })
+}
+const availablePage = computed(readAvailablePage)
+const attachPage = () => {
+  attachedPage.value = readAvailablePage()
+  imageError.value = attachedPage.value ? '' : pageUnavailable
+}
+
 const composerFiles = computed(() => composerAttachments.value.filter(isFileAttachment))
 const composerImages = computed(() => composerAttachments.value.filter(isImageAttachment))
 const CONTEXT_RING = 2 * Math.PI * 7.2
@@ -437,7 +459,7 @@ const composerTurn = computed(() => {
   const images = composerImages.value
   const message = text || (files.length
     ? `我附上了「${files.map(item => item.fileName).join('、')}」。`
-    : images.length ? '请看我附上的图片。' : '')
+    : images.length ? '请看我附上的图片。' : attachedPage.value ? '请概括我附上的网页。' : '')
   return { message, attachments: [...files, ...images, ...extractFolderAttachments(text)] }
 })
 
@@ -549,7 +571,7 @@ const resumeQueue = () => {
 }
 
 const canSubmit = computed(() =>
-  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || quotes.value.length)
+  Boolean((draft.value.trim() || composerFiles.value.length || composerImages.value.length || attachedPage.value || quotes.value.length)
     && runningMessage.value?.kind !== 'tool' && !handingOver.value && !readingImages.value)
 )
 
@@ -598,7 +620,12 @@ const submit = async (whileBusy: 'steer' | 'queue' = 'steer') => {
     return
   }
   const { message, attachments } = composerTurn.value
-  const options = { quotes: quotes.value, whileBusy }
+  if (attachedPage.value && !sameOpeningPage(attachedPage.value, readAvailablePage())) {
+    imageError.value = pageUnavailable
+    return
+  }
+  const options = { quotes: quotes.value, whileBusy, openingPage: attachedPage.value }
+  attachedPage.value = undefined
   consumeComposerAttachments()
   imageError.value = ''
   composerCompRef.value?.clearComposer()
@@ -619,6 +646,21 @@ const threadPinned = ref(true)
 const jumpThreadToBottom = () => threadCompRef.value?.jumpThreadToBottom()
 const hideSelectionMenu = () => threadCompRef.value?.hideSelectionMenu()
 
+const resumeTask = async (messageId: string) => {
+  const sessionId = activeChatId.value
+  if (!sessionId || sending.value || !ensureAgentModel()) return
+  // A continue action does not consume the user's draft or its attachments.
+  threadPinned.value = true
+  try {
+    const turn = sendChatMessage('继续', undefined, { sessionId, resumeFrom: messageId })
+    await nextTick()
+    jumpThreadToBottom()
+    await turn
+  } catch (error) {
+    if (sessionId === activeChatId.value) imageError.value = error instanceof Error ? error.message : '任务已变化'
+  }
+}
+
 const onAskSelection = async (text: string) => {
   addQuote(text)
   if (!draft.value.trim()) await fillComposer('请解释这段内容。')
@@ -636,6 +678,7 @@ watch(sending, (busy) => {
 }, { immediate: true })
 
 watch(activeChatId, () => {
+  attachedPage.value = undefined
   composerVersion++
   composerCompRef.value?.clearComposer()
   quotes.value = []

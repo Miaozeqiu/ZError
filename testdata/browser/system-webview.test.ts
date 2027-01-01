@@ -114,16 +114,61 @@ it('通过页面事件打开和离开悬停菜单，不发送按下或点击', a
   expect(events).toEqual(['mouseover', 'mouseenter', 'mousemove', 'mouseleave'])
 })
 
-it('未登记的手动密码也不进入快照名称、引用或填写回执', async () => {
-  const input = dom.window.document.createElement('input')
-  input.type = 'password'; input.id = 'password'; input.value = 'private-manual-value'
-  dom.window.document.body.appendChild(input)
-  const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+it('填写回执只确认写入，不回传一次性验证码或网页修改后的字段内容', async () => {
   const { fillByLocator } = await import('../../src/services/browser/engine/act')
-  expect(JSON.stringify(await readBrowserPage('system'))).not.toContain('private-manual-value')
-  const result = await fillByLocator('system', { by: 'css', value: '#password' }, 'new-private-value')
-  expect(result).toMatchObject({ ok: true, password: true, length: 17 })
-  expect(JSON.stringify(result)).not.toContain('private-value')
+  const entry = dom.window.document.querySelector<HTMLInputElement>('#entry')!
+  entry.setAttribute('autocomplete', 'one-time-code')
+  const fill = () => fillByLocator('system', { by: 'css', value: '#entry' }, '123098')
+  const ok = await fill()
+  expect(ok).toMatchObject({ ok: true, filled: true })
+  expect(JSON.stringify(ok)).not.toContain('123098')
+  entry.addEventListener('change', () => {
+    entry.type = 'password'
+    entry.value = 'private-page-mutation'
+  })
+  const changed = await fill()
+  expect(changed.ok).toBe(false)
+  expect(JSON.stringify(changed)).not.toContain('private-page-mutation')
+})
+
+it.each([['type', 'password'], ['autocomplete', 'section-a current-password'], ['autocomplete', 'username']])(
+  '已手动填写的登录信息不进入快照、引用和回执，普通输入不能覆盖 %s=%s', async (key, value) => {
+    const input = dom.window.document.createElement('input')
+    input.setAttribute(key, value)
+    input.id = 'password'; input.value = 'private-manual-value'
+    dom.window.document.body.appendChild(input)
+    const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+    const { fillByLocator } = await import('../../src/services/browser/engine/act')
+    expect(JSON.stringify(await readBrowserPage('system'))).not.toContain('private-manual-value')
+    const result = await fillByLocator('system', { by: 'css', value: '#password' }, 'new-private-value')
+    expect(result).toMatchObject({ ok: false, dispatched: false, retry: false })
+    expect(input.value).toBe('private-manual-value')
+    expect(JSON.stringify(result)).not.toContain('private-value')
+})
+
+it.each([
+  ['type="search" aria-label="搜索密码"', false],
+  ['type="text" placeholder="密码是什么含义？"', false],
+  ['type="password" hidden', false],
+  ['type="password" disabled', false],
+  ['type="password" readonly', false],
+  ['type="password" autocomplete="new-password"', false],
+  ['type="password" aria-label="输入内容"', true],
+  ['autocomplete="section-form CURRENT-PASSWORD"', true],
+  ['autocomplete="section-signin one-time-code"', true],
+] as const)('只有可用的登录字段才是登录表单证据 %s', async (attrs, expected) => {
+  dom.window.document.body.innerHTML = '<button>登录</button><input ' + attrs + '>'
+  const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+  expect(await readBrowserPage('system')).toMatchObject({ loginInput: expected })
+})
+
+it.each(['one-time-code', 'cc-number', 'cc-csc', 'cc-exp'])('不把手动填写的 %s 回传给模型', async token => {
+  dom.window.document.body.innerHTML = '<input autocomplete="section-x ' + token + '" value="manual-secret">'
+  const { readBrowserPage } = await import('../../src/services/browser/appBrowser')
+  const page = await readBrowserPage('system')
+  expect(page.error).toBeUndefined()
+  expect(page.snapshot).toContain('已填写')
+  expect(JSON.stringify(page)).not.toContain('manual-secret')
 })
 
 it('同名控件需要明确序号，不会擅自点击第一个', async () => {

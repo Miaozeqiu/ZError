@@ -65,7 +65,7 @@ export function scenario(id, { slow = false } = {}) {
   const events = []
   return {
     events,
-    turns: [{ text: item.text, outcome: 'completed' }],
+    turns: [{ text: item.text, includePage: true, outcome: 'completed' }],
     respond(path, method) {
       if (path === '/favicon.ico') return { status: 204 }
       if (method === 'GET' && (path === '/' || (path === '/current' && item.delayed))) {

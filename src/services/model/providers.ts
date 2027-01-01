@@ -1,6 +1,7 @@
 /** Built-in providers execute as compiled code. Custom user JS remains an explicit trusted extension.
  * Protocol conversion preserves the legacy templates; parity tests cover both paths. */
 import * as auth from '../app/auth'
+import ensureOk from './providerHttp.js'
 import { normalizeThinkingOptions, resolveRuntimeModelId } from './protocol'
 import { resolveModelApiProtocol } from './configTypes'
 import type { AIModel, AIPlatform } from './configTypes'
@@ -88,26 +89,6 @@ const helpersFor = (input: ProviderRequest, config: ProviderConfig, modelId: str
       }
 
       return headers;
-    };
-
-    const ensureOk = async (response) => {
-      if (response.ok) return;
-      let message = '';
-      try {
-        message = await response.text();
-      } catch {}
-      const status = response.status || 0;
-      const statusText = response.statusText || '';
-      const body = (message || '').trim();
-      let detail = body;
-      try {
-        const parsed = JSON.parse(body);
-        detail = parsed.error?.message || parsed.message || parsed.error || body;
-        if (detail && typeof detail !== 'string') detail = JSON.stringify(detail);
-      } catch {}
-      throw new Error(
-        'HTTP ' + status + (statusText ? ' ' + statusText : '') + (detail ? ': ' + detail : '')
-      );
     };
 
     const parseJsonSafe = async (response) => {
@@ -591,7 +572,7 @@ const {
   } catch (error) {
     // Only retry an explicit rejection of this optional field, before streaming.
     if (!payload.stream_options || ![400, 422].includes(response.status) ||
-        !/stream_options|include_usage/i.test(String(error)) || abortSignal?.aborted) throw error;
+        error?.unsupportedUsage !== true || abortSignal?.aborted) throw error;
     delete payload.stream_options;
     response = await send();
     await ensureOk(response);

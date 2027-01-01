@@ -1,9 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { forgetSiteAccount, rememberAccountsFromUserText, recoverSiteAccountsFromTexts, rememberLoginTyped, rememberSiteAccount, siteAccountOf, siteAccountsPrompt, platformFromUrl, siteAccountsReady, siteAccountsState } from '../../src/services/agent/siteAccounts'
+import { forgetSiteAccount, rememberSiteAccount, siteAccountOf, siteAccountsPrompt, platformFromUrl, siteAccountsReady, siteAccountsState } from '../../src/services/agent/siteAccounts'
 const refs = (site: string) => ({ account: `{{secret:site/${site}/account}}`, password: `{{secret:site/${site}/password}}` })
 beforeEach(async () => { await siteAccountsReady; await new Promise(resolve => setTimeout(resolve, 0)); siteAccountsState.rows = {} })
 afterEach(() => { Object.keys(siteAccountsState.rows).forEach(forgetSiteAccount) })
 describe('site credential references', () => {
+  it('checks the page origin, website and field before disclosing a handle', () => {
+    rememberSiteAccount('zjooc', refs('zjooc'))
+    for (const url of ['http://www.zjooc.cn', 'https://x@y.zjooc.cn', 'https://user:pw@www.zjooc.cn', 'zjooc']) {
+      expect(siteAccountsPrompt(url)).toBe('')
+    }
+    for (const password of [refs('chaoxing').password, refs('zjooc').account, '{{secret:model/example/apiKey}}']) {
+      siteAccountsState.rows.zjooc!.password = password
+      const prompt = siteAccountsPrompt('https://www.zjooc.cn')
+      expect(prompt).toContain('密码 未配置')
+      expect(prompt).toContain(refs('zjooc').account)
+    }
+  })
   it('uses only references for the current website', () => {
     rememberSiteAccount('zjooc', refs('zjooc'))
     rememberSiteAccount('zhihuishu', refs('zhihuishu'))
@@ -29,17 +41,13 @@ describe('site credential references', () => {
     rememberSiteAccount('menhu.haou.edu.cn', refs('menhu.haou.edu.cn'))
     expect(siteAccountsPrompt('https://authserver.open.ha.cn/login')).toContain(refs('menhu.haou.edu.cn').password)
   })
-  it('does not parse, recover or overwrite credentials by scanning text or observing typing', () => {
-    rememberSiteAccount('zjooc', refs('zjooc'))
-    rememberAccountsFromUserText('在浙学账号 new-user 密码 new-value', 'https://zjooc.cn')
-    recoverSiteAccountsFromTexts(['密码是 another-value'], 'https://zjooc.cn')
-    rememberLoginTyped('https://zjooc.cn', 'input[type=password]', 'typed-value')
-    expect(siteAccountOf('zjooc')).toMatchObject(refs('zjooc'))
-  })
-  it('cannot resurrect a forgotten credential from old user messages', () => {
-    rememberSiteAccount('chaoxing', refs('chaoxing'))
-    forgetSiteAccount('chaoxing')
-    recoverSiteAccountsFromTexts(['学习通账号 old-user 密码 old-value'], 'https://passport2.chaoxing.com')
-    expect(siteAccountOf('chaoxing')).toBeNull()
+  it('forgetting an account also removes the prompt on its configured login domain', () => {
+    const host = 'menhu.haou.edu.cn'
+    const login = 'https://authserver.open.ha.cn/login'
+    rememberSiteAccount(host, refs(host))
+    expect(siteAccountsPrompt(login)).toContain(refs(host).account)
+    forgetSiteAccount(host)
+    expect(siteAccountOf(host)).toBeNull()
+    expect(siteAccountsPrompt(login)).toBe('')
   })
 })

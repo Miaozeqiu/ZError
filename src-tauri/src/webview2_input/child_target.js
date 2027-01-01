@@ -2,7 +2,7 @@
   const fail = reason => ({ ok: false, reason });
   if (this.nodeType !== 1) return fail(this.reason || 'not_found');
   if (window === top || location.href !== expectedURL || !this.isConnected || this.ownerDocument !== document) return fail('stale');
-  const restricted = node => node?.closest('[data-zerror-private],input[type=password],input[type=file],input[autocomplete~="current-password" i],input[autocomplete~="new-password" i],input[autocomplete~="one-time-code" i],input[autocomplete~="cc-number" i],input[autocomplete~="cc-csc" i]');
+  const restricted = node => node?.closest('[data-zerror-private],input[type=password],input[type=file],input[autocomplete~="username" i],input[autocomplete~="current-password" i],input[autocomplete~="new-password" i],input[autocomplete~="one-time-code" i],input[autocomplete~="cc-number" i],input[autocomplete~="cc-csc" i]');
   if (restricted(this) || restricted(this.closest('label')?.control)) return fail('private_input');
   if (this.matches(':disabled,[aria-disabled="true"]') || this.closest('[inert]')) return fail('disabled');
   const plain = this instanceof HTMLTextAreaElement ||

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { inspectEvalScript } from '../../src/services/agent/browserEvalGuard'
 import {
   classifyBrowserPage,
@@ -10,15 +10,6 @@ import {
   recipeForPage,
   shouldAttachLiveRefs,
 } from '../../src/services/agent/browserLoop'
-import {
-  browserTaskIntent,
-  clearBrowserTaskIntent,
-  focusFromText,
-  intentFromText,
-  rememberBrowserTaskIntent,
-  setBrowserTaskIntent,
-  intentFromTodoItems,
-} from '../../src/services/agent/browserTask'
 import { lastSiteCard } from '../../src/services/browser/abstractions'
 
 const space = 'https://i.chaoxing.com/base'
@@ -27,62 +18,16 @@ const player = 'https://mooc1.chaoxing.com/mycourse/studentstudy?chapterId=1&cou
 const login = 'https://passport2.chaoxing.com/login?fid=&newversion=true'
 const home = 'http://localhost:1420/browser-home.html'
 
-describe('browser task intent', () => {
-  afterEach(() => clearBrowserTaskIntent())
-
-  it('章节任务且测试不用做 → play', () => {
-    expect(intentFromText('帮我完成下 应该高等数学的 章节任务，测试不用做')).toBe('play')
-  })
-
-  it('写作业 → homework', () => {
-    expect(intentFromText('把高等数学作业写了')).toBe('homework')
-    expect(intentFromText('你帮我完成下1-5题')).toBe('homework')
-  })
-
-  it('课名不带说话的语气词', () => {
-    expect(focusFromText('你完成下成衣课程的播放任务')).toBe('成衣课程')
-    expect(focusFromText('帮我刷完《成衣工艺学》')).toBe('成衣工艺学')
-    expect(focusFromText('把高等数学作业写了')).toBe('高等数学')
-    expect(focusFromText('刷课')).toBeUndefined()
-    expect(focusFromText('帮我完成下云港与灯塔的章节任务')).toBe('云港与灯塔')
-    expect(focusFromText('查看历史记录')).toBeUndefined()
-    expect(focusFromText('只看这门课的作业')).toBeUndefined()
-  })
-
-  it('网页提示不把普通标题指定成课程，也不把查看升级为写入或播放', () => {
-    const input = { url: 'https://example.test/', sessionId: 'a' }
-    rememberBrowserTaskIntent('a', '打开《迁移指南》')
-    expect(formatBrowserLiveContext(input)).not.toMatch(/课=|刷课|写作业/)
-    rememberBrowserTaskIntent('a', '只看《晨曦》的作业，不提交')
-    expect(formatBrowserLiveContext(input)).toContain('晨曦')
-    expect(formatBrowserLiveContext(input)).not.toMatch(/写作业|刷课/)
-  })
-
-  it('不把上一次作业意图漏到新会话', () => {
-    rememberBrowserTaskIntent('a', '把作业交了')
-    expect(browserTaskIntent('a')).toBe('homework')
-    expect(browserTaskIntent('b')).toBe('unknown')
-    expect(browserTaskIntent()).toBe('unknown')
-  })
-
-  it('同一会话保留上次意图，直到新任务改写', () => {
-    rememberBrowserTaskIntent('a', '刷完这节')
-    expect(rememberBrowserTaskIntent('a', '继续')).toBe('play')
-    expect(rememberBrowserTaskIntent('a', '改去做作业')).toBe('homework')
-  })
-  it('明确继续才继承旧任务，新问题不继承刷课意图和课名', () => {
-    rememberBrowserTaskIntent('a', '刷完《成衣工艺学》')
-    expect(rememberBrowserTaskIntent('a', '继续')).toBe('play')
-    expect(rememberBrowserTaskIntent('a', '当前网页的标题是什么')).toBe('unknown')
-    const loop = readBrowserLoop({ url: course, sessionId: 'a' })
-    expect(loop.focus).toBe('')
-    expect(loop.recipe).not.toContain('点播放')
-    expect(loop.recipe).not.toContain('点「章节」')
-  })
-  it('本轮阶段清单没有写播放关键词时，不抹掉用户明确提出的播放目标', () => {
-    rememberBrowserTaskIntent('a', '播放《成衣工艺学》的视频')
-    setBrowserTaskIntent('a', intentFromTodoItems(['打开课程页面', '读取目录状态']))
-    expect(browserTaskIntent('a')).toBe('play')
+describe('browser task provenance', () => {
+  it.each([course, player, login, 'https://example.test/'])('网页和阶段清单不能替用户选择课程或任务 %s', url => {
+    const page = { url, sessionId: 'a' }
+    const loop = readBrowserLoop(page)
+    expect(loop).not.toHaveProperty('focus')
+    expect(loop).not.toHaveProperty('intent')
+    expect(loop.recipe).not.toMatch(/点播放|点「章节」/)
+    const live = formatBrowserLiveContext({ ...page,
+      todos: [{ text: '读取并提交《示例》2.4 的作业', status: 'pending' }], todosInTaskContext: true })
+    expect(live).not.toMatch(/名称线索|课=|【目标】|【任务清单】|示例|读取并提交/)
   })
 })
 
@@ -114,7 +59,7 @@ describe('browser page loop', () => {
 
 
   it('缺少站点身份不能默认套学习通，缺少播放目标不能默认要求播放', () => {
-    const unknownSite = recipeForPage({ kind: 'space', intent: 'homework' })
+    const unknownSite = recipeForPage({ kind: 'space' })
     expect(unknownSite).not.toContain('chaoxing')
     expect(unknownSite).not.toContain('我学的课')
     const inspectCourse = recipeForPage({ kind: 'course', siteId: 'chaoxing' })

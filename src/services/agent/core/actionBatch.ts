@@ -1,8 +1,8 @@
 import { cachedPageSnap, type CachedPageSnap } from '../../browser/engine/pageSnap'
 import type { BrowserReadScope } from './clickReview'
 import { linkDestinations, popupDestinations, viewSwitches, type PageRef } from '../../browser/engine/refs'
+import { targetsPageElement } from './browserEffects'
 
-const targeting = /^browser_(?:click|click_text|drag|hover|press|scroll|select_option|set_checked|speech_input|type|upload)$/
 function sameTarget(before?: PageRef, after?: PageRef) {
   if (!before || !after || before.id !== after.id || before.value !== after.value) return false
   // A virtual list may reuse the same name and CSS locator for another
@@ -39,7 +39,7 @@ export function createActionBatch(tab: () => string, scope?: BrowserReadScope) {
       start = id && scope ? { id, ...scope(id), page:cachedPageSnap(id) } : undefined
     },
     stale(name: string, args: Record<string, any>) {
-      if (!start || !scope || !targeting.test(name)) return false
+      if (!start || !scope || !targetsPageElement(name)) return false
       if (tab() !== start.id) return true
       const current = scope(start.id)
       if (start.url !== current.url || start.revision !== current.revision) return true

@@ -3,6 +3,20 @@ import { SAME_ORIGIN_FRAMES, wrapEvalExpression } from '../../src/services/brows
 import { READ_PAGE_DOM } from '../../src/services/browser/pageDom'
 
 describe('wrapEvalExpression', () => {
+  it.each([
+    ['document.title;', '标题'],
+    ['document.title; // return value', '标题'],
+    ['document.title // trailing note', '标题'],
+    ['/return|;/.test("return")', true],
+    ['document.return', '属性'],
+    ['{title: document.title, ready: true}', { title: '标题', ready: true }],
+    ['const title = document.title; return title', '标题'],
+    ['const title = document.title; title', undefined],
+  ] as const)('正确返回浏览器实际表达式的结果 %s', (script, expected) => {
+    const read = new Function('document', 'return ' + wrapEvalExpression(script))
+    expect(read({ title: '标题', return: '属性' })).toEqual(expected)
+  })
+
   it('顶层 return 包成 IIFE', () => {
     expect(wrapEvalExpression('return { ok: true, href: location.href }')).toBe(
       '(function(){\nreturn { ok: true, href: location.href }\n})()',

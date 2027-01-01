@@ -12,8 +12,50 @@ vi.mock('../../src/services/security/secureFetch', () => ({ secureFetch: api.fet
 vi.mock('../../src/services/agent/debugLog', () => ({ logAgentDebug: vi.fn() }))
 vi.mock('../../src/services/app/settings', () => ({ settingsManager: { get: () => 0 } }))
 import { runTextModel } from '../../src/services/model/runner'
+import { classifyFailure } from '../../src/services/agent/core/run'
 beforeEach(() => { api.fetch.mockReset() })
 const network = () => new Error('NetworkError: 读取服务响应失败')
+
+it.each(['不允许相同参数名，请检查 schema', 'example: infinite loops', 'invalid field: context window size'])(
+  '不会把参数错误里的普通文字当成重复工具调用或上下文超长 %s', async message => {
+    api.fetch.mockRejectedValue(Object.assign(new Error(message), { status: 400, code: 'invalid_parameter', param: 'tools' }))
+    await expect(runTextModel('核对', undefined, { executeTool: vi.fn(), maxRounds: 4 })).rejects.toThrow(message)
+    expect(api.fetch).toHaveBeenCalledOnce()
+  })
+
+it('does not echo a failed request URL into the chat', async () => {
+  api.fetch.mockRejectedValue(new Error('error sending request for url (https://model.test?api_key=dummy-private)'))
+  const error = await runTextModel('核对', undefined, { retryNetwork: false }).catch(error => error)
+  expect(error.message).not.toContain('dummy-private')
+  expect(classifyFailure(error)).toBe('network')
+})
+
+it.each([[401, 'credentials'], [402, 'credit'], [403, 'credentials'], [404, 'unknown']] as const)(
+  'does not retry HTTP %s when a provider throws a network-like error while reading the body', async (status, code) => {
+    vi.useFakeTimers()
+    try {
+      api.fetch.mockResolvedValue({ status, bodyError: true })
+      const result = runTextModel('测试').catch(error => error)
+      await vi.advanceTimersByTimeAsync(3500)
+      const error = await result
+      expect(api.fetch).toHaveBeenCalledTimes(1)
+      expect(error).toMatchObject({ status, message: expect.stringContaining('HTTP ' + status) })
+      expect(classifyFailure(error)).toBe(code)
+    } finally { vi.useRealTimers() }
+  })
+
+it('does not treat provider output containing network words as a transport failure', async () => {
+  vi.useFakeTimers()
+  try {
+    api.fetch.mockImplementation(async () => (async function* () {
+      throw new Error('模型流式响应失败：invalid schema for network connection timeout')
+    })())
+    const done = expect(runTextModel('测试')).rejects.toThrow('invalid schema')
+    await vi.advanceTimersByTimeAsync(3500)
+    await done
+    expect(api.fetch).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
 
 it('measures reasoning through the last reasoning chunk without counting the rest of the answer', async () => {
   let elapsed = 0

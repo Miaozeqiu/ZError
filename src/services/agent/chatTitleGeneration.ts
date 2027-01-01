@@ -1,5 +1,5 @@
 import { liveSession, persistSoon, titleRequests } from './chatStore'
-import { isTopicMessage, parseChatTitle, titleTopic } from './chatTitle'
+import { cleanTitleInput, isTopicMessage, parseChatTitle, titleInput } from './chatTitle'
 import { redactNative } from '../security/secureStore'
 import { runTextModel } from '../model/runner'
 
@@ -22,8 +22,10 @@ export async function summarizeChatTitle(sessionId: string, automatic?: { modelI
   try {
     const messages = session.messages.filter(isTopicMessage)
     if (!messages.length) return '没有可概括的内容'
-    const excerpts = [messages[0], ...messages.slice(1).slice(-2)].map(titleTopic)
-      .filter(item => item.text || item.files.length)
+    const inputs = [messages[0], ...messages.slice(1).slice(-2)].map(titleInput)
+    const safe = await redactNative(inputs, { unboundSiteCredentials: true })
+    if (controller.signal.aborted) return
+    const excerpts = safe.map(cleanTitleInput).filter(item => item.text || item.files.length)
     if (!excerpts.length) return '没有可概括的内容'
     const { modelConfigManager } = await import('../model/config')
     await modelConfigManager.ready

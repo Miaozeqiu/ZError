@@ -13,14 +13,15 @@ export type ChatToolContext = {
   invokeHostTool?: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
   browserEpoch?: number
   cliDeleteCallId?: string
-  questionServerAction?: 'start' | 'stop'
+  cliServerCall?: { id: string; action: 'start' | 'stop' }
   attachment: () => AgentChatAttachment | null
   importGoalId?: string
   setCampusDirectory?: (covers: Record<number, string>, fullResult?: string) => void
   setCourseCovers?: (covers: Record<string, string>) => void
-  checkpointImport?: (progress: {result_id:string;total:number;total_saved:number;remaining:number;complete:boolean;folderId:number}) => Promise<void>
+  checkpointImport?: (progress: {result_id:string;file_id?:string;total:number;total_saved:number;remaining:number;complete:boolean;folderId:number}) => Promise<void>
   attachedFiles?: (includeHistory?: boolean) => AgentChatAttachment[]
-  currentFileRanges?: () => string[]
+  importSources?: () => string[]
+  currentFileRanges?: (fileId?: string) => string[]
   folders: () => AgentChatAttachment[]
   studySubjectId: () => number | undefined
   setStudySubject: (subjectId?: number | null) => void

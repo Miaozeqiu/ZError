@@ -1,5 +1,6 @@
 import { databaseService } from '../../app/database'
 import { parseDifficulty, parseImportance, parseMastery } from '../../../utils/question/questionMetrics'
+import { requestAgentApproval } from '../agentApproval'
 import type { ChatToolHandler } from '../toolContext'
 import {
   notifyFoldersChanged,
@@ -17,28 +18,51 @@ const writeParent = async (args: { parent_id?: number; parent_name?: string }, a
   return parent
 }
 
-export const folderToolHandlers: Record<string, ChatToolHandler> = {
-  get_question_server_config: async ({ args }) => {
-    const { readQuestionServerConfig } = await import('../../questionServer/control')
-    return JSON.stringify({ ok: true, ...await readQuestionServerConfig(args.include_json === true) })
-  },
+async function serverConfig(action: 'config' | 'ocs_json') {
+  const { readQuestionServerConfig } = await import('../../questionServer/control')
+  return JSON.stringify({ ok: true, action, changed: false, ...await readQuestionServerConfig(action === 'ocs_json') })
+}
 
-  question_server: async ({ args, ctx }) => {
+export const folderToolHandlers: Record<string, ChatToolHandler> = {
+  // Compatibility with existing CLI calls and saved conversations.
+  get_question_server_config: ({ args }) => serverConfig(args.include_json === true ? 'ocs_json' : 'config'),
+
+  question_server: async ({ args, ctx, call }) => {
     const { action } = args
+    if (action === 'config' || action === 'ocs_json') return serverConfig(action)
     if (action !== 'status' && action !== 'start' && action !== 'stop') {
-      return JSON.stringify({ ok: false, error: '请选择 status、start 或 stop' })
-    }
-    if (action !== 'status' && ctx.questionServerAction !== action) {
-      return JSON.stringify({ ok: false, denied: true, error: '本轮未明确要求该启停操作，服务未变更。查询配置只用 get_question_server_config。' })
+      return JSON.stringify({ ok: false, error: '请选择 status、config、ocs_json、start 或 stop' })
     }
     const { readQuestionServer, controlQuestionServer } = await import('../../questionServer/control')
     const before = await readQuestionServer()
-    const change = action !== 'status' && before.running !== (action === 'start')
-    const state = change ? await controlQuestionServer(action, () => ctx.abort.throwIfAborted()) : before
-    if (action !== 'status' && state.running !== (action === 'start')) {
+    if (action === 'status' || before.running === (action === 'start')) {
+      return JSON.stringify({ ok: true, action, changed: false, ...before })
+    }
+    // 只信任 CLI 直接发起的同一次工具调用。模型生成的参数不能代替用户确认。
+    const cli = ctx.cliServerCall
+    if (!cli || !call.id || cli.id !== call.id || cli.action !== action) {
+      const allowed = !cli && !ctx.parentSessionId && !ctx.jobId && ctx.sessionId && await requestAgentApproval({
+        sessionId: ctx.sessionId, kind: 'question_server', signal: ctx.abort,
+        title: action === 'start' ? '启动本机题库服务？' : '停止本机题库服务？',
+        detail: action === 'start' ? '将按本机题库设置监听端口。如果已开启局域网访问，同一网络的设备也能连接。'
+          : '停止后，OCS 等客户端将无法通过本机服务查题，正在处理的请求会中断。',
+      })
+      if (!allowed) return JSON.stringify({ ok: false, action, denied: true, changed: false, ...before,
+        error: '未获确认，未执行本次操作。请勿重复请求。' })
+      // While a card is open, another session or the desktop controls can
+      // change the service. Do not replay a start/stop already carried out.
+      ctx.abort.throwIfAborted()
+      const current = await readQuestionServer()
+      if (current.running === (action === 'start')) {
+        return JSON.stringify({ ok: true, action, changed: false, ...current })
+      }
+    }
+    ctx.abort.throwIfAborted()
+    const state = await controlQuestionServer(action, () => ctx.abort.throwIfAborted())
+    if (state.running !== (action === 'start')) {
       return JSON.stringify({ ok: false, action, ...state, error: '本机题库服务状态与请求不符' })
     }
-    return JSON.stringify({ ok: true, action, changed: change, ...state })
+    return JSON.stringify({ ok: true, action, changed: true, ...state })
   },
 
   list_folders: async () => {

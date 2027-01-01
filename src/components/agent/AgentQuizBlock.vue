@@ -243,6 +243,7 @@ const attemptPayload = (card: QuizCard) => {
   return {
     stepId: props.stepId,
     uid: card.uid,
+    subject_id: card.subject_id,
     question_id: card.question_id,
     question: card.question,
     options: card.options,

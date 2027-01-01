@@ -4,7 +4,7 @@ vi.mock('../../src/services/browser/engine/act', () => ({ setCheckedByLocator: s
 vi.mock('../../src/services/browser/engine/refs', () => ({ resolveRefLocator: resolveRef }))
 import { handleCheckTool } from '../../src/services/agent/tools/check'
 import { createRunController } from '../../src/services/agent/core/controller'
-import { newRun } from '../../src/services/agent/core/run'
+import { ApprovalAbortedError, newRun } from '../../src/services/agent/core/run'
 
 const checkedBatch = () => {
   const run = newRun('check-test')
@@ -63,6 +63,17 @@ describe('batch checked states', () => {
     })
     expect(await check(2, guard)).toMatchObject({ ok: false, reason: 'agreement_declined', resultUncertain: true })
     expect(await check()).toMatchObject({ ok: false, reason: 'verification_required' })
+    expect(setChecked).toHaveBeenCalledOnce()
+  })
+  it('中止确认仅在整批都未派发时解除核验', async () => {
+    const check = checkedBatch()
+    const cancel = new ApprovalAbortedError()
+    await expect(check(1, async () => { throw cancel })).rejects.toBe(cancel)
+    expect(setChecked).not.toHaveBeenCalled()
+    setChecked.mockResolvedValueOnce({ ok: true, dispatched: true })
+    const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(cancel)
+    expect(await check(2, guard)).toMatchObject({ ok: false, resultUncertain: true })
+    expect(await check()).toMatchObject({ reason: 'verification_required' })
     expect(setChecked).toHaveBeenCalledOnce()
   })
   it('keeps a thrown timeout uncertain even after an earlier no-op', async () => {

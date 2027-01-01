@@ -213,6 +213,14 @@ describe('网站运行包 API 2',()=>{
     expect(()=>validateWebsiteValue(JSON.parse('{"__proto__":{"ref":"other"}}'),objectSchema(),'数据')).toThrow()
     expect(()=>validateWebsiteValue({},objectSchema({constructor:{type:'string'}}),'数据')).toThrow()
   })
+  it('网站数据按自身 schema 校验，保留合法数组和标量，也检查数组内的每一项', () => {
+    const schema = { type: 'array', minItems: 1, items: { type: 'integer' } }
+    expect(() => validateWebsiteValue([1, 2], schema, '批次')).not.toThrow()
+    expect(() => validateWebsiteValue([1, '2'], schema, '批次')).toThrow(/\[1\]/)
+    expect(() => validateWebsiteValue([], schema, '批次')).toThrow()
+    expect(() => validateWebsiteValue(false, { type: 'boolean' }, '状态')).not.toThrow()
+    expect(() => validateWebsiteValue(null, { type: 'null' }, '空结果')).not.toThrow()
+  })
   it('在执行前拒绝未声明能力、越界参数和跨域操作',async()=>{
     for(const body of [
       "yield {op:'secure_read',args:{}};",

@@ -1,3 +1,5 @@
+import { REGISTER_CREDENTIALS } from '../security/credentialCall'
+import { SEARCH_PROVIDERS } from '../searchProviders'
 import { validateToolCall } from '../agent/core/tools'
 
 type Schema = { type?: string; enum?: readonly unknown[]; anyOf?: readonly Schema[]; properties?: Record<string, Schema>; required?: readonly string[]; [key: string]: unknown }
@@ -39,7 +41,7 @@ export const CLI_METHODS = {
   'server.start': command('按网络配置启动题库 HTTP 服务'),
   'server.stop': command('停止题库 HTTP 服务'),
   'agent.list': command('对话列表与任务状态'),
-  'agent.run': command('发送任务，file 可附加本地文档，返回对话 ID', { text, sessionId: text, file: text }, ['text']),
+  'agent.run': command('发送任务，file 附加本地文档，resumeFrom 指定同一会话最近未完成任务的 messageId，includePage=true 仅本次附加当前普通网页文字', { text, sessionId: text, file: text, resumeFrom: text, includePage: bool }, ['text']),
   'agent.status': command('对话状态；messageId 指定要查询的任务', { id: text, messageId: text }, ['id']),
   'agent.confirm_submission': command('核对当前任务的单次网站提交卡后确认提交。仅适用于 agent.status 返回的待确认网站提交。', {
     id: text, messageId: text, approvalId: text, confirm: { type: 'boolean', enum: [true] },
@@ -84,6 +86,7 @@ export type CliHandlers = { [M in CliMethod]: CliHandler<M> }
 export type CliHandlerGroup<P extends string> = Pick<CliHandlers, Extract<CliMethod, `${P}.${string}`>>
 
 export function validateCliToolScope(p: CliParams<'tools.run'>) {
+  if (p.name === REGISTER_CREDENTIALS) throw new Error('凭据只能在当前用户对话或网站安全表单中登记')
   const target = p.name === 'delete_folder' ? 'folder_id' : p.name === 'delete_subject' ? 'subject_id' : null
   if (target && (p.confirm !== true || !Number.isSafeInteger(p.args[target]) || Number(p.args[target]) < 1)) {
     throw new Error(`删除操作需要明确的 ${target} 和命令顶层 confirm=true`)
@@ -101,10 +104,28 @@ export function validateCliRequest(method: string, params: unknown): asserts met
   if (method === 'tools.run') validateCliToolScope(params as CliParams<'tools.run'>)
 }
 
+const searchKeyPaths = new Set(SEARCH_PROVIDERS.map(provider => 'search.' + provider.key))
+const privateKeys = new Set([
+  'password', 'passphrase', 'passwd', 'apikey', 'customheaders', 'authorization', 'cookie', 'setcookie',
+  'secret', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'admintoken', 'sessiontoken', 'idtoken',
+  'csrftoken', 'apitoken', 'bearertoken', 'privatekey', 'clientsecret',
+  ...SEARCH_PROVIDERS.map(provider => provider.key.toLowerCase()),
+])
+function privateCliField(key: string, value: unknown) {
+  // Status flags on account and browser receipts are already safe projections.
+  if (typeof value === 'boolean') return false
+  const field = key.toLowerCase().replace(/[-_.\s]/g, '')
+  if (privateKeys.has(field)) return true
+  if (field === 'secretcount' && typeof value === 'number') return false
+  // Extra provider fields and headers may carry a vendor prefix.
+  return ['password', 'apikey', 'authorization', 'cookie', 'secret', 'customheaders'].some(part => field.includes(part))
+    || field.endsWith('accesstoken') || field.endsWith('refreshtoken') || field.endsWith('admintoken')
+}
+
 export const safeCliOutput = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(safeCliOutput)
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-    /password|api.?key|(?:^|access|refresh|admin)token$|authorization|cookie|secret|customHeaders/i.test(key) ? (item ? '[已配置]' : '') : safeCliOutput(item),
+    privateCliField(key, item) ? (item ? '[已配置]' : '') : safeCliOutput(item),
   ]))
   return value
 }
@@ -123,12 +144,11 @@ export function configValue(settings: unknown, key?: string): unknown {
 
 export function patchConfig<T extends object>(settings: T, key: string, value: unknown): T {
   const next = JSON.parse(JSON.stringify(settings))
-  const searchKeys = ['search.apiKey', 'search.deepseekApiKey', 'search.tavilyApiKey', 'search.braveApiKey', 'search.youApiKey']
-  if (!searchKeys.includes(key)) configValue(next, key)
+  if (!searchKeyPaths.has(key)) configValue(next, key)
   const enums: Record<string, unknown[]> = { 'questionImport.saveMode': ['ask', 'auto', 'never'], theme: ['light', 'dark', 'auto'], language: ['zh-CN', 'en-US'], defaultDifficulty: ['easy', 'medium', 'hard'], 'search.provider': ['exa', 'deepseek', 'tavily', 'brave', 'you'] }
   const booleans = ['autoSave', 'autoAddToQuestionBank', 'showExplanation', 'autoUpdate', 'enableNotifications', 'suppressNoModelWarning', 'network.enableLanAccess', 'search.enabled']
   const ranges: Record<string, [number, number]> = { modelResponseTimeout: [5, 600], modelRetryCount: [0, 10], itemsPerPage: [1, 200], 'network.serverPort': [1, 65535] }
-  if (searchKeys.includes(key)) { if (typeof value !== 'string') throw new Error('搜索密钥必须是字符串') }
+  if (searchKeyPaths.has(key)) { if (typeof value !== 'string') throw new Error('搜索密钥必须是字符串') }
   else if (enums[key]) { if (!enums[key].includes(value)) throw new Error('配置值不在允许范围内') }
   else if (booleans.includes(key)) { if (typeof value !== 'boolean') throw new Error('配置值必须是布尔值') }
   else if (ranges[key]) { const [min, max] = ranges[key]; if (!Number.isInteger(value) || Number(value) < min || Number(value) > max) throw new Error(`配置值必须是 ${min}–${max} 的整数`) }

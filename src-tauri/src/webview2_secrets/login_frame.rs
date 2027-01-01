@@ -1,6 +1,6 @@
 //! A narrow exception for a visible HTTPS sign-in widget. No arbitrary frame
 //! selector, script, URL, text or click point is accepted from a caller.
-use super::{cdp, lock, write_input, STALE};
+use super::{cdp, lock, write_input, InputPurpose, STALE};
 use crate::app_browser::windows_frames::{read, Frame};
 use crate::webview2_input::{enable_focus, press_and_release, verified_site};
 use serde_json::{json, Value};
@@ -304,7 +304,7 @@ async fn run(
         } else {
             &fresh.account
         };
-        let info = super::describe_input(view, object).await?;
+        let info = super::describe_input(view, object, InputPurpose::VerifiedLogin).await?;
         let kind = info["type"].as_str().ok_or(STALE)?;
         if info["origin"] != fresh.origin
             || password != (kind == "password")
@@ -317,7 +317,9 @@ async fn run(
         // Set this before the asynchronous write so cancellation and lost
         // callbacks are as conservative as an explicit transport error.
         attempt(id, &fresh.binding, |a| a.uncertain = true);
-        let filled = write_input(view, object, value.as_str(), &fresh.origin, kind).await?;
+        let filled = write_input(
+            view, object, value.as_str(), &fresh.origin, kind, InputPurpose::VerifiedLogin,
+        ).await?;
         let next = attempt(id, &fresh.binding, |a| {
             a.uncertain = false;
             if filled {

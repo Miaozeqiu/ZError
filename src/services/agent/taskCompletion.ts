@@ -1,10 +1,12 @@
 /** 一次模型回复结束前的任务检查；不发模型请求，也不执行网页操作。 */
 import type { AgentChatSession, AgentTodoItem } from './chatTypes'
-import { failedToolReceipt, receiptToolName, stepReceipt, type ToolReceipt } from './core/receipt'
-import { browserMutation, RunBudgetError, unverifiedOperations, type RunCheckpoint } from './core/run'
+import { fileTool, importEvidence } from './importEvidence'
+import { parseToolArgs as object } from './toolArgs'
+import { receiptToolName, stepReceipt, type ToolReceipt } from './core/receipt'
+import { invalidatesPageProof, isPassivePageRead } from './core/browserEffects'
+import { freshObservation, RunBudgetError, unverifiedOperations, type RunCheckpoint } from './core/run'
 import { isWebsiteRuntimeToolName, websiteUrlInScope } from './websiteRuntime/protocol'
-import { logoutGoal, requestsLocalImport, requestsWorkflowCompletion } from './taskGoals'
-import { logoutEvidence, webOrigin } from './logoutObservation'
+import { accountTask, logoutEvidence, webOrigin } from './logoutObservation'
 import { verifiedPopupReturn } from './tabReadback'
 import { completionIssue, type CompletionEvidence } from './completionEvidence'
 
@@ -15,18 +17,11 @@ type TaskSnapshot = CompletionEvidence & {
   browserId?: string; url?: string
 }
 
-const object = (raw?: string): Record<string, unknown> => {
-  try { return JSON.parse(raw || '{}') || {} } catch { return {} }
-}
 // 只读问答和网站资料维护可以直接答复；实际网页操作需要网页收尾回执。
-const observation = /^(browser_select_tab|browser_run_status|browser_verify_operation|browser_get_state|browser_get_page|browser_find|browser_screenshot|browser_eval|browser_wait|browser_site_graph)$/
-const needsReceipt = (step: CompletionStep) => step.name.startsWith('browser_') && !observation.test(step.name)
+const noPageAction = new Set(['browser_select_tab', 'browser_run_status', 'browser_verify_operation'])
+const needsReceipt = (step: CompletionStep) => step.name.startsWith('browser_')
+  && !noPageAction.has(step.name) && !isPassivePageRead(step)
 
-// 明确只问当前登录状态时，观察到“未登录”也可以回答。不能把登录操作失败解释为查询成功。
-const loginStatusOnly = (goal = '') => /(?:是否|有没有|是不是)(?:已经|已)?登录|登录(?:了[吗没]|状态)|登上了吗/.test(goal)
-  && !/(?:然后|之后|再帮|并且|并帮|如果|就帮|尝试登录|重新登录|帮我登录|自动登录|完成登录)/.test(goal)
-
-const fileTool = (name: string) => name === 'get_file_info' || name === 'read_range' || name === 'run_file_script'
 const siteTool = (name: string) => name === 'browser_workflows' || isWebsiteRuntimeToolName(name)
 
 // 继续同一目标时只沿用业务结果，不复用旧标签、页面观察或 browser_finish。
@@ -42,63 +37,55 @@ export function priorActionReceipts(session: AgentChatSession | undefined, assis
 }
 
 type GoalSnapshot = Pick<TaskSnapshot, 'steps' | 'prior' | 'goalText' | 'browserId' | 'url'>
-type PendingWorkflow = { id?: string; requiresCompletion: boolean }
-type PendingImport = Pick<ToolReceipt, 'result_id' | 'folderId' | 'total' | 'total_saved' | 'remaining'>
+type PendingWorkflow = { id?: string; requiresCompletion: boolean; progressRead?: string }
+
+function isProgressRead(step: CompletionStep, host: ToolReceipt, browserId?: string) {
+  const result = host.result
+  return step.status === 'done' && host.ok && host.read_only && host.observed
+    && !host.navigation_only && !host.authentication_only && !host.denied
+    && freshObservation(host.observed_at)
+    && !host.loginRequired && !result?.loginRequired && !host.watching
+    && !host.challenge && !host.loading && !host.noProgress && !host.pageLoadTimedOut && host.status !== 'pending'
+    && browserId && host.observed_browser_id === browserId && host.observation_id === step.id
+    && !result?.noProgress && !result?.challenge && !result?.watching && !result?.loading
+    && !result?.pageLoadTimedOut && result?.status !== 'pending' && result?.ok !== false
+}
 
 /** 用同一套回执生成结束判定与恢复提示。旧回执能保留待办，不能替代本轮网页观察。 */
-function pendingActions({ steps, goalText, prior = [], browserId, url }: GoalSnapshot) {
-  const saves = new Map<string, PendingImport>()
-  const logins = new Set<string>()
+function pendingActions({ steps, prior = [], browserId, url }: GoalSnapshot) {
+  const history = prior.length ? [...prior, ...steps] : steps
+  // Retain a current observation ID only for passive status reports. A failed
+  // login or challenge is still blocked until there is proof of success.
+  const logins = new Map<string, string | undefined>()
   const uncertain = new Map<string, { host: string; tool: string; step: CompletionStep }>()
   const workflows = new Map<string, PendingWorkflow>()
-  const requiresCompletion = requestsWorkflowCompletion(goalText)
-  const requestsSignOut = Boolean(logoutGoal(goalText))
-  let rejectedSave = false
-  let fileToolUsed = false
-  let saved = false
-  for (const step of prior.length ? [...prior, ...steps] : steps) {
-    if (fileTool(step.name)) {
-      fileToolUsed = true
-      if (step.name === 'run_file_script' && step.status === 'failed') saved = false
-    }
-    if (step.name === 'save_questions') {
-      const receipt = stepReceipt(step)
-      const { result_id, folderId, total, total_saved, remaining } = receipt
-      const id = result_id || object(step.arguments).result_id
-      // 主动停止可能先把步骤标为失败，后到的宿主写入回执仍能证明整批已落库。
-      const committed = receipt.complete === true && result_id && total && total === total_saved && remaining === 0
-      const failed = (step.status !== 'done' && !committed) || failedToolReceipt(step.name, receipt) || Boolean(object(step.result).error)
-      if (failed) {
-        // 参数错误可由修正后的请求消除。真实批次只由同一 ID 的完整回执解除。
-        if (typeof id === 'string' && id) {
-          if (result_id) saves.set(id, { result_id, folderId, total, total_saved, remaining })
-          else if (!saves.has(id)) saves.set(id, {})
-        } else if (total_saved || remaining) saves.set(step.id, {})
-        else rejectedSave = true
-      } else if (receipt.complete === true) {
-        saved = true
-        rejectedSave = false
-        if (typeof id === 'string') saves.delete(id)
-      }
-      continue
-    }
+  for (const step of history) {
     if (!siteTool(step.name) || step.status === 'running') continue
     const host = stepReceipt(step)
     const name = receiptToolName(step.name, host)
     if (!name) continue
     const result = host.result
     const site = host.repository?.id || name.split('__')[0]
-    if (!requestsSignOut && host.ok && (result?.loggedIn === false || result?.loginRequired || result?.challenge)) {
-      if (!(loginStatusOnly(goalText) && host.read_only && host.observed && !result.challenge)) {
-        logins.add(site)
-        uncertain.delete(site)
-        if (step.status === 'done' && result.status === 'pending' && result.loggedIn === false
-          && !result.challenge && !result.loginRequired && result.ok !== false && host.repository?.host
-          && host.observed && host.observation_id === step.id && browserId && host.observed_browser_id === browserId) {
-          uncertain.set(site, { host: host.repository.host, tool: name, step })
-        }
+    // Only an observed sign-out at the *same* site can report signed-out as
+    // its expected result. It must not absolve an unresolved login elsewhere.
+    const current = step.status === 'done' && host.ok && result?.ok !== false && !host.denied
+      && (!browserId || (host.observed && host.observed_browser_id === browserId && host.observation_id === step.id
+        && (!url || !host.repository?.host || websiteUrlInScope(url, host.repository.host))))
+    const signedOut = current && browserId && name.endsWith('__logout') && result?.loggedIn === false
+      && !host.challenge && !host.loginRequired && !result.challenge && !result.loginRequired && result.status !== 'pending'
+    if (!signedOut && host.ok && (result?.loggedIn === false || result?.loginRequired || result?.challenge)) {
+      const passive = result.loggedIn === false && !result.loginRequired && !host.loginRequired
+        && !host.workflowPending && !result.workflowPending && isProgressRead(step, host, browserId)
+        && !prior.includes(step) && (!logins.has(site) || logins.get(site))
+        && (!url || !host.repository?.host || websiteUrlInScope(url, host.repository.host))
+      logins.set(site, passive ? step.id : undefined)
+      uncertain.delete(site)
+      if (step.status === 'done' && result.status === 'pending' && result.loggedIn === false
+        && !result.challenge && !result.loginRequired && result.ok !== false && host.repository?.host
+        && host.observed && host.observation_id === step.id && browserId && host.observed_browser_id === browserId) {
+        uncertain.set(site, { host: host.repository.host, tool: name, step })
       }
-    } else if (host.ok && result?.loggedIn === true && step.status === 'done' && result.ok !== false) {
+    } else if (current && result?.loggedIn === true && result.status !== 'pending') {
       logins.delete(site)
       uncertain.delete(site)
     }
@@ -108,10 +95,14 @@ function pendingActions({ steps, goalText, prior = [], browserId, url }: GoalSna
     if (host.observation_id && host.observation_id !== step.id) continue
     const previous = workflows.get(name)
     if (previous?.id && previous.id !== host.workflow_id) continue
-    const incomplete = requiresCompletion && result?.complete === false
+    const incomplete = result?.complete === false
     const open = host.workflowPending || result?.workflowPending
     if (open || incomplete) {
-      workflows.set(name, { id: open ? host.workflow_id : undefined, requiresCompletion: incomplete || !!previous?.requiresCompletion })
+      // 查询可以报告未完成的状态，但不能用一次查询消除实际执行产生的待办。
+      const progressRead = current && !open && (!previous || previous.progressRead) && isProgressRead(step, host, browserId)
+        && !prior.includes(step) ? step.id : undefined
+      workflows.set(name, { id: open ? host.workflow_id : previous?.id, progressRead,
+        requiresCompletion: incomplete || !!previous?.requiresCompletion })
       continue
     }
     if (!previous || step.status !== 'done' || !host.ok || result?.ok === false
@@ -126,8 +117,7 @@ function pendingActions({ steps, goalText, prior = [], browserId, url }: GoalSna
     if (page === 'signed_in') logins.delete(site)
     if (page === 'signed_out') uncertain.delete(site)
   }
-  const missingSave = rejectedSave || (!saved && requestsLocalImport(goalText || '', fileToolUsed))
-  return { saves, logins, workflows, missingSave, uncertain }
+  return { ...importEvidence(history), logins, workflows, uncertain }
 }
 
 function latestLoginPage(steps: CompletionStep[], pending: CompletionStep, browserId: string, host: string, url?: string) {
@@ -142,7 +132,7 @@ function latestLoginPage(steps: CompletionStep[], pending: CompletionStep, brows
         || (url !== undefined && webOrigin(url) !== page.accountOrigin)) return
       return page.accountPage
     }
-    if (browserMutation(step.name) || ['browser_select_tab', 'browser_dialog', 'browser_eval'].includes(step.name)
+    if (invalidatesPageProof(step)
       || (siteTool(step.name) && !stepReceipt(step).read_only)) return
   }
 }
@@ -159,16 +149,19 @@ export function loginRetryHint(state: GoalSnapshot, name: string) {
 }
 
 export function pendingActionContext(state: GoalSnapshot) {
-  const { saves, logins, workflows, missingSave, uncertain } = pendingActions(state)
-  if (!saves.size && !workflows.size && !logins.size && !missingSave) return
+  const { files, saves, logins, workflows, missingSave, parseFailed, uncertain } = pendingActions(state)
+  if (!saves.size && !workflows.size && !logins.size && !missingSave && !parseFailed) return
   // 只提供宿主回执中的引用和计数，不把模型参数、题目或网页正文放进系统上下文。
   const imports = [...saves.values()].filter(row => row.result_id).slice(0, 16)
   return {
     imports: imports.length ? imports : undefined,
-    importHint: imports.length ? '只用原 result_id 在原目录续传未入库题，不能重发整批。' : missingSave ? '尚未取得完整的题目入库回执。' : undefined,
+    pendingFiles: files.size ? [...files].slice(0, 16) : undefined,
+    importHint: imports.length ? '只用原 result_id 在原目录续传未入库题，不能重发整批。'
+      : missingSave ? '尚未取得完整的题目入库回执。核对原要求，按附件查缺，未获授权不保存。'
+        : parseFailed ? '文件解析失败。请核对原因，保留原任务范围。' : undefined,
     loginHint: [...uncertain.keys()].some(site => logins.has(site))
       ? '登录结果待核对。先 browser_get_page 查看原标签，已登录就继续目标，不要重复填密、提交或打开课程试探。' : undefined,
-    logins: logins.size ? [...logins].slice(0, 8) : undefined,
+    logins: logins.size ? [...logins.keys()].slice(0, 8) : undefined,
     workflows: workflows.size ? [...workflows].slice(0, 16).map(([tool, { id }]) => ({ tool, id })) : undefined,
   }
 }
@@ -179,7 +172,8 @@ export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint, cause?: 
     ? '连续多轮读取都没有获得新信息，已停止重复查询。任务尚未完成。'
     : '已达到本轮执行上限，任务尚未完成。']
   const pending = pendingActionContext(state)
-  if (unverifiedOperations(run).length) {
+  const unverified = unverifiedOperations(run).length > 0
+  if (unverified) {
     parts.push('有已发出但未确认结果的操作。继续时会先核对原页面，不会自动重发。')
   } else if (pending?.imports?.length) {
     const saved = pending.imports.at(-1)!
@@ -188,9 +182,10 @@ export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint, cause?: 
     }
   } else if (pending?.workflows?.length) {
     parts.push('网站流程尚未核对完毕，继续时会先检查原任务的进度。')
-  } else if (state.browserId) {
+  }
+  if (state.browserId && !unverified && !pending?.imports?.length) {
     for (const step of [...state.steps].reverse()) {
-      if (browserMutation(step.name) || ['browser_select_tab', 'browser_dialog', 'browser_eval'].includes(step.name)) break
+      if (invalidatesPageProof(step)) break
       if (!siteTool(step.name)) continue
       const host = stepReceipt(step)
       if (!host.read_only || host.observed_browser_id !== state.browserId) break
@@ -219,10 +214,15 @@ export function budgetSummary(state: TaskSnapshot, run?: RunCheckpoint, cause?: 
 
 // 无论模型显式收尾、宿主代为收尾，还是直接给出自然语言，都采用同一组证据。
 export function completionRequirements(state: GoalSnapshot) {
-  const { saves, logins, workflows, missingSave } = pendingActions(state)
+  const { saves, logins, workflows, missingSave, parseFailed } = pendingActions(state)
+  const latest = [...state.steps].reverse().find(step => step.name.startsWith('browser_') && step.name !== 'browser_finish')
+  const progressRead = workflows.size === 1 && latest && workflows.get(latest.name)?.progressRead === latest.id
+    ? latest.id : undefined
+  const signedOutRead = logins.size === 1 && latest && logins.values().next().value === latest.id
+    ? latest.id : undefined
   const unresolved: 'incomplete' | 'blocked' | undefined = saves.size || missingSave ? 'incomplete' : logins.size ? 'blocked' : undefined
   return {
-    unresolved, packagePending: workflows.size > 0,
+    unresolved, parseFailed, packagePending: workflows.size > 0, progressRead, signedOutRead,
     agreementDeclined: state.steps.some(step => object(step.result).reason === 'agreement_declined'),
     logoutError: logoutEvidence(state.goalText, state.steps, state.browserId, state.url),
   }
@@ -256,7 +256,7 @@ export function canReviewFinalReply(state: TaskSnapshot) {
   const { steps, todos } = state
   if (unmetGoal(state)) return false
   if (todos.some(item => item.status === 'pending') || steps.some(step => step.status === 'running')) return false
-  if (logoutGoal(state.goalText)) return true
+  if (accountTask(steps)) return true
   if (verifiedSiteRead(state)) return false
   const actions = steps.filter(step => needsReceipt(step) && step.name !== 'browser_todo')
   const action = actions.at(-1)
@@ -289,7 +289,8 @@ export const currentTaskFinish = (state: TaskSnapshot): 'done' | 'blocked' | und
   // 旧回执不能覆盖之后的新操作、失败、清单修改，或并发执行中的操作。
   if (steps.some((item, at) => item.name.startsWith('browser_') && (at > index || item.status === 'running'))) return
   if (result.status === 'blocked') return 'blocked'
-  if (result.status === 'done' && !unmetGoal(state) && !todos.some(item => item.status === 'pending')) return 'done'
+  if (result.status === 'done' && !unmetGoal({ ...state, reportOnly: result.report_only === true })
+    && !todos.some(item => item.status === 'pending')) return 'done'
 }
 
 export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
@@ -298,7 +299,7 @@ export const createTaskCompletionCheck = (read: () => TaskSnapshot) => {
   let outcome: AgentTaskOutcome | undefined
   return {
     get outcome() { return outcome },
-    get active() { const state = read(); return Boolean(logoutGoal(state.goalText) || state.todos.length || state.steps.some(needsReceipt)) },
+    get active() { const state = read(); return Boolean(accountTask(state.steps) || state.todos.length || state.steps.some(needsReceipt)) },
     terminal: () => currentTaskFinish(read()),
     beforeComplete: (remainingRounds: number, continuation?: string): string | undefined => {
       const state = read()

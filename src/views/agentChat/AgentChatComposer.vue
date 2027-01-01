@@ -15,8 +15,9 @@
       <slot name="status" />
       <div v-if="pendingTurns?.length" class="turn-queue" aria-live="polite" aria-label="待发送消息">
         <div v-for="(item, index) in pendingTurns" :key="item.id" class="queued-turn">
-          <span>{{ item.steer ? '正在调整' : sending ? '排队中' : '已暂停' }}</span>
-          <span class="queued-text">{{ item.text || (typeof item.quotes?.[0] === 'string' ? item.quotes[0] : '练习题引用') }}</span>
+          <span>{{ item.awaitingRedaction ? '未发送' : item.steer ? '正在调整' : sending ? '排队中' : '已暂停' }}</span>
+          <span v-if="item.awaitingRedaction" class="queued-text">安全检查未完成，消息仅临时保留在本机</span>
+          <span v-else class="queued-text">{{ item.text || (typeof item.quotes?.[0] === 'string' ? item.quotes[0] : '练习题引用') }}</span>
           <button v-if="!sending && index === 0" type="button" @click="emit('resume-queue')">继续发送</button>
           <button v-if="!item.steer" type="button" aria-label="取消排队" @click="emit('cancel-queued', item.id)">
             <Icon icon="lucide:x" width="14" height="14" aria-hidden="true" />
@@ -26,13 +27,20 @@
     </div>
     <form class="composer-box" @submit.prevent="submitComposer">
       <div
-        v-if="composerImages.length || composerFiles.length || quotes?.length"
+        v-if="composerImages.length || composerFiles.length || attachedPageHost || quotes?.length"
         ref="attachmentStrip"
         class="composer-attachments"
         role="group"
         aria-label="待发送附件和引用"
         @wheel="onAttachmentWheel"
       >
+        <div v-if="attachedPageHost" class="composer-file" title="本次发送时将网页文字附给模型">
+          <Icon icon="lucide:globe" width="16" height="16" aria-hidden="true" />
+          <span class="composer-file-name">{{ attachedPageHost }}</span>
+          <button class="attachment-corner-remove" type="button" aria-label="移除当前网页" title="移除当前网页" @click="emit('remove-page')">
+            <Icon icon="lucide:x" width="10" height="10" aria-hidden="true" />
+          </button>
+        </div>
         <div
           v-for="item in composerImages"
           :key="item.filePath"
@@ -145,6 +153,10 @@
             <button type="button" @click="chooseAttachment('add-attachments')">
               <Icon icon="lucide:paperclip" width="14" height="14" aria-hidden="true" />
               文件/图片
+            </button>
+            <button v-if="pageAvailable && !attachedPageHost" type="button" title="本次发送时将网页文字附给模型" @click="chooseAttachment('add-page')">
+              <Icon icon="lucide:globe" width="14" height="14" aria-hidden="true" />
+              当前网页
             </button>
             <button type="button" @click="chooseAttachment('add-folder')">
               <Icon icon="lucide:folder-plus" width="14" height="14" aria-hidden="true" />
@@ -331,6 +343,8 @@ const props = defineProps<{
   speechSessionId?: string | null
   threadPinned: boolean
   composerFiles: AgentChatAttachment[]
+  pageAvailable?: boolean
+  attachedPageHost?: string
   composerImages: AgentChatAttachment[]
   imageError?: string
   quotes?: AgentChatQuote[]
@@ -362,6 +376,8 @@ const emit = defineEmits<{
   'jump-thread': []
   'add-attachments': []
   'add-folder': []
+  'add-page': []
+  'remove-page': []
   'open-model': []
   'choose-vision-model': []
   'skip-history-images': [skip: boolean]
@@ -384,9 +400,10 @@ const attachmentPickerRef = ref<HTMLElement | null>(null)
 const attachmentTriggerRef = ref<HTMLButtonElement | null>(null)
 const attachmentPickerOpen = ref(false)
 
-const chooseAttachment = (action: 'add-attachments' | 'add-folder') => {
+const chooseAttachment = (action: 'add-attachments' | 'add-folder' | 'add-page') => {
   attachmentPickerOpen.value = false
-  if (action === 'add-folder') emit('add-folder')
+  if (action === 'add-page') emit('add-page')
+  else if (action === 'add-folder') emit('add-folder')
   else emit('add-attachments')
 }
 

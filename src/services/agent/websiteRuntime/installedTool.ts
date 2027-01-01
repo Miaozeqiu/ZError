@@ -235,7 +235,7 @@ async function runInstalledWebsiteTool(name: string, args: unknown, ctx: ChatToo
       resume()
     }
     result = { ...result, observed, read_only: readOnly }
-    const covers = takeCourseCovers(name, result.result)
+    const covers = takeCourseCovers(name, result.result, result.repository)
     if (covers) ctx.setCourseCovers?.(covers)
     if (!checkpointWritten) return JSON.stringify(await redactNative(result))
     const workflowPending = (result.result as Record<string, unknown>).workflowPending === true

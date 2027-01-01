@@ -11,7 +11,7 @@ function (expectedUrl, rules) {
       if (kind === 'editable') {
         const element = nodes[0]
         return element instanceof HTMLInputElement && active(element) && !element.readOnly
-          && /^(text|tel|email|number|password)$/.test(element.type)
+          && ['text', 'tel', 'email', 'number', 'password'].includes(element.type)
       }
       if (kind === 'text') return [...nodes].filter(element => visible(element)
         && !element.matches('input, textarea, select, [contenteditable], script, style, iframe')

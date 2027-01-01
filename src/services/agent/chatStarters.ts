@@ -41,13 +41,11 @@ export const startFolderOrganizeChat = async (input: {
 }) => {
   const folder = await resolveFolderRef(input)
   if (!folder || folder.attachment.folderId === 0) return
-  createChat({
-    title: `整理 ${folder.attachment.folderName}`,
-    attachments: [folder.attachment],
-  })
+  const session = createChat()
   await sendChatMessage(
     `请整理 ${folder.token}。先查看这个文件夹的路径、子文件夹和题目，再按题目内容归类：该新建子文件夹就新建，该移动的题目就移动，该重命名就重命名。不要删除题目或文件夹。整理完用一两句话说明做了什么。`,
     [folder.attachment],
+    { sessionId: session.id, initialTitle: `整理 ${folder.attachment.folderName}` },
   )
 }
 
@@ -64,14 +62,13 @@ export const startStudySubjectChat = async (input: {
     // ignore
   }
   window.dispatchEvent(new CustomEvent('navigate-tab', { detail: 'agent' }))
-  createChat({
-    title: name ? `学习 ${name}` : '学习',
-    studySubjectId: id,
-  })
+  const session = createChat({ studySubjectId: id })
   await sendChatMessage(
     name
       ? `我现在开始学习「${name}」。根据我的学习进度学习。`
       : '根据我的学习进度学习。',
+    undefined,
+    { sessionId: session.id, initialTitle: name ? `学习 ${name}` : '学习' },
   )
 }
 
@@ -108,14 +105,12 @@ export const startFileImportChat = async (input: {
     folderPath: folder?.attachment.folderPath,
   }
   const attachments = folder ? [fileAttachment, folder.attachment] : [fileAttachment]
-  createChat({
-    title: `导入 ${fileName}`,
-    attachments,
-  })
+  const session = createChat()
   await sendChatMessage(
     folder
       ? `请把附件「${fileName}」里的题目识别出来，保存到 ${folder.token}。`
       : `请把附件「${fileName}」里的题目导入本地题库。根据上下文判断存放位置；未指定位置时，查看本地题库目录结构，自行选择合适的位置创建文件夹。`,
     attachments,
+    { sessionId: session.id, initialTitle: `导入 ${fileName}` },
   )
 }

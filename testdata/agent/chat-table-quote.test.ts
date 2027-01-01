@@ -70,6 +70,36 @@ it('同一对话重读后按课程和班级补全旧封面，保留同名课，�
   expect(root.querySelector('table')?.textContent).toContain('23%')
 })
 
+it('课程展示核对仓库与工具归属，不跨站补封面，也不把混合结果套成单一平台', async () => {
+  const item = { id: '42', kind: 'courses', title: '通识课', teacher: '老师' }
+  const name = 'browser_site_zjooc__catalog'
+  const source = { id: 'zjooc', host: 'zjooc.cn' }
+  const cover = 'https://cdn.zjooc.cn/img/cover.jpg'
+  const listed = { status: 'listed', items: [{ ...item, cover },
+    { ...item, id: 'x', cover: 'https://cdn.ananas.com/other.jpg' },
+    { ...item, id: 'y', cover: 'https://zjooc.cn.invalid/cover.jpg' }] }
+  const covers = takeCourseCovers(name, listed, source)
+  expect(covers).toEqual({ '42': cover })
+  expect(JSON.stringify(listed)).not.toContain('https')
+  const message = (id: string, name: string, repository: object, siteCourseCovers?: Record<string, string>) => ({
+    id, role: 'assistant', status: 'done', content: '',
+    steps: [{ id, kind: 'tool', label: '', startedAt: 0, name, status: 'done', siteCourseCovers,
+      result: JSON.stringify({ ok: true, repository, result: { status: 'listed', items: [item] } }) }],
+  } as AgentChatMessage)
+  const courses = coursesByMessage([message('one', name, source, covers),
+    message('two', 'browser_site_chaoxing__catalog', { id: 'chaoxing', host: 'chaoxing.com' }),
+    message('wrong', name, { id: 'other', host: 'zjooc.cn' }),
+    message('forged', name, { id: 'zjooc', host: 'other.example' })])
+  expect([...courses.keys()]).toEqual(['one', 'two'])
+  expect(courses.get('one')![0]).toMatchObject({ siteName: '在浙学', cover })
+  expect(courses.get('two')![0].cover).toBeUndefined()
+  const { table } = await mount([...courses.get('one')!, ...courses.get('two')!])
+  table.value = '| 课程名称 | 教师 |\n|---|---|\n| 通识课 | 老师 |'
+  await nextTick()
+  expect(root.querySelector('.course')).toBeNull()
+  expect(root.querySelector('table')?.textContent).toContain('通识课')
+})
+
 it('引用可见内容和列名，表头引用整表，追加行后仍对应当前行', async () => {
   const { add, table } = await mount()
   root.querySelector<HTMLButtonElement>('tbody .table-quote')!.click()

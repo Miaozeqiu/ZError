@@ -1,21 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { cachedPageSnap, clipSnapshot, findInSnapshot, freshTextOnlyPage, invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
+import { cachedPageSnap, clipSnapshot, findInSnapshot, observedPageRefs, PAGE_SNAP_FRESH_MS, invalidatePageSnap, rememberPageSnap } from '../../src/services/browser/engine/pageSnap'
 
 describe('page snapshot cache', () => {
-  it('短期复用无控件正文，不把加载中、空白、过期或新网址当作刚读过的页面', () => {
+  it('只复用本轮已观察到的控件，无控件正文不触发重复读取，跳过过期、受保护或跨标签的快照', () => {
     const id = 'text-only'
     const url = 'https://example.test/info'
     const fields = { url, snapshot: '- text "场次安排"', refs: [], title: '' }
+    const read = () => observedPageRefs(id, url, { browserId: id, at: Date.now() })
     try {
+      expect(read()).toBeNull()
       rememberPageSnap(id, fields)
-      expect(freshTextOnlyPage(id, url)).toBe(true)
-      expect(freshTextOnlyPage(id, url + '/other')).toBe(false)
-      cachedPageSnap(id)!.at -= 2000
-      expect(freshTextOnlyPage(id, url)).toBe(false)
-      for (const state of [{ busy: true }, { snapshot: ' ' }, { httpStatus: 403 as const }, { sensitive: true }]) {
+      expect(read()).toEqual([])
+      const observation = { browserId: id, at: Date.now() }
+      expect(observedPageRefs(id, url)).toBeNull()
+      expect(observedPageRefs(id, url + '/other', observation)).toBeNull()
+      expect(observedPageRefs(id, url, { ...observation, browserId: 'other' })).toBeNull()
+      expect(observedPageRefs(id, url, { ...observation, at: 0 })).toBeNull()
+      cachedPageSnap(id)!.at -= PAGE_SNAP_FRESH_MS
+      expect(read()).toBeNull()
+      for (const state of [{ busy: true }, { snapshot: ' ' }, { httpStatus: 403 as const }, { sensitive: true },
+        { loginInput: true }, { captcha: true }, { protectedSnapshot: true }]) {
         rememberPageSnap(id, { ...fields, ...state })
-        expect(freshTextOnlyPage(id, url)).toBe(false)
+        expect(read()).toBeNull()
       }
+      const locator = { by: 'css' as const, value: '#search' }
+      const control = { id: 'e1', name: '搜索', role: 'textbox', locator, value: '私人搜索内容' }
+      rememberPageSnap(id, { ...fields, refs: [control] })
+      expect(read()).toEqual([{ id: 'e1', name: '搜索', role: 'textbox', locator }])
+      expect(control.value).toBe('私人搜索内容')
     } finally { invalidatePageSnap(id) }
   })
 

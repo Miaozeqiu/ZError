@@ -3,13 +3,8 @@ import type { PageRef } from '../browser/engine'
 import { websiteIdentityForHost } from './websiteIdentity'
 import { formatLessonsNudge } from './agentLessons'
 import { coursePlanFor, coursePlanSummary } from '../browser/coursePlan'
-import { formatTodoNudge, toolRoundsWithoutTodoOf } from './browserTodo'
+import { formatTodoNudge } from './browserTodo'
 import { lastFailBlockOf } from './failGate'
-import {
-  browserTaskFocus,
-  browserTaskIntent,
-  type BrowserTaskIntent,
-} from './browserTask'
 import type { BrowserEvalPolicy } from './browserEvalGuard'
 import type { AgentTodoItem } from './chatTypes'
 
@@ -39,8 +34,6 @@ export type BrowserLoopSnap = {
   nodeId: string
   page: string
   kind: BrowserPageKind
-  intent: BrowserTaskIntent
-  focus: string
   recipe: string
   line: string
   evalPolicy: BrowserEvalPolicy
@@ -91,12 +84,6 @@ const PAGE_KIND_ZH: Record<BrowserPageKind, string> = {
   unknown: '',
 }
 
-const INTENT_ZH: Record<BrowserTaskIntent, string> = {
-  play: '视频或章节',
-  homework: '作业或测验',
-  unknown: '',
-}
-
 const PANEL_EVENT_ZH: Record<string, string> = {
   video_paused: '视频暂停',
   quiz_left: '只剩测验',
@@ -126,10 +113,10 @@ export const displaySiteName = (
   return identity && identity.name !== identity.host ? identity.name : ''
 }
 
-const cardRecipe = (site?: { id?: string; name?: string; host?: string }, kind?: BrowserPageKind, intent?: BrowserTaskIntent) => {
+const cardRecipe = (site?: { id?: string; name?: string; host?: string }, kind?: BrowserPageKind) => {
   const skill = learnedSkillHint(site?.host)
-  if (kind === 'player' && intent === 'play') {
-    return `优先用仓库工作流。多条视频时核对目标所在 iframe 的 ref。${skill}`
+  if (kind === 'player') {
+    return `用户要求播放时优先用仓库工作流，多条视频先核对目标所在 iframe 的 ref。${skill}`
   }
   return skill || (site?.id ? '优先用仓库工具，否则用快照 ref。' : '')
 }
@@ -140,7 +127,6 @@ export const parentOrchestrationHint = (input: {
   cardOk?: boolean
   invokeFails?: number
   failBlocked?: boolean
-  intent?: BrowserTaskIntent
 }) => {
   if (input.failBlocked || (input.invokeFails != null && input.invokeFails >= 2)) {
     return '相同调用已失败。先核对错误与当前状态，仅使用最新成功快照重新定位；确认原因后换方法，不要直接重复点击。'
@@ -150,15 +136,13 @@ export const parentOrchestrationHint = (input: {
 
 export const recipeForPage = (input: {
   kind: BrowserPageKind
-  intent?: BrowserTaskIntent
   panel?: BrowserLoopPanel | null
-  focus?: string
   siteId?: string
   siteName?: string
   host?: string
   tab?: string
 }) => {
-  return cardRecipe({ id: input.siteId, name: input.siteName, host: input.host }, input.kind, input.intent)
+  return cardRecipe({ id: input.siteId, name: input.siteName, host: input.host }, input.kind)
 
 }
 
@@ -183,11 +167,9 @@ export const readBrowserLoop = (input: {
   const site = siteGraphForUrl(url)
   const nodeId = node?.id || ''
   const kind = classifyBrowserPage(url, nodeId)
-  const intent = browserTaskIntent(input.sessionId)
-  const focus = browserTaskFocus(input.sessionId)
   const tab = String(activeFrameOf(node, url)?.tab || '')
   const displayName = displaySiteName(url, site)
-  const recipe = recipeForPage({ kind, intent, panel: input.panel, focus, siteId: site?.id,
+  const recipe = recipeForPage({ kind, panel: input.panel, siteId: site?.id,
     siteName: displayName || site?.name, host: site?.host, tab })
   const page = node?.title || PAGE_KIND_ZH[kind] || ''
   const line = [
@@ -199,8 +181,6 @@ export const readBrowserLoop = (input: {
     nodeId,
     page,
     kind,
-    intent,
-    focus,
     recipe,
     line,
     evalPolicy: evalPolicyForPage(kind),
@@ -253,15 +233,6 @@ export const formatBrowserLiveContext = (input: {
     panel: input.panel,
   })
   const todos = input.todos || []
-  const mustSet = Boolean(
-    (snap.intent === 'play' || snap.intent === 'homework')
-    && !todos.length
-    && toolRoundsWithoutTodoOf(input.sessionId) >= 2,
-  )
-  const goal = [
-    INTENT_ZH[snap.intent] || '',
-    snap.focus ? `对象=${snap.focus}` : '',
-  ].filter(Boolean).join(' · ')
   const eventZh = input.panel?.event
     ? (PANEL_EVENT_ZH[input.panel.event] || input.panel.event)
     : ''
@@ -271,7 +242,6 @@ export const formatBrowserLiveContext = (input: {
       cardOk: false,
       invokeFails: 2,
       failBlocked,
-      intent: snap.intent,
     })
     : input.preferSiteTools ? '直接使用对应站点工具。' : snap.recipe
   const evidence = [
@@ -286,12 +256,11 @@ export const formatBrowserLiveContext = (input: {
     : ''
   return [
     snap.line,
-    goal ? `【目标】${goal}` : '',
     evidence ? `【证据】${evidence}` : '',
     input.liveChapter || '',
     refsLine,
     recipe ? `【建议】${recipe}` : '',
-    !input.todosInTaskContext && (todos.length || mustSet) ? `【任务清单】${formatTodoNudge(todos, { mustSet })}` : '',
+    !input.todosInTaskContext && todos.length ? `【任务清单】${formatTodoNudge(todos)}` : '',
     formatLessonsNudge(input.url),
     coursePlanSummary(coursePlanFor(input.browserId || '')),
   ].filter(Boolean).join('\n')

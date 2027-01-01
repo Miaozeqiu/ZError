@@ -125,6 +125,23 @@ describe('read-only review completion', () => {
     }
     expect(reviewEvidence('只核对这段话的数字', [], 'b1', url).reviewRequested).toBe(false)
     expect(isReadOnlyReviewGoal('只看已提交和未提交的作业，核对提交状态')).toBe(true)
+    expect(isReadOnlyReviewGoal('帮我看下本章测验怎么做')).toBe(false)
+    expect(isReadOnlyReviewGoal('只读属性是什么')).toBe(false)
+    expect(isReadOnlyReviewGoal('解释“只读核对当前章节测验”这句话')).toBe(false)
+    expect(isReadOnlyReviewGoal('只读复核《保存与提交》中的数据')).toBe(true)
+  })
+
+  it('本地任务提到章节或网页不要求核验网页，尚未读页不能宣称已核对当前网页', () => {
+    const text = '只读查看题库附件里的章节测验记录'
+    expect(reviewEvidence(text, [], 'b1', url).reviewRequested).toBe(false)
+    expect(reviewEvidence(text, [tool('read_range')], 'b1', url).reviewRequested).toBe(false)
+    expect(reviewEvidence('只核对网页这个词的含义', [], 'b1', url).reviewRequested).toBe(false)
+    expect(reviewEvidence('只读核对当前章节', [], 'b1', url)).toMatchObject({
+      reviewRequested: true, reviewObservationId: undefined,
+    })
+    expect(reviewEvidence('只看题库列表', [tool('browser_find')], 'b1', url)).toMatchObject({
+      reviewRequested: true, reviewObservationId: undefined,
+    })
   })
 
   it('受控登录不代替最后的复核，也不能掩盖其它写入、挑战或明确禁止登录的指令', () => {
@@ -288,12 +305,15 @@ describe('read-only review completion', () => {
   })
 
   it('allows a fresh host observation after read-only extraction, never relying on the summary or eval result', () => {
-    const steps = [tool('read_agent_skill_file'), tool('browser_eval'), tool('browser_finish', 'failed'), read(), tool('browser_finish', 'running')]
+    const extraction = { ...tool('browser_eval'), arguments: JSON.stringify({ script: 'document.body.textContent' }) }
+    const steps = [tool('read_agent_skill_file'), extraction, tool('browser_finish', 'failed'), read(), tool('browser_finish', 'running')]
     expect(reviewObservationId(goal, steps, 'b1', url, now)).toBe('page')
     expect(reviewObservationId(undefined, steps, 'b1', url, now)).toBeUndefined()
     expect(reviewObservationId('完成整门课', steps, 'b1', url, now)).toBeUndefined()
     expect(reviewObservationId(goal, [tool('browser_eval')], 'b1', url, now)).toBeUndefined()
-    expect(reviewObservationId(goal, [read(), tool('browser_eval')], 'b1', url, now)).toBe('page')
+    expect(reviewObservationId(goal, [read(), extraction], 'b1', url, now)).toBe('page')
+    expect(reviewObservationId(goal, [read(), tool('browser_eval')], 'b1', url, now)).toBeUndefined()
+    expect(reviewObservationId(goal, [tool('browser_eval'), read()], 'b1', url, now)).toBeUndefined()
     expect(reviewObservationId(goal, [read(), tool('browser_find')], 'b1', url, now)).toBe('page')
     expect(reviewObservationId(goal, [read(), tool('browser_scroll')], 'b1', url, now)).toBeUndefined()
     expect(reviewObservationId(goal, [tool('browser_scroll'), read(), tool('browser_find')], 'b1', url, now)).toBe('page')

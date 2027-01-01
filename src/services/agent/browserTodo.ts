@@ -92,34 +92,11 @@ export const applyBrowserTodo = (
 export const pendingTodos = (todos?: AgentTodoItem[] | null) =>
   (todos || []).filter((item) => item.status === 'pending')
 
-const toolRoundsWithoutTodo = new Map<string, number>()
-
-export const noteToolRoundForTodo = (sessionId: string, hadTodos: boolean, isTodoTool: boolean) => {
-  const id = String(sessionId || '').trim()
-  if (!id || isTodoTool) return
-  if (hadTodos) {
-    toolRoundsWithoutTodo.delete(id)
-    return
-  }
-  toolRoundsWithoutTodo.set(id, (toolRoundsWithoutTodo.get(id) || 0) + 1)
-}
-
-export const toolRoundsWithoutTodoOf = (sessionId: string) => (
-  toolRoundsWithoutTodo.get(String(sessionId || '').trim()) || 0
-)
-
-export const formatTodoNudge = (todos: AgentTodoItem[], opts?: { mustSet?: boolean }) => {
+export const formatTodoNudge = (todos: AgentTodoItem[]) => {
+  if (!todos.length) return ''
   const pending = pendingTodos(todos)
-  if (!todos.length) {
-    if (opts?.mustSet) {
-      return '多步任务先 browser_todo action=set 写下 3–8 步，再按目标执行。清单用于跟踪进度，不替代用户目标或授权。'
-    }
-    return '还没有任务清单。多步任务先 browser_todo action=set；单步（读页、点一下）可以先做。'
-  }
   if (pending.length) {
     return `清单未完成：${pending.map((item) => item.text).join('、')}。做完一项就 check。没勾完不能 finish(done)。`
   }
   return '清单项都已完成。核对实际结果后回复；仍在等待或受阻时用 browser_finish。'
 }
-
-export const clearTodoRounds = (sessionId: string) => { toolRoundsWithoutTodo.delete(sessionId) }

@@ -1,5 +1,6 @@
 import { websitePrimaryHost } from '../websiteIdentity'
-import { cachedPageSnap, pageSnapAge } from '../../browser/engine/pageSnap'
+import { cachedPageSnap } from '../../browser/engine/pageSnap'
+import { freshObservation } from '../core/run'
 import { popupDestinations } from '../../browser/engine/refs'
 
 type Tabs = { browserId?: string; browserIds?: string[] }
@@ -16,11 +17,12 @@ export function rememberSitePopup(session: Tabs, opener?: string, url?: string) 
 // A changed tab is insufficient. Bind the exact link the user could see to
 // the native popup event and to the selected child's actual destination.
 export function capturePopupNavigation(session: Tabs | undefined, opener: string, ref: string, peek: (id: string) => string) {
-  if (!session || session.browserId !== opener || pageSnapAge(opener) > 120_000) return
+  if (!session || session.browserId !== opener) return
   const snap = cachedPageSnap(opener)
-  const link = snap?.refs.find(item => item.id === ref)
+  if (!snap || !freshObservation(snap.at) || snap.url !== peek(opener)) return
+  const link = snap.refs.find(item => item.id === ref)
   const destination = link && popupDestinations.get(link)
-  if (!destination || !snap || snap.url !== peek(opener)) return
+  if (!destination) return
   try {
     const target = new URL(destination)
     if (!/^https?:$/.test(target.protocol) || target.username || target.password || new URL(snap.url).origin !== target.origin) return
@@ -28,7 +30,7 @@ export function capturePopupNavigation(session: Tabs | undefined, opener: string
   const previous = origins.get(session)
   return (child: string) => {
     const native = origins.get(session)
-    return Boolean(native && native !== previous && native.opener === opener && native.child === child
+    return Boolean(freshObservation(snap.at) && native && native !== previous && native.opener === opener && native.child === child
       && native.url === snap.url && session.browserId === child && session.browserIds?.includes(opener)
       && session.browserIds.includes(child) && peek(opener) === snap.url && peek(child) === destination)
   }

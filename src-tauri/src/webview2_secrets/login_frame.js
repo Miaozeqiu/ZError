@@ -14,11 +14,11 @@
   }
   const list = [...document.querySelectorAll('input')]
   if (list.length > 80) return null
-  const editable = list.filter(e => /^(?:text|email|tel|number|password)$/.test(e.type) && point(e))
+  const editable = list.filter(e => ['text', 'email', 'tel', 'number', 'password'].includes(e.type) && point(e))
   // Login-method links and a help page mentioning a code are not challenges.
   // Return only a fixed classification, never the page's text or a code.
-  const codeField = e => /验证码|动态码|one-time-code|captcha|verification code|\botp\b/i.test(
-    [e.placeholder, e.autocomplete, e.getAttribute('aria-label')].join(' '))
+  const codeField = e => e.matches('[autocomplete~="one-time-code" i]') ||
+    /验证码|动态码|captcha|verification code|\botp\b/i.test([e.placeholder, e.getAttribute('aria-label')].join(' '))
   const visible = (document.body?.innerText || '').slice(0, 4000)
     .split(/\r?\n/).map(s => s.trim()).filter(s => !/^(?:切换(?:至|到)?|使用|改用)?(?:手机|短信|邮箱)?验证码登[录陆]$|^(?:获取|发送|收不到|未收到)(?:手机|短信|邮箱)?验证码[?？]?$/.test(s)).join('\n')
   const rejected = /(?:帐号|账号|邮箱|密码|用户|登录|登陆).{0,18}(?:错误|有误|不正确|不匹配|不存在|异常|频繁|限制|失败|锁定)|incorrect password|invalid credentials/i.test(visible)
@@ -48,7 +48,7 @@
   const submit = buttons[0]
   // Some sign-in forms suppress autofill with new-password. Require
   // corroboration from the enclosing form AND a visible recovery link.
-  if (password.autocomplete.includes('new-password')) {
+  if (password.matches('[autocomplete~="new-password" i]')) {
     const form = password.form
     if (!form || !form.contains(submit) || !/(?:^|[-_])(?:log[-_]?in|sign[-_]?in)(?:[-_]|$)/i.test(form.id) ||
         !actions.some(e => e.tagName === 'A' && form.contains(e) && point(e) &&

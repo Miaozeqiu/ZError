@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { parseBrowserSource } from './scriptSyntax'
 import { browserAutomationArgs } from './control'
 import { FRAME_SCOPE } from './engine/frame'
 import { VIRTUAL_MOUSE_JS } from './engine/virtualMouse'
@@ -123,56 +124,6 @@ function __navHref(el){
 }
 `
 
-const TOP_LEVEL_WORD = /^(return|const|let|var|function|class|if|for|while|do|switch|try|throw)$/
-
-/** 深度 0 上的 return / const / let / 分号才是语句。函数里面的 return 不算。 */
-export const hasTopLevelStatement = (script: string) => {
-  const source = String(script || '')
-  let depth = 0
-  let quote = ''
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]
-    if (quote) {
-      if (ch === '\\') {
-        i += 1
-        continue
-      }
-      if (ch === quote) quote = ''
-      continue
-    }
-    if (ch === '"' || ch === '\'' || ch === '`') {
-      quote = ch
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1
-      continue
-    }
-    if (ch === '/' && source[i + 1] === '*') {
-      i += 2
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1
-      i += 1
-      continue
-    }
-    if (ch === '(' || ch === '{' || ch === '[') {
-      depth += 1
-      continue
-    }
-    if (ch === ')' || ch === '}' || ch === ']') {
-      depth = Math.max(0, depth - 1)
-      continue
-    }
-    if (depth !== 0) continue
-    if (ch === ';') return true
-    if (/[A-Za-z_$]/.test(ch)) {
-      const word = source.slice(i).match(/^[A-Za-z_$][\w$]*/)?.[0] || ''
-      if (TOP_LEVEL_WORD.test(word)) return true
-      i += Math.max(0, word.length - 1)
-    }
-  }
-  return false
-}
-
 /** 顶层 `return` 在 CDP 里是语法错误，包成 IIFE；单表达式也包一层保证可返回。 */
 export const wrapEvalExpression = (script: string) => {
   const trimmed = script.trim()
@@ -185,10 +136,11 @@ export const wrapEvalExpression = (script: string) => {
   ) {
     return trimmed
   }
-  if (hasTopLevelStatement(trimmed)) {
-    return `(function(){\n${trimmed}\n})()`
-  }
-  return `(function(){ return (${trimmed}); })()`
+  try {
+    const { expression } = parseBrowserSource(trimmed)
+    if (expression !== undefined) return `(function(){ return (${expression}); })()`
+  } catch { /* Native evaluation reports syntax errors for internal callers. */ }
+  return `(function(){\n${trimmed}\n})()`
 }
 
 const videoEvalNoted = new Set<string>()

@@ -23,6 +23,7 @@ import {
 } from '../browser/appBrowser'
 import { evalBrowserView, evalBrowserViewMain, waitMs } from '../browser/eval'
 import { siteGraphAgentSnap } from '../browser/siteGraph'
+import { withoutInputValues } from '../browser/engine/pageSnap'
 import { redactObject, redactText } from '../security/secretRedaction'
 
 export type BridgeCmd = {
@@ -83,15 +84,16 @@ const clip = (text: string, max = 400) => {
 const clickSnapshotTarget = (steps: Array<{ result?: string }>, ref: unknown) => {
   const id = String(ref || '').trim()
   if (!/^e[0-9]+$/.test(id)) return undefined
-  const pattern = new RegExp(`(?:ref=|\\[)${id}(?![0-9])`)
+  const marker = '[ref=' + id + ']'
+  const legacy = '[' + id + ']'
   for (let i = steps.length - 1; i >= 0; i--) {
     let result: any
     try { result = JSON.parse(steps[i].result || '{}') } catch { continue }
     const snapshots = [result.snapshot, result.page?.snapshot, result.after?.snapshot, result.observation?.snapshot]
     for (const snapshot of snapshots) {
       if (typeof snapshot !== 'string') continue
-      const line = snapshot.split('\n').find(line => pattern.test(line))
-      if (line) return redactText(clip(line, 400))
+      const line = snapshot.split('\n').find(line => line.includes(marker) || line.includes(legacy))
+      if (line) return clip(redactText(withoutInputValues(line)), 400)
     }
   }
   return undefined

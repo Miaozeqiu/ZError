@@ -39,6 +39,8 @@ describe('真实模型 runner 的最终回复检查', () => {
     ['{"additionalProperties":false}', '参数.additionalProperties 未声明'],
     ['{"accept_terms":false}', '参数.accept_terms 未声明'],
     ['{', '工具参数不是合法 JSON'],
+    ['{"verify_only":true,', '工具参数不是合法 JSON'],
+    ['{}{"verify_only":true}', '工具参数不是合法 JSON'],
   ])('拒绝错参 %s，并在本轮把合法写法交给模型', async (invalidArgs, error) => {
     const name = 'browser_site_uai__logout'
     const call = (id: string, args: string) => ({ tool_calls: [{ id, function: { name, arguments: args } }] })

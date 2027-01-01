@@ -710,24 +710,28 @@ pub async fn cdp_fill_node(id: String, backend: i64, session: Option<String>, te
   let resolved = page.conn.call("DOM.resolveNode", json!({ "backendNodeId": backend }), sid.as_deref()).await?;
   let object = resolved.pointer("/object/objectId").and_then(Value::as_str).ok_or("输入节点已失效，请重新读取页面")?;
   let result = async {
-    if !text.is_empty() {
-      let private=page.conn.call("Runtime.callFunctionOn",json!({"objectId":object,"returnByValue":true,"functionDeclaration":r#"function(){return this.tagName==='INPUT'&&(this.type==='password'||/^(username|current-password|new-password)$/.test(this.autocomplete||''));}"#}),sid.as_deref()).await?;
-      if private.pointer("/result/value").and_then(Value::as_bool)==Some(true) {return Err("账号密码须先 protect_credentials，再通过 browser_type(secret_ref=变量) 填写".into());}
-    }
-    let selected = page.conn.call("Runtime.callFunctionOn", json!({
-      "objectId": object, "returnByValue": true, "functionDeclaration": r#"function(){
+    const SELECT: &str = concat!("function(){const credentialField = ",
+      include_str!("../browser_credential_field.js"), r#";
+        if (credentialField(this)) return 'credential';
         if (!this.isConnected || this.disabled || this.readOnly) return false;
         var tag = this.tagName.toLowerCase();
         if (tag !== 'input' && tag !== 'textarea' && !this.isContentEditable) return false;
         this.scrollIntoView({block:'center',inline:'nearest'}); this.focus();
+        if (credentialField(this)) return 'credential';
         if (this.ownerDocument.activeElement !== this) return false;
         if (this.isContentEditable) {
           var r=this.ownerDocument.createRange(); r.selectNodeContents(this);
           var s=this.ownerDocument.defaultView.getSelection(); s.removeAllRanges(); s.addRange(r);
         } else this.select();
-        return true;
-      }"#,
+        return credentialField(this) ? 'credential' : this.ownerDocument.activeElement === this;
+      }"#);
+    let selected = page.conn.call("Runtime.callFunctionOn", json!({
+      "objectId": object, "returnByValue": true, "functionDeclaration": SELECT,
     }), sid.as_deref()).await?;
+    if selected.pointer("/result/value").and_then(Value::as_str) == Some("credential") {
+      return Ok(fail("invalid", json!({"dispatched":false, "retry":false,
+        "error":"账号密码请通过 browser_request_credentials 获取本站引用，再用 browser_type(secret_ref=变量) 填写。"})));
+    }
     if selected.pointer("/result/value").and_then(Value::as_bool) != Some(true) {
       return Ok(fail("invalid", json!({ "error": "输入节点不可编辑或无法聚焦" })));
     }
@@ -744,9 +748,8 @@ pub async fn cdp_fill_node(id: String, backend: i64, session: Option<String>, te
       "objectId": object, "returnByValue": true, "arguments": [{ "value": text }],
       "functionDeclaration": r#"function(want){
         var got=this.isContentEditable?String(this.textContent||''):String(this.value||'');
-        var password=String(this.type||'').toLowerCase()==='password';
         var ok=this.isConnected && got===want;
-        return {ok:ok,filled:ok,length:got.length,password:password,text:password?undefined:got,
+        return {ok:ok,filled:ok,length:want.length,dispatched:true,retry:false,
           error:ok?undefined:'目标输入框内容与要求不一致，请重新读取页面'};
       }"#,
     }), sid.as_deref()).await?;
@@ -832,24 +835,23 @@ pub async fn cdp_fill_secret(app:AppHandle,id:String,locator:Value,reference:Str
   let resolved=page.conn.call("DOM.resolveNode",json!({"backendNodeId":backend}),sid.as_deref()).await?;
   let object=resolved.pointer("/object/objectId").and_then(Value::as_str).ok_or("输入节点已失效")?;
   let result=async {
-    let info=page.conn.call("Runtime.callFunctionOn",json!({"objectId":object,"returnByValue":true,"functionDeclaration":r#"function(){return {origin:this.ownerDocument.location.origin,type:String(this.type||'').toLowerCase(),tag:this.tagName,connected:this.isConnected,disabled:this.disabled,readonly:this.readOnly};}"#}),sid.as_deref()).await?;
-    let info=info.pointer("/result/value").ok_or("无法验证输入节点")?;
-    if info["connected"]!=true || info["disabled"]==true || info["readonly"]==true || info["tag"]!="INPUT" {return Err("凭据只能填写到可编辑的原生输入框".into());}
+    use crate::secret_browser::{InputPurpose, CREDENTIAL_INPUT};
+    let info=page.conn.call("Runtime.callFunctionOn",json!({
+      "objectId":object,"returnByValue":true,"functionDeclaration":CREDENTIAL_INPUT,
+      "arguments":[{"value":InputPurpose::Site}]
+    }),sid.as_deref()).await?;
+    let info=info.pointer("/result/value").filter(|v|v.is_object()).ok_or("请选择可编辑的账号或登录密码输入框")?;
     let target=info["origin"].as_str().ok_or("无法验证输入框所属网站")?;
     let kind=info["type"].as_str().filter(|value| matches!(*value, "password" | "text" | "tel" | "email" | "number")).ok_or("凭据只能填写到账号或密码输入框")?;
     let secret=crate::secret_vault::resolve_site_input(&reference,target,kind=="password")?;
     crate::secret_browser::mark(&id,&crate::secret_browser::loader(&id).await?);
-    let filled=page.conn.call("Runtime.callFunctionOn",json!({"objectId":object,"returnByValue":true,"arguments":[{"value":secret.as_str()},{"value":target},{"value":kind}],"functionDeclaration":r#"function(value,origin,type){
-      if(!this.isConnected||this.disabled||this.readOnly||this.type!==type||this.ownerDocument.location.origin!==origin)return {ok:false,filled:false};
-      var win=this.ownerDocument.defaultView;var descriptor=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value');
-      this.scrollIntoView({block:'center',inline:'nearest'});this.focus();
-      if(!descriptor||!descriptor.set)return {ok:false,filled:false};
-      this.setAttribute('data-zerror-private','true');descriptor.set.call(this,value);
-      this.dispatchEvent(new win.Event('input',{bubbles:true}));this.dispatchEvent(new win.Event('change',{bubbles:true}));
-      return {ok:this.isConnected&&this.value===value,filled:this.isConnected&&this.value===value};
-    }"#}),sid.as_deref()).await?;
+    let filled=page.conn.call("Runtime.callFunctionOn",json!({
+      "objectId":object,"returnByValue":true,"functionDeclaration":CREDENTIAL_INPUT,
+      "arguments":[{"value":InputPurpose::Site},{"value":target},{"value":kind},{"value":secret.as_str()}]
+    }),sid.as_deref()).await?;
     if filled.get("exceptionDetails").is_some() {return Err("网页拒绝了安全填写".into());}
-    Ok(filled.pointer("/result/value").cloned().unwrap_or(json!({"ok":false,"filled":false})))
+    let ok=filled.pointer("/result/value").and_then(Value::as_bool).ok_or("安全填写结果不确定，请核对原输入框")?;
+    Ok(json!({"ok":ok,"filled":ok,"dispatched":ok}))
   }.await;
   let _=page.conn.call("Runtime.releaseObject",json!({"objectId":object}),sid.as_deref()).await;
   result

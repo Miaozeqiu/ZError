@@ -328,7 +328,7 @@ export const STUDY_GRAPH_TOOLS = [
     type: 'function',
     function: {
       name: 'evaluate_study_progress',
-      description: '立刻把学习/复习效果评估交给后台。系统讲完或练完后也会自动评估；用户明确问进度、说学过/忘了/复习过时仍应调用。不要自己打分或改 mastery。',
+      description: '按已绑定或明确指定的科目评估学习效果。实际讲解后或用户要求评估时调用。整组练习答完后请求解析会自动评估。只查进度用 get_subject，不要自行改 mastery。',
       parameters: {
         type: 'object',
         properties: {

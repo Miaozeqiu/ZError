@@ -1,3 +1,5 @@
+import { REGISTER_CREDENTIALS } from '../security/credentialCall'
+
 // 同一条回复里的建目录、写题、核对结果有先后关系。没有写入时各读操作仍可并行。
 const bankWrites = new Set([
   'save_questions', 'create_folder', 'rename_folder', 'move_folder', 'delete_folder', 'move_questions',
@@ -23,7 +25,7 @@ const repositorySkills = new Set(['list_agent_skills', 'read_agent_skill', 'read
   'write_agent_skill_file', 'reset_agent_skill_file'])
 
 function toolBatchLocks(names: string[]) {
-  const registering = names.includes('protect_credentials')
+  const registering = names.includes(REGISTER_CREDENTIALS)
   const installing = names.includes('install_website_repository')
   const bankWrite = names.some(changesQuestionBank)
   return (name: string) => {
@@ -64,7 +66,7 @@ export function createTurnToolPolicy() {
         if (!fn?.name) return false
         if (writes && fn.name === 'list_folders') return true
         return !repeatReads.has(fn.name) || !seen.has(signature(fn.name, fn.arguments || ''))
-      }).sort((a, b) => Number(b.function?.name === 'protect_credentials') - Number(a.function?.name === 'protect_credentials'))
+      }).sort((a, b) => Number(b.function?.name === REGISTER_CREDENTIALS) - Number(a.function?.name === REGISTER_CREDENTIALS))
     },
     batch(names: string[]) {
       const receipts = new Map<string, Promise<string>>()

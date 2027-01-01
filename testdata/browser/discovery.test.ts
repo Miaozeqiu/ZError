@@ -19,6 +19,13 @@ function page(html: string) {
 describe('非标准搜索和结果入口', () => {
   const search = '<div><span><input type="text" aria-label="搜索输入框" placeholder="每日热搜"></span>' +
     '<div id="mask"><span>推荐词</span></div></div>'
+  it('搜索用途按原生类型和无障碍语义提供，不把描述查找问题的输入框当搜索框', () => {
+    const { refs, close } = page('<input type="search" aria-label="Bücher"><input role="searchbox" aria-label="本地"><input aria-label="查找不到密码怎么办">')
+    try {
+      expect(refs().map(ref => ref.role)).toEqual(['searchbox', 'searchbox', 'textbox'])
+    } finally { close() }
+  })
+
   it('只提供实际覆盖层，激活后采用不随滚动提示变化的定位', () => {
     const { doc, refs, close } = page(search)
     try {

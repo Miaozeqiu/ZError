@@ -213,6 +213,23 @@ it('初始化过程中撤销网站运行权会取消等待，不能继续点击'
   } finally { dispose() }
 })
 
+it.each([
+  'button.click?.()', 'button["cli" + "ck"]()', 'form.requestSubmit.call(form)',
+  'document.querySelector("form")?.["submit"]?.()', 'element.dispatchEvent(event)',
+])('审批检查脚本的实际调用 %s', async script => {
+  const result = await checkSubmission(input('browser_eval', { script }, 'https://academy.example/general'))
+  expect(JSON.parse(result!)).toMatchObject({ denied: true, dispatched: false })
+  expect(io.dispatch).not.toHaveBeenCalled()
+})
+
+it.each([
+  'Array.from(document.querySelectorAll("p")).map(el => el.innerText.includes("submit()"))',
+  'JSON.stringify(["form.submit()", "button.click()"])', 'Array.from(document.links) /* button.click() */',
+])('脚本中的文案和注释不被当成提交动作 %s', async script => {
+  expect(await checkSubmission(input('browser_eval', { script }, 'https://academy.example/general'))).toBeUndefined()
+  expect(io.approve).not.toHaveBeenCalled()
+})
+
 it('普通导航、输入、选择选项和只读脚本不打扰用户', async () => {
   for (const text of ['下一题', '上一页', '返回', '登录', 'A', '暂存', '保存草稿']) {
     expect(await checkSubmission(input('browser_click_text', { text }))).toBeUndefined()

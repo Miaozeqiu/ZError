@@ -8145,6 +8145,7 @@ dependencies = [
 name = "zerror"
 version = "2.3.5"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "block2 0.6.2",
  "bytes",

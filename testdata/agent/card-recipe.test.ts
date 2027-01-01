@@ -12,7 +12,8 @@ describe('cardRecipe', () => {
   })
 
   it('播放页按 iframe 分段点指定那条', () => {
-    const text = recipeForPage({ kind: 'player', siteId: 'demo', intent: 'play' })
+    const text = recipeForPage({ kind: 'player', siteId: 'demo' })
+    expect(text).toContain('用户要求播放时')
     expect(text).toContain('iframe')
     expect(text).toContain('仓库工作流')
     expect(text).not.toContain('see.player.json')

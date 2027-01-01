@@ -5,6 +5,8 @@ import { AGENT_MODEL_REQUIRED, PLATFORM_KEY_REQUIRED } from './setupErrors'
 import { createBuiltinProvider } from './providers'
 import { secureFetch } from '../security/secureFetch'
 import { redactNative } from '../security/secureStore'
+import { REGISTER_CREDENTIALS, registrationFailure, registrationSucceeded, visibleToolCall, type PendingCredentials } from '../security/credentialCall'
+import { failureStatus, ModelHttpError, transportFailure } from './transportError'
 import { redactObject, redactText } from '../security/secretRedaction'
 import { resolveExecutableModelJsCode, resolveRuntimeModelId } from './protocol'
 import { modelConfigManager, modelHasVision, type AIModel } from './config'
@@ -67,6 +69,7 @@ export interface ModelReplyReview {
 }
 
 export interface RunTextModelOptions {
+  pendingCredentials?: PendingCredentials
   /** Internal archive requests never recursively compact themselves. */
   contextSummaryOnly?: boolean
   disableThinking?: boolean
@@ -134,22 +137,16 @@ const collectContent = (result: any): string => {
 }
 
 const formatRunnerError = (error: unknown) => {
+  if (error instanceof ModelHttpError) return error
+  const status = failureStatus(error)
+  if (status) return new ModelHttpError(status, error)
   const message = error instanceof Error ? error.message : String(error)
   const name = error instanceof Error ? error.name : ''
-  if (
-    name === 'AbortError' ||
-    name === 'TimeoutError' ||
-    /cancelled|canceled|aborted|abort|超时|timeout/i.test(message)
-  ) {
+  if (name === 'AbortError' || name === 'TimeoutError') {
     return new Error('模型请求中断或超时，本次响应未完成。请检查连接或模型服务状态后重试。')
   }
-  if (/Repetitive tool calls|相同参数|infinite loops/i.test(message)) {
-    return new Error('模型重复调用了同一个工具，已中止。请再试一次，或换个说法继续。')
-  }
-  if (/error sending request for url/i.test(message)) {
-    return new Error(
-      `模型接口网络请求失败（连接被中断或暂时不可达，已自动重试）。${message}`,
-    )
+  if (message.trimStart().toLowerCase().startsWith('error sending request for url')) {
+    return Object.assign(new Error('模型接口连接失败，请检查网络和模型服务地址后重试。'), { name: 'NetworkError' })
   }
   return error instanceof Error ? error : new Error(message)
 }
@@ -167,16 +164,8 @@ const waitMs = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, 
   signal.addEventListener('abort', abort, { once: true })
 })
 
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-const isRetryableNetworkError = (error: unknown, aborted: boolean) => {
-  if (aborted || isModelStopped(error)) return false
-  const message = errorText(error)
-  const name = error instanceof Error ? error.name : ''
-  if (name === 'AbortError' || name === 'TimeoutError' || name === 'ModelRefusalError') return false
-  if (/已终止对话|Request canceled|Request cancelled|模型响应超时|模型请求中断/i.test(message)) return false
-  return /error sending request|failed to fetch|network|connection|reset|broken pipe|timed out|timeout|dns|tls|ssl|eof|closed before|temporarily|unavailable|hyper_util|reqwest|ConnectError|SendRequest/i.test(message)
-}
+const isRetryableNetworkError = (error: unknown, aborted: boolean) =>
+  !aborted && !isModelStopped(error) && transportFailure(error)
 
 export const isRetryableHttpStatus = (status: number) => (
   status === 408 || status === 425 || status === 429
@@ -209,11 +198,6 @@ const applyLiveContext = async (
   // 动态网页状态放在尾部，避免每轮改写长历史前面的缓存前缀。
   if (text) messages.push({ role: 'system', content: `${LIVE_CONTEXT_MARK}\n${text}` })
   return idx
-}
-
-const isRepetitiveToolError = (error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error)
-  return /Repetitive tool calls|相同参数|infinite loops/i.test(message)
 }
 
 const normalizeToolCalls = (result: any): any[] => {
@@ -404,13 +388,25 @@ export async function runTextModel(
     reportRequest()
   }
   let requestReturnedResponse = false
+  // Custom providers can mask a failed HTTP status while reading or parsing
+  // the body. Track only the latest actual response within this attempt.
+  let httpFailure: number | undefined
+  const providerError = (error: unknown) => {
+    const status = httpFailure ?? failureStatus(error)
+    return status && !(error instanceof ModelHttpError) ? new ModelHttpError(status, error) : error
+  }
   const reportRequest = () => options?.onEvent?.({
     type: 'request', inputTokens: requestTokens, modelName: model.displayName || runtimeModelId,
   })
   const reportResponseEnd = () => options?.onEvent?.({ type: 'response_end' })
+  let openingIsCurrent: (() => boolean) | undefined
+  const checkOpening = () => {
+    if (openingIsCurrent && !openingIsCurrent()) throw new Error('附加的网页已变化，请重新选择。')
+  }
   const tauriFetch = async (request: RequestInfo | URL, init: RequestInit = {}) => {
     for (;;) {
       throwIfStopped()
+      checkOpening()
       try {
         const response = await secureFetch(request as any, {
           ...init,
@@ -429,13 +425,13 @@ export async function runTextModel(
             hop: retriesUsed + 1,
             retries: MAX_NETWORK_RETRIES,
             status: response.status,
-            url: String(typeof request === 'string' ? request : (request as Request).url || request),
           })
           void response.body?.cancel().catch(() => undefined)
           await waitForRetry(retryDelay)
           continue
         }
-        requestReturnedResponse = !isRetryableHttpStatus(response?.status)
+        httpFailure = failureStatus(response)
+        requestReturnedResponse = !httpFailure
         return response
       } catch (error) {
         if (!isRetryableNetworkError(error, abortController.signal.aborted) || retriesUsed >= retryLimit) {
@@ -445,8 +441,7 @@ export async function runTextModel(
           kind: 'fetch_retry',
           hop: retriesUsed + 1,
           retries: MAX_NETWORK_RETRIES,
-          error: errorText(error),
-          url: String(typeof request === 'string' ? request : (request as Request).url || request),
+          error: error instanceof Error ? error.name : 'NetworkError',
         })
         await waitForRetry()
       }
@@ -486,25 +481,11 @@ export async function runTextModel(
     }
   }
   let toolsSnapshot = Array.isArray(input.tools) ? input.tools : []
-  let gatewayRepeatHits = 0
 
-  // 开发模式把每轮发给模型的原始 messages / 回复落盘，方便排查 agent 行为
-  const ioSafeMessages = (list: any[]) => list.map((item) => {
-    const body = typeof item?.content === 'string' ? item.content : JSON.stringify(item?.content ?? '')
-    const cut = String(body || '')
-      .replace(/data:image\/[A-Za-z0-9+/=;,._-]+/g, (s) => `[图 ${s.length}b]`)
-    return {
-      role: item?.role,
-      name: item?.name,
-      tool_calls: Array.isArray(item?.tool_calls)
-        ? item.tool_calls.map((tc: any) => ({ name: tc?.function?.name, args: String(tc?.function?.arguments || '').slice(0, 600) }))
-        : undefined,
-      content: cut.length > 4000 ? `${cut.slice(0, 4000)}…(${cut.length})` : cut,
-    }
-  })
+  // A request may contain as-yet unregistered credentials. Log metadata only.
   const logModelIo = (entry: Record<string, unknown>) => {
     try {
-      logAgentDebug('model-io', { label: prompt.slice(0, 60), model: runtimeModelId, ...entry })
+      logAgentDebug('model-io', { model: runtimeModelId, ...entry })
     } catch { /* 日志失败不影响主流程 */ }
   }
 
@@ -594,6 +575,7 @@ export async function runTextModel(
       onDelta?.('')
       const opening = round === 0 && options?.compactBrowserContext ? await options.openingObservation?.() : undefined
       throwIfStopped()
+      openingIsCurrent = opening?.current
       const removedContext = await applyLiveContext(input.messages, options?.liveContext)
       if (removedContext >= 0 && removedContext < transcriptFrom) transcriptFrom--
       if (options?.liveTools) {
@@ -603,19 +585,24 @@ export async function runTextModel(
           toolsSnapshot = nextTools
         }
       }
-      if (opening?.current() && toolRegistry(input.tools).has(opening.name)) {
+      if (opening) {
+        checkOpening()
+        if (!toolRegistry(input.tools).has(opening.name)) throw new Error('当前模型无法读取附加的网页。')
         const { name } = opening
         input.messages.push(
           { role: 'assistant', content: '', tool_calls: [{ id: opening.id, type: 'function', function: { name, arguments: '{}' } }] },
           { role: 'tool', name, tool_call_id: opening.id, content: opening.result },
         )
+        // Keep the attachment available to subsequent rounds of this request,
+        // but exclude its synthetic call/result pair from durable transcripts.
+        transcriptFrom = input.messages.length
         review?.observe(name, opening.result)
       }
       input.messages = await redactMessages(input.messages)
       options?.onEvent?.({ type: 'round_start' })
       const { request: requestInput, raw: rawEstimate, tokens } = await maintainContext()
       const requestTools = options?.validateTools ? toolRegistry(requestInput.tools || []) : undefined
-      logModelIo({ kind: 'model_request', round, messages: ioSafeMessages(requestInput.messages) })
+      logModelIo({ kind: 'model_request', round, messageCount: requestInput.messages.length })
       requestTokens = tokens
       reportRequest()
       let result: any
@@ -624,20 +611,21 @@ export async function runTextModel(
       const requestModel = async () => {
         for (;;) {
           requestReturnedResponse = false
+          httpFailure = undefined
           requestStartedAt = performance.now()
           try {
+            checkOpening()
             const response = await processModel(requestInput, config, tauriFetch, abortController.signal)
             // 无论首次请求还是断流后重连，都不能把透传的 HTTP 错误当成模型答复。
-            if (typeof response?.status === 'number' && response.status >= 400 && response.status <= 599) {
-              throw new Error(`模型请求失败（HTTP ${response.status}），请稍后重试。`)
-            }
+            const status = httpFailure ?? failureStatus(response)
+            if (status) throw new ModelHttpError(status)
             return response
           } catch (error) {
             // Some gateways return JSON or buffer the body before exposing a
             // stream. Retry body-read failures too, but never multiply the
             // fetch connection retries after no response was received.
             if (!requestReturnedResponse || retriesUsed >= retryLimit
-              || !isRetryableNetworkError(error, abortController.signal.aborted)) throw error
+              || !isRetryableNetworkError(error, abortController.signal.aborted)) throw providerError(error)
             await waitForRetry()
           }
         }
@@ -646,17 +634,13 @@ export async function runTextModel(
         result = await requestModel()
       } catch (error) {
         if (error instanceof Error && error.name === 'ModelRefusalError') throw error
+        // Context repair is only applicable to invalid or oversized requests.
+        const status = failureStatus(error)
+        if (status && ![400, 413, 422].includes(status)) throw error
         if (!overflowRecovered && !options?.contextSummaryOnly && (options?.executeTool || options?.compactBrowserContext) && isContextOverflow(error)) {
           reportResponseEnd()
           overflowRecovered = true
           await maintainContext(true)
-          continue
-        }
-        if (isRepetitiveToolError(error) && gatewayRepeatHits < 2) {
-          reportResponseEnd()
-          gatewayRepeatHits += 1
-          input.tools = toolsSnapshot
-          nudgeRepeat()
           continue
         }
         if (error instanceof Error && error.name === 'ModelOutputLimitError' && 'providerReasoning' in error
@@ -667,6 +651,7 @@ export async function runTextModel(
 
       const checkedStream = review?.active ? review.stream() : undefined
       let toolCalls: any[] = []
+      const registering = () => toolCalls.some(tc => tc.function?.name === REGISTER_CREDENTIALS)
       let toolPendingSent = false
       let roundUsage: Record<string, unknown> | undefined
       let reasoning = ''
@@ -704,10 +689,12 @@ export async function runTextModel(
               }
               if (chunk?.content) {
                 fullResponse += chunk.content
-                if (!checkedStream) publishText()
-                else if (chunk.content.includes('\n')) {
-                  const checked = checkedStream(fullResponse)
-                  if (checked) publishText(checked)
+                if (!registering()) {
+                  if (!checkedStream) publishText()
+                  else if (chunk.content.includes('\n')) {
+                    const checked = checkedStream(fullResponse)
+                    if (checked) publishText(checked)
+                  }
                 }
                 armTimeout()
               }
@@ -721,7 +708,7 @@ export async function runTextModel(
             const response = collectContent(result)
             if (response) {
               fullResponse = response
-              if (!review?.active) publishText()
+              if (!review?.active && !registering()) publishText()
             }
           }
           break
@@ -731,10 +718,10 @@ export async function runTextModel(
           // Retry only transport failures before visible text, never truncated
           // JSON, provider filtering, cancellation or an already shown answer.
           reportRoundUsage()
-          if (!streamed || fullResponse.trim() || retriesUsed >= retryLimit
+          if (!streamed || httpFailure || fullResponse.trim() || retriesUsed >= retryLimit
             || !isRetryableNetworkError(error, abortController.signal.aborted)) {
-            await reportReasoning(reasoning, reasoningDurationMs)
-            throw error
+            if (!registering()) await reportReasoning(reasoning, reasoningDurationMs)
+            throw providerError(error)
           }
           toolCalls = []; toolPendingSent = false; roundUsage = undefined
           fullResponse = ''; reasoning = ''; thinkingBlocks = []
@@ -755,18 +742,18 @@ export async function runTextModel(
       if (review?.active) {
         fullResponse = review.check(fullResponse)
         for (const { function: fn } of toolCalls) {
-          if (fn?.name && typeof fn.arguments === 'string') fn.arguments = review.checkArguments(fn.name, fn.arguments)
+          if (fn?.name && fn.name !== REGISTER_CREDENTIALS && typeof fn.arguments === 'string') fn.arguments = review.checkArguments(fn.name, fn.arguments)
         }
-        if (fullResponse) publishText()
+        if (fullResponse && !registering()) publishText()
       }
-      await reportReasoning(reasoning, reasoningDurationMs)
+      if (!registering()) await reportReasoning(reasoning, reasoningDurationMs)
       const replayState = { ...(reasoning ? { reasoning_content: reasoning } : {}), ...(thinkingBlocks.length ? { thinking_blocks: thinkingBlocks } : {}) }
       logModelIo({
         kind: 'model_response',
         round,
         usage: roundUsage,
-        text: fullResponse.slice(0, 4000),
-        toolCalls: toolCalls.map((tc) => ({ name: tc?.function?.name, args: String(tc?.function?.arguments || '').slice(0, 600) })),
+        textLength: fullResponse.length,
+        toolCalls: toolCalls.map(tc => tc.function?.name),
       })
       if (toolCalls.length && options?.executeTool) {
         const fresh = toolPolicy.prepare(toolCalls)
@@ -802,16 +789,22 @@ export async function runTextModel(
         return spoken
       }
 
-      for (const tc of toolCalls) tc.id = toolStepIds.allocate(tc.id)
+      for (const tc of toolCalls) {
+        if (tc.function?.name === REGISTER_CREDENTIALS) options.pendingCredentials?.stage(tc.function.arguments)
+        tc.id = toolStepIds.allocate(tc.id)
+      }
       input.messages.push({
         role: 'assistant',
         content: fullResponse || '',
-        tool_calls: toolCalls,
+        tool_calls: toolCalls.map(tc => tc.function?.name === REGISTER_CREDENTIALS
+          ? { id: tc.id, type: 'function', function: { name: REGISTER_CREDENTIALS, arguments: '{}' } } : tc),
         ...replayState,
       })
 
-      const lockTail = new Map<string, Promise<void>>()
+      const lockTail = new Map<string, Promise<unknown>>()
       const batch = toolPolicy.batch(toolCalls.map(tc => tc.function?.name || ''))
+      // Registration is ordered first and serialized by toolPolicy. A failed
+      // registration must stop later calls before validation, events or dispatch.
       const toolJobs = toolCalls.map((tc, index) => {
         const call: ModelToolCall = {
           id: String(tc.id),
@@ -821,13 +814,18 @@ export async function runTextModel(
         const run = async () => {
           throwIfStopped()
           // Registering a running step first would invalidate the preceding finish receipt.
-          const skipped = options.skipTool?.(call)
-          if (skipped !== undefined) return { index, call, toolResult: skipped, toolImages: [], skipped: true }
+          const sensitive = call.name === REGISTER_CREDENTIALS
+          const visible = visibleToolCall(call)
+          const skipped = options.skipTool?.(visible)
+          if (skipped !== undefined) {
+            if (sensitive) throw new Error(registrationFailure)
+            return { index, call: visible, toolResult: skipped, toolImages: [], skipped: true }
+          }
           options.onEvent?.({
             type: 'tool_start',
             id: call.id,
             name: call.name,
-            arguments: redactObject(call.arguments),
+            arguments: redactObject(visible.arguments),
           })
           let toolResult = ''
           let toolError: string | undefined
@@ -843,13 +841,15 @@ export async function runTextModel(
               options.onEvent?.({ type: 'tool_rejected', name: call.name })
               throw new Error(invalid)
             }
-            const raw = await batch.execute(call, () => options.executeTool!({ ...call, arguments: redactObject(call.arguments) }))
+            const dispatch = sensitive ? call : { ...call, arguments: redactObject(call.arguments) }
+            const raw = await batch.execute(dispatch, () => options.executeTool!(dispatch))
+            if (sensitive && !registrationSucceeded(call, raw)) throw new Error(registrationFailure)
             const taken = takeToolImages(raw)
             toolResult = taken.text
             toolImages = taken.images
           } catch (error) {
             if (options?.signal?.aborted || isModelStopped(error)) throw error
-            toolError = error instanceof Error ? error.message : String(error)
+            toolError = sensitive ? registrationFailure : error instanceof Error ? error.message : String(error)
             toolResult = `Error: ${toolError}`
           }
           throwIfStopped()
@@ -860,18 +860,21 @@ export async function runTextModel(
             result: toolResult,
             error: toolError,
           })
+          if (sensitive && toolError) throw new Error(registrationFailure)
           armTimeout()
-          return { index, call, toolResult, toolImages, skipped: false }
+          return { index, call: visible, toolResult, toolImages, skipped: false }
         }
         const lock = batch.lockFor(call.name)
         if (!lock) return run()
         const prev = lockTail.get(lock) || Promise.resolve()
-        const curr = prev.then(run, run)
-        lockTail.set(lock, curr.then(() => undefined, () => undefined))
+        const curr = prev.then(run)
+        lockTail.set(lock, curr)
         return curr
       })
       const finished = await Promise.all(toolJobs)
+      options.pendingCredentials?.clear()
       batch.finish()
+      if (registering()) await reportReasoning(reasoning, reasoningDurationMs)
       input.messages = await redactMessages(input.messages)
       fullResponse = redactText(fullResponse)
       const visionOk = modelHasVision(model)
@@ -923,7 +926,7 @@ export async function runTextModel(
       const reason = await redactNative(redactText(error.message)).catch(() => '')
       throw Object.assign(new Error(reason ? '模型拒绝了本次请求。' + reason : '模型拒绝了本次请求。'), { name: error.name })
     }
-    logModelIo({ kind: 'model_error', error: error instanceof Error ? error.message : String(error) })
+    logModelIo({ kind: 'model_error', error: error instanceof Error ? error.name : 'Error' })
     throw formatRunnerError(error)
   } finally {
     stopPause?.()

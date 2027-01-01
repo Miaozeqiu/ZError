@@ -163,6 +163,8 @@ it('将原生身份只保存在内部，禁止明文、重定向定位或普通�
     expect(await act('browser_click', { ref: refs.login_ref, click_count: 2 })).toMatchObject({ dispatched: false })
     expect(callProtocol).not.toHaveBeenCalled()
     const secret_ref = '{{secret:site/auth.example.org/account}}'
+    expect(await act('browser_type', { ref: refs.account_ref, secret_ref: '{{secret:site/auth.example.org/password}}' }))
+      .toMatchObject({ ok: false, dispatched: false })
     const receipt = await act('browser_type', { ref: refs.account_ref, secret_ref })
     expect(receipt.hint).toContain(refs.password_ref)
     expect(JSON.stringify(receipt)).not.toContain(secret_ref)

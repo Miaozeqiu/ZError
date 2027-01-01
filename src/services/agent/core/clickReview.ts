@@ -1,5 +1,6 @@
 import { ACTION_SNAPSHOT_HINT, cachedPageSnap, clipSnapshot, type CachedPageSnap } from '../../browser/engine/pageSnap'
 import { disclosureDocuments, linkDestinations, viewSwitches, type PageRef } from '../../browser/engine/refs'
+import { freshObservation } from './run'
 
 type Fields = Record<string, unknown>
 export type BrowserReadScope = (id: string) => { url: string; revision: number }
@@ -19,8 +20,7 @@ export function singleClickRef(args: Fields) {
 const usable = (page: CachedPageSnap | null): page is CachedPageSnap => {
   if (!page || !/^https?:\/\//i.test(page.url) || !page.snapshot || page.busy || page.sensitive
     || page.captcha || page.protectedSnapshot || page.httpStatus === 403) return false
-  const age = Date.now() - page.at
-  return age >= 0 && age <= 120_000
+  return freshObservation(page.at)
 }
 
 const native = (ref: PageRef, expanded: boolean) => ref.role === 'button' && !ref.disabled && ref.expanded === expanded

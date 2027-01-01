@@ -34,6 +34,20 @@ describe('compiled provider contracts', () => {
     expect(actualBody).toEqual(oldBody)
     expect(actualBody[protocol === 'openai-response' ? 'max_output_tokens' : 'max_tokens']).toBe(config.maxTokens)
   })
+  it.each(['builtin', 'preset'])('only changes usage options on explicit unsupported-field evidence (%s)', async mode => {
+    const adapter = mode === 'builtin' ? createBuiltinProvider(model('openai-chat'), {})!
+      : new Function(buildPresetProcessModelJsCode({ protocol: 'openai-chat', modelId: 'demo' }) + '; return processModel')()
+    const invoke = (fetch: typeof globalThis.fetch) => adapter({ ...input, stream: true }, { ...config, includeUsage: true }, fetch, new AbortController().signal)
+    const fail = vi.fn(async () => Response.json({ error: { code: 'invalid_parameter', param: 'messages', message: 'content contains stream_options' } }, { status: 400 }))
+    await expect(invoke(fail)).rejects.toMatchObject({ status: 400, code: 'invalid_parameter', param: 'messages' })
+    expect(fail).toHaveBeenCalledOnce()
+    const retry = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { param: 'stream_options.include_usage', code: 'unsupported_parameter', message: '此功能不可用' } }, { status: 422 }))
+      .mockResolvedValueOnce(sse('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n'))
+    expect((await collect(await invoke(retry)))[0].content).toBe('OK')
+    expect(retry).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(retry.mock.calls[1][1].body).stream_options).toBeUndefined()
+  })
   it('requests streaming usage only when enabled and retries explicit unsupported-field errors once', async () => {
     const bodies: any[] = []
     const fetch = vi.fn(async (_, init) => {

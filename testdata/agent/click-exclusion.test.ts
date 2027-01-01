@@ -10,6 +10,12 @@ it.each([
   ['只看状态，不用替我领取。', '立即领取', '领取详情'],
   ['不要点“归档”按钮', '归档', '查看归档'],
   ['别提交，先帮我看内容', '确认提交', '提交记录'],
+  ['先不要提交', '提交', '查看提交记录'],
+  ['先不要点击提交', '确认提交', '提交记录'],
+  ['做完先别交', '提交', '暂存'],
+  ['先别交卷', '提交', '查看试卷'],
+  ['先别交', '确认提交作业', '查看提交记录'],
+  ['不要点“提交”', '提交', '提交答案'],
   ['帮我看看，禁止报名或缴费', '一键缴费', '缴费说明'],
   ['不要点击「移至冷藏间」，查看另一项', '移至冷藏间', '查看另一项'],
   ['先只看不提交', '提交', '继续查看'],
@@ -26,9 +32,17 @@ it('区分提问、显式改口和简单继续，不把控件文字拼接成匹�
   expect(clickExclusion('能不能替我登记？')?.('登记')).not.toBe(true)
   expect(clickExclusion('要不要报名？')?.('报名')).not.toBe(true)
   expect(clickExclusion('不用帮我报名。\n继续，快一点')?.('报名')).toBe(true)
-  expect(clickExclusion('不要提交。\n现在允许提交')?.('提交')).not.toBe(true)
-  expect(clickExclusion('不要提交。\n现在可以提交？')?.('提交')).toBe(true)
-  expect(clickExclusion('不要提交。\n现在可以提交了。')?.('提交')).not.toBe(true)
+  const correct = (content: string) => clickExclusion([{ content: '不要提交。' }, { content }])?.('提交')
+  expect(correct('现在允许提交')).not.toBe(true)
+  expect(correct('现在可以提交？')).toBe(true)
+  expect(correct('现在可以提交了。')).not.toBe(true)
+  expect(correct('翻译下面这句\n现在可以提交了。')).toBe(true)
+  expect(correct('页面提示“现在，可以提交。”')).toBe(true)
+  expect(clickExclusion('不要提交。\n现在允许提交')?.('提交')).toBe(true)
+  expect(clickExclusion('不要提交，也不要点击“提交”')?.('提交答案')).toBe(true)
+  const selective = clickExclusion([{ content: '别提交，也别保存' }, { content: '我允许保存' }])
+  expect(selective?.('提交')).toBe(true)
+  expect(selective?.('保存')).toBe(false)
   expect(clickExclusion('只看状态，需不需要领取？')?.('领取')).not.toBe(true)
   expect(clickExclusion('别提交。\n可以查看提交记录')?.('提交')).toBe(true)
   expect(clickExclusion('不要点“.*”')?.('发布')).not.toBe(true)

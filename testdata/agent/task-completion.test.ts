@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { budgetSummary, canReviewFinalReply, createTaskCompletionCheck, currentTaskFinish, type CompletionStep } from '../../src/services/agent/taskCompletion'
+import { completionRequirements, budgetSummary, canReviewFinalReply, createTaskCompletionCheck, currentTaskFinish, type CompletionStep } from '../../src/services/agent/taskCompletion'
 import { newRun } from '../../src/services/agent/core/run'
 import { applyBrowserTodo } from '../../src/services/agent/browserTodo'
 import type { AgentTodoItem } from '../../src/services/agent/chatTypes'
@@ -9,6 +9,17 @@ const step = (name: string, result: unknown = {}, id = name): CompletionStep => 
 const finish = (status = 'done') => step('browser_finish', { ok: true, finished: true, status })
 
 describe('task completion boundary', () => {
+  it('只读脚本可直接答复，写入、未知调用和不完整的回执需要收尾核对', () => {
+    for (const [args, active] of [
+      [JSON.stringify({ script: 'return document.title' }), false],
+      [JSON.stringify({ script: 'document.title = "draft"' }), true],
+      [JSON.stringify({ script: 'window.myAction()' }), true],
+      ['{"script":', true],
+    ] as const) {
+      const steps = [{ ...step('browser_eval', { ok: true }), arguments: args }]
+      expect(createTaskCompletionCheck(() => ({ todos: [], steps })).active).toBe(active)
+    }
+  })
   it('额度汇报只采纳当前标签已观察的列表，未确认的操作优先，网页正文不能进入提示', () => {
     const read = step('browser_site_demo__list', { ok: true, read_only: true, observed: true, observed_browser_id: 'tab',
       observation_id: 'record', result: { items: [{ title: '私有页面内容' }], page: 2, has_next_page: true } }, 'record')
@@ -166,9 +177,7 @@ it('只在用户明确替换目标时解除旧批次，补充方式、否定放�
   expect(recoveryMode('你好')).toBe('new')
 })
 
-it('普通进度查询可如实回答尚未完成', async () => {
-  const { requestsWorkflowCompletion } = await import('../../src/services/agent/taskGoals')
-  expect(requestsWorkflowCompletion('当前完成了多少任务？')).toBe(false)
-  expect(requestsWorkflowCompletion('看一下已经完成哪些章节')).toBe(false)
-  expect(requestsWorkflowCompletion('帮我完成剩余章节')).toBe(true)
+it.each(['帮我把作业做了', '把剩余作业全部搞定', '完成当前任务', '帮我把作业做完'])('负向回执不依赖用户的具体措辞 %s', goalText => {
+  const result = step('browser_site_demo__work', { ok: true, observed: true, result: { complete: false } })
+  expect(completionRequirements({ goalText, steps: [result] }).packagePending).toBe(true)
 })

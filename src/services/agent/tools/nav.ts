@@ -39,7 +39,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
     callProtocol,
     graphNodeId,
     siteGraphNodeForUrl,
-    browserTaskIntent,
     navigateBrowserView,
     evalBrowserView,
     pageHostMatches,
@@ -222,7 +221,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
         })
       }
       emptyPageSnaps.delete(browserId)
-      const wantHw = graphNodeId(graphUrl) === 'course' && browserTaskIntent(sessionId) === 'homework'
       const preferred = page.preferredFrame
       const frameHint = preferred?.url
         ? `优先看 preferredFrame（${preferred.url}）里的内容；顶层壳常只有导航。`
@@ -238,7 +236,6 @@ export const handleNavTools = async (ctx: Record<string, any>): Promise<string |
           page.busy && !page.captcha && !page.protectedSnapshot && !page.denied && !(page.httpStatus >= 400)
             ? '已等待正文，页面仍在加载，不能据此判空或确认完成。不要重放操作或连续读页。可用 browser_screenshot 核对可见入口，仍无正文就说明限制。' : undefined,
           navigation.isShell(nodeId, graphUrl) ? navigation.shellHint : undefined,
-          wantHw ? navigation.homeworkHint : undefined,
           frameHint,
           page.protectedSnapshot ? '当前是脱敏登录快照。可以按最新 ref 点击控件，输入框内容仅显示填写状态。' : undefined,
           page.framesCapped ? '子 frame 已到上限。要某句文案用 browser_find。' : undefined,

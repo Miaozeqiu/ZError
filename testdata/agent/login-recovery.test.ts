@@ -33,6 +33,16 @@ it('只用当前标签提交后的同站观察确认 pending，明确失败、�
   expect(completionRequirements({ ...state(page()), prior: [login()] }).unresolved).toBeUndefined()
 })
 
+it('退出指令不能抹掉登录失败，其他标签或错误的观察编号也不能清除待办', () => {
+  const failed = login({ loggedIn: false, challenge: true })
+  const verified = login({ loggedIn: true })
+  const check = (...steps: CompletionStep[]) => completionRequirements({ ...state(failed, ...steps), goalText: '先登录再退出登录' })
+  expect(check().unresolved).toBe('blocked')
+  expect(check({ ...verified, receipt: { ...verified.receipt, observed_browser_id: 'other' } }).unresolved).toBe('blocked')
+  expect(check({ ...verified, receipt: { ...verified.receipt, observation_id: 'other' } }).unresolved).toBe('blocked')
+  expect(check(verified).unresolved).toBeUndefined()
+})
+
 it('登录待定时阻止重复申请、填密和登录，允许独立的网站工具和新确认的登录表单', () => {
   expect(pendingActionContext(state(login()))?.loginHint).toContain('browser_get_page')
   for (const name of ['browser_request_credentials', 'browser_type', login().name]) {
@@ -47,9 +57,11 @@ it('登录待定时阻止重复申请、填密和登录，允许独立的网站�
 it('只采信清晰的顶层登录标记，不把公共导航、访客、正文或子框架当成登录', () => {
   const account = '- heading "账号：示例" [ref=e1]\n- menuitem "课程菜单项" [ref=e2]'
   expect(observeAccountPage(account, true)).toBe('signed_in')
+  expect(observeAccountPage(account + '\n- textbox "验证码"', true, true)).toBeUndefined()
+  expect(observeAccountPage(account + '\n- searchbox "搜索验证码"', true, false)).toBe('signed_in')
   expect(observeAccountPage('- button "退出登录"', true)).toBe('signed_in')
   for (const snapshot of ['- link "个人中心"', '- text "退出登录"', '  - button "退出登录"',
-    account.replace('示例', '游客'), account + '\n- button "登录"', account + '\n- textbox "验证码"',
+    account.replace('示例', '游客'), account + '\n- button "登录"',
     '- link "退出登录" [hidden]', '- link "退出登录"\n- status "未登录"']) {
     expect(observeAccountPage(snapshot, true)).not.toBe('signed_in')
   }

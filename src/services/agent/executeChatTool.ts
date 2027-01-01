@@ -1,4 +1,5 @@
 import { fileImportToolHandlers } from './toolHandlers/fileImport'
+import { ImportResultUnavailableError } from './questionImport'
 import { synthesizeSpeech } from './toolHandlers/speech'
 import { SUBAGENTS_ENABLED, SUBAGENT_DISABLED_HINT } from './subagent/enabled'
 import { protectCredentials } from './credentialTools'
@@ -6,13 +7,13 @@ import { redactObject } from '../security/secretRedaction'
 /** 对话工具分发。刷课走 browserTools，校园/题库/练习走 toolHandlers。 */
 import { isModelStopped, type ModelToolCall } from '../model/runner'
 import { executeBrowserTool } from './browserTools'
-import { applyBrowserTodo, noteToolRoundForTodo } from './browserTodo'
+import { applyBrowserTodo } from './browserTodo'
 import { campusToolHandlers } from './toolHandlers/campus'
 import { folderToolHandlers } from './toolHandlers/folder'
 import { quizToolHandlers } from './toolHandlers/quiz'
 import { studyToolHandlers } from './toolHandlers/study'
 import { searchToolHandlers } from './toolHandlers/search'
-import { parseToolArgs } from './toolArgs'
+import { parseToolArgs, parseToolObject } from './toolArgs'
 import type { ChatToolContext, ChatToolHandler } from './toolContext'
 import { isWebsiteRuntimeToolName } from './websiteRuntime/protocol'
 import { getAgentPolicy } from './agentPolicy'
@@ -20,14 +21,12 @@ import { campusWriteDenial } from './campusPolicy'
 import { requestAgentApproval } from './agentApproval'
 import { noteFailAttempt, shouldBlockRepeatFail } from './failGate'
 import { loginRetryHint, priorActionReceipts } from './taskCompletion'
-import { accountControl, hasLogoutControl, observeAccountPage, webOrigin } from './logoutObservation'
-import { logoutGoal, taskGoalText } from './taskGoals'
+import { accountControl, observeAccountPage, webOrigin } from './logoutObservation'
+import { goalTextFrom, taskGoalMessages } from './taskGoals'
 import { clickExclusion, excludedControls } from './clickExclusion'
-import { stepReceipt } from './core/receipt'
 import { listCachedPageRefs } from '../browser/engine/refs'
 import { cachedPageSnap } from '../browser/engine/pageSnap'
 import { collectFinishEvidence, judgeFinish } from './finishGate'
-import { intentFromTodoItems, setBrowserTaskIntent } from './browserTask'
 import { withBrowserAutomation } from '../browser/control'
 import { reviewSiteLearning, siteSkillReadIndex } from './siteLearningReview'
 import { websitePrimaryHost } from './websiteIdentity'
@@ -114,7 +113,11 @@ export const executeChatTool = async (input: {
   }
   const denied = campusWriteDenial(call.name)
   if (denied) return JSON.stringify({ ok: false, denied: true, error: denied })
-  const args = parseToolArgs(call.arguments)
+  const args = parseToolObject(call.arguments || '{}')
+  if (!args) return JSON.stringify({
+    ok: false, reason: 'invalid_arguments', dispatched: false,
+    error: '工具参数不是合法 JSON 对象，本次调用未执行。请按工具定义修正。',
+  })
   if (call.name === 'install_website_repository') {
     const { installWebsiteRepositoryTool } = await import('./websiteInstallTool')
     return installWebsiteRepositoryTool(args, ctx)
@@ -170,7 +173,7 @@ export const executeChatTool = async (input: {
     const { executeWebsiteHostTool } = await import('./websiteRuntime/hostTools')
     if (call.name === 'browser_package_act' && args.action === 'click') {
       const { liveSession } = await import('./chatStore')
-      const goal = taskGoalText(liveSession(ctx.parentSessionId || ctx.sessionId)?.messages || [], ctx.parentAssistantId || ctx.assistantId)
+      const goal = taskGoalMessages(liveSession(ctx.parentSessionId || ctx.sessionId)?.messages || [], ctx.parentAssistantId || ctx.assistantId)
       return executeWebsiteHostTool(call.name, args, ctx, browserId, clickExclusion(goal))
     }
     return executeWebsiteHostTool(call.name, args, ctx, browserId)
@@ -355,13 +358,7 @@ export const executeChatTool = async (input: {
   if (browserId && call.name === 'browser_todo') {
     const current = ctx.getTodos?.() || []
     const result = applyBrowserTodo(current, args)
-    if (result.ok) {
-      ctx.setTodos?.(result.todos)
-      if (String(args.action || '') === 'set') {
-        setBrowserTaskIntent(ctx.parentSessionId || ctx.sessionId, intentFromTodoItems(result.todos.map((item) => item.text)))
-      }
-    }
-    noteToolRoundForTodo(ctx.parentSessionId || ctx.sessionId, true, true)
+    if (result.ok) ctx.setTodos?.(result.todos)
     return JSON.stringify(result)
   }
 
@@ -384,22 +381,19 @@ export const executeChatTool = async (input: {
       const session = liveSession(ctx.sessionId)
       const current = session?.messages.find(message => message.id === ctx.assistantId)
       const currentSteps = current?.steps || []
-      const goalText = taskGoalText(session?.messages || [], ctx.assistantId)
+      const inputs = taskGoalMessages(session?.messages || [], ctx.assistantId)
+      const goalText = goalTextFrom(inputs)
       const excluded = clickExclusion(ctx.parentSessionId && ctx.parentAssistantId
-        ? taskGoalText(liveSession(ctx.parentSessionId)?.messages || [], ctx.parentAssistantId) : goalText)
-      const logout = logoutGoal(goalText)
-      noteToolRoundForTodo(
-        gateSession,
-        Boolean((ctx.getTodos?.() || []).length),
-        call.name === 'browser_todo',
-      )
+        ? taskGoalMessages(liveSession(ctx.parentSessionId)?.messages || [], ctx.parentAssistantId) : inputs)
       if (call.name === 'browser_finish') {
         const evidence = await collectFinishEvidence(browserId, gateSession, {
           todos: ctx.getTodos?.() || [],
           role: ctx.role || 'parent',
           steps: currentSteps,
           prior: priorActionReceipts(session, ctx.assistantId),
-          completion: args.completion,
+          observationId: args.observation_id ?? (args.completion && typeof args.completion === 'object'
+            && 'observation_id' in args.completion ? args.completion.observation_id : undefined),
+          reportOnly: args.report_only === true,
           goalText,
         })
         const judged = judgeFinish(String(args.status || ''), String(args.summary || ''), evidence)
@@ -415,6 +409,7 @@ export const executeChatTool = async (input: {
           stopWatchFor(browserId)
         }
         return JSON.stringify({ ok: true, finished: judged.status !== 'watching', status: judged.status, summary: judged.summary, learning,
+          ...(judged.status === 'done' && evidence.reportOnly && (evidence.progressRead || evidence.signedOutRead || evidence.accessRead) ? { report_only: true } : {}),
           ...(judged.status === 'watching' ? { awaitingVideo: true, taskComplete: false } : {}) })
       }
       const blocked = shouldBlockRepeatFail(gateSession, call.name, args)
@@ -423,19 +418,9 @@ export const executeChatTool = async (input: {
       }
       const click = call.name === 'browser_click' || call.name === 'browser_click_text'
       const hover = call.name === 'browser_hover'
-      const refs = logout && (click || hover) ? listCachedPageRefs(browserId) : []
+      const refs = click || hover ? listCachedPageRefs(browserId) : []
       const control = refs.length ? accountControl(call.name, args, refs) : undefined
       const origin = control ? webOrigin(cachedPageSnap(browserId)?.url) : ''
-      if (click && control?.menu && !control.logout && !hasLogoutControl(refs)
-        && !currentSteps.some(step => {
-          const hit = stepReceipt(step).accountAction
-          return step.name === 'browser_hover' && step.status === 'done' && hit?.kind === 'account_hover'
-            && hit.browserId === browserId && hit.origin === origin && hit.locator === control.locator
-        })) {
-        return JSON.stringify({ ok: false, reason: 'verification_required', dispatched: false,
-          error: '先悬停账户入口，检查是否出现退出菜单。点击这个入口可能会跳转到个人资料。',
-          nextTool: 'browser_hover', ref: control.ref })
-      }
       const execute = () => executeBrowserTool({
         name: call.name,
         excluded,
@@ -463,9 +448,14 @@ export const executeChatTool = async (input: {
             raw = JSON.stringify(parsed)
           }
           const accountOrigin = webOrigin(parsed.url)
-          if (accountOrigin) raw = JSON.stringify({ ...parsed, accountOrigin, accountPage: observeAccountPage(parsed.snapshot, !logout) })
+          if (accountOrigin) {
+            const accountGoal = args.account_goal === 'logout' || args.account_goal === 'login_then_logout' ? args.account_goal : undefined
+            raw = JSON.stringify({ ...parsed, accountOrigin, accountGoal,
+              accountPage: observeAccountPage(parsed.snapshot, true, parsed.loginInput === true) })
+          }
         }
-        if (ok && origin && (hover && control?.menu || click && control?.logout && args.button !== 'right')) {
+        if (ok && origin && parsed.dispatched !== false && !parsed.denied && !parsed.resultUncertain
+          && (hover && control?.menu || click && control?.logout && (!args.button || args.button === 'left'))) {
           raw = JSON.stringify({ ...parsed, accountAction: hover
             ? { kind: 'account_hover', origin, browserId, locator: control?.locator }
             : { kind: 'logout', origin, browserId } })
@@ -505,5 +495,12 @@ export const executeChatTool = async (input: {
 
   const handler = CHAT_TOOL_HANDLERS[call.name]
   if (!handler) return JSON.stringify({ error: `未知动作 ${call.name}` })
-  return handler({ call, args, ctx })
+  try {
+    return await handler({ call, args, ctx })
+  } catch (error) {
+    if (call.name === 'save_questions' && error instanceof ImportResultUnavailableError) {
+      return JSON.stringify({ ok: false, dispatched: false, reason: 'unavailable_import', error: error.message })
+    }
+    throw error
+  }
 }

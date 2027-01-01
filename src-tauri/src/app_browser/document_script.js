@@ -32,7 +32,7 @@
   };
   const matches = Array.from(candidates).slice(0, 101);
   const visible = node => node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
-  const privateNode = node => node.type === 'password' || node.hasAttribute('data-zerror-private') || node.closest('[data-zerror-private]');
+  const privateNode = node => credentialField(node, 'snapshot');
   // A rich editor may be unreadable by the stricter plain-field API below.
   // Expose at most one bit, never the draft, markup or a child selector.
   // The absence of this flag is deliberately different from "empty".
@@ -290,7 +290,7 @@ SOFTWARE.
   }
   if (action === 'click') { node.click(); return { ok: true, dispatched: true }; }
   if (action === 'fill') {
-    if (!(node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node.isContentEditable) || privateNode(node)) {
+    if (!(node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node.isContentEditable) || credentialField(node)) {
       return { ok: false, reason: 'private_input', dispatched: false };
     }
     if (node.isContentEditable) {

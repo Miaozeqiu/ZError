@@ -388,6 +388,12 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     }
   }
   if (name === 'list_questions') {
+    const id = args?.question_id ?? extra?.question_id ?? extra?.id
+    if (Number.isSafeInteger(id) && id > 0) {
+      const target = '本地题目 #' + id
+      return { target, label: status === 'running' ? '正在查询' + target : status === 'failed' ? '查询' + target + '失败'
+        : extra?.found === false ? '在指定范围内未找到' + target : '查看了' + target }
+    }
     const folder = extra?.folderName || args?.folder_name || '文件夹'
     const count = extra?.count ?? extra?.questions?.length
     return {
@@ -629,13 +635,14 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
             : `写入了${target}到「${folder}」`,
     }
   }
-  if (name === 'get_question_server_config') {
+  if (name === 'get_question_server_config' || (name === 'question_server' && ['config', 'ocs_json'].includes(extra?.action || args?.action))) {
     return { label: status === 'running' ? '正在查看本机题库配置' : status === 'failed' ? '读取本机题库配置失败' : '查看了本机题库配置' }
   }
   if (name === 'question_server') {
     const action = extra?.action || args?.action
     const running = extra?.running ?? args?.running
     const verb = action === 'start' ? '启动' : action === 'stop' ? '停止' : '查询'
+    if (extra?.denied) return { label: '已取消' + verb + '本机题库服务' }
     return { label: status === 'running' ? '正在' + verb + '本机题库服务'
       : status === 'failed' ? verb + '本机题库服务失败'
         : typeof running !== 'boolean' ? '本机题库服务状态未知'

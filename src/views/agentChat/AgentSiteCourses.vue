@@ -1,7 +1,7 @@
 <template>
-  <section class="site-courses" aria-label="学习通课程">
+  <section class="site-courses" :aria-label="site + '课程'">
     <header>
-      <span>学习通 · 我学的课</span>
+      <span>{{ site }} · 我学的课</span>
       <button v-if="actions" type="button" title="点击或拖到输入框引用全部课程"
         @pointerdown.stop="actions.start($event, all)" @click.stop="actions.click($event, all)">
         <Icon icon="lucide:quote" width="13" aria-hidden="true" />引用全部
@@ -34,7 +34,8 @@ import AgentCourseCover from './AgentCourseCover.vue'
 
 const props = defineProps<{ courses: SiteCourse[] }>()
 const actions = inject(tableQuoteKey, null)
-const quote = (course: SiteCourse) => '学习通 · ' + course.title + (course.teacher ? '\n教师：' + course.teacher : '')
+const site = computed(() => props.courses[0]?.siteName || '网站')
+const quote = (course: SiteCourse) => course.siteName + ' · ' + course.title + (course.teacher ? '\n教师：' + course.teacher : '')
 const all = computed(() => props.courses.map(quote).join('\n\n'))
 </script>
 

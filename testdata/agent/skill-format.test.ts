@@ -97,7 +97,8 @@ metadata:
   it('validates every bundled root while retaining Chinese display names and tool dependencies', () => {
     const root = resolve('src/services/agent/skills/bundled')
     const ids = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && existsSync(resolve(root, entry.name, 'SKILL.md'))).map(entry => entry.name)
-    expect(ids).toHaveLength(8)
+    expect(ids.sort()).toEqual(['app-help', 'campus-bank', 'folder-admin', 'knowledge-graph',
+      'question-import', 'quiz-practice', 'site-graph', 'site-learn', 'skill-edit'])
     for (const id of ids) {
       const raw = readFileSync(resolve(root, id, 'SKILL.md'), 'utf8')
       expect(validateSkillMarkdown(raw, id), id).toEqual([])

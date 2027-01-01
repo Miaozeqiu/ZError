@@ -107,7 +107,7 @@ it('凭据、待核验操作和视频监控按进度提供后续工具，移除�
   expect(names(catalog.filter(tool => tool.function.name !== 'browser_watch'))).not.toContain('browser_watch')
 })
 
-it('已读普通页面后收起导航入口，明确请求或显式加载仍能使用', () => {
+it('已核实普通页面后折叠主页入口，保留发现路径和显式加载', () => {
   const home = 'browser_home_shortcuts'
   const url = 'https://timetable.example/info'
   const catalog = assembleAgentTools('')
@@ -116,10 +116,14 @@ it('已读普通页面后收起导航入口，明确请求或显式加载仍能�
   const session = { browserId: 'port', messages: [user, active] } as any
   const names = () => modelAgentTools(catalog, session, undefined, undefined, url).map(tool => tool.function.name)
   expect(names()).toContain(home)
-  active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ url, snapshot: '发船时间' }) })
+  const read = { kind: 'tool', id: 'read', name: 'browser_get_page', status: 'done',
+    result: JSON.stringify({ url, snapshot: '发船时间', observation_id: 'read', observed_browser_id: 'port', observed_at: Date.now() }) }
+  active.steps.push({ ...read, id: 'different' })
+  expect(names()).toContain(home)
+  active.steps.push(read)
   expect(names()).not.toContain(home)
   const menu = modelAgentTools(catalog, session, undefined, undefined, url).find(t => t.function.name === LOAD_AGENT_TOOLS)
-  expect(menu?.function.description).not.toContain(home)
+  expect(menu?.function.description).toContain(home)
   active.steps.push({ kind: 'tool', name: 'browser_get_page', status: 'done', result: JSON.stringify({ ok: false, url, snapshot: '上次快照' }) })
   expect(names()).toContain(home)
   active.steps.pop()
@@ -127,13 +131,13 @@ it('已读普通页面后收起导航入口，明确请求或显式加载仍能�
   expect(names()).toContain(home)
   active.steps.pop()
   user.content = '从导航快捷入口里找下一个站点'
-  expect(names()).toContain(home)
+  expect(names()).not.toContain(home)
   user.content = '周末几点开船？'
   active.steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: loadAgentTools(catalog, [home]) })
   expect(names()).toContain(home)
 })
 
-it('只有本页已核实的只读正文会收起跨站工具，缺项仍能在页面内继续查', () => {
+it('可靠的同页展开和读取回执只改变查找提示，跨站和搜索能力仍可用', () => {
   const url = 'https://desk.example/notice'
   const catalog = availableAgentTools(assembleAgentTools(''), { enabled: true })
   const content = '只查看公告，几点开始？'
@@ -148,16 +152,18 @@ it('只有本页已核实的只读正文会收起跨站工具，缺项仍能在�
   const names = () => visible().map(tool => tool.function.name)
   const menu = () => visible().find(t => t.function.name === LOAD_AGENT_TOOLS)?.function.description
   expect(names()).toEqual(expect.arrayContaining(['browser_click', 'browser_find', 'browser_get_page', 'browser_scroll', 'browser_finish', LOAD_AGENT_TOOLS]))
-  expect(names()).not.toContain('browser_navigate')
-  expect(names()).not.toContain('web_search')
+  const findHint = () => visible().find(tool => tool.function.name === 'browser_find')?.function.description
+  expect(names()).toContain('browser_navigate')
+  expect(names()).toContain('web_search')
   expect(menu()).toContain('页面观察')
-  expect(menu()).not.toContain('网站经验')
+  expect(menu()).toContain('网站经验')
+  expect(findHint()).toContain('不重复查找')
   const again = { kind: 'tool', id: 'read', name: 'browser_get_page', status: 'done',
     result: JSON.stringify({ url, snapshot: '最新安排', observed_at: Date.now(), observed_browser_id: 'info', observation_id: 'read' }) }
   active.steps.push(again)
-  expect(menu()).not.toContain('网站经验')
+  expect(findHint()).toContain('不重复查找')
   active.steps.push({ ...again, id: 'changed', result: JSON.stringify({ url, snapshot: '加载中', busy: true }) })
-  expect(menu()).toContain('网站经验')
+  expect(findHint()).not.toContain('不重复查找')
   active.steps.splice(1)
   const loaded = loadAgentTools(catalog, ['browser_navigate', 'browser_site_graph'])
   active.steps.push({ kind: 'tool', name: LOAD_AGENT_TOOLS, status: 'done', result: loaded })
@@ -166,6 +172,7 @@ it('只有本页已核实的只读正文会收起跨站工具，缺项仍能在�
 
   for (const patch of [{ revealed: false }, { browserId: 'old' }, { at: Date.now() - 130_000 }, { call: 'wrong' }, { ref: 'e2' }]) {
     click.result = result({ ...proof, ...patch })
+    expect(findHint()).not.toContain('不重复查找')
     expect(names()).toContain('browser_navigate')
     expect(menu()).toContain('网站经验')
   }
@@ -177,12 +184,12 @@ it('只有本页已核实的只读正文会收起跨站工具，缺项仍能在�
   }
   user.content = content
   active.todos = [{ status: 'pending' }]
-  expect(names()).toContain('browser_navigate')
+  expect(findHint()).not.toContain('不重复查找')
   active.todos = []
   active.run.needsObservation = true
-  expect(names()).toContain('browser_navigate')
+  expect(findHint()).not.toContain('不重复查找')
   active.run = { operations: [{ state: 'uncertain' }] }
-  expect(names()).toContain('browser_navigate')
+  expect(findHint()).not.toContain('不重复查找')
 })
 
 it('只读查询仅剩用户排除的操作时聚焦本页，仍可读取缺项或打开未排除的详情', () => {
@@ -210,13 +217,14 @@ it('只读查询仅剩用户排除的操作时聚焦本页，仍可读取缺项�
     expect(directory()).toContain('仅凭文字')
     expect(directory()).not.toContain('页面操作')
     expect(names()).not.toContain('browser_click')
-    expect(names()).not.toContain('browser_navigate')
-    expect(names()).not.toContain('web_search')
+    expect(names()).toContain('browser_navigate')
+    expect(names()).toContain('web_search')
     first.content += '，再联网搜索'
     expect(names()).toContain('web_search')
     first.content = '只看文字，别提交'
     rememberPageSnap('list', { ...page, refs: [button, { ...button, id: 'e2', name: '查看详情' }] })
     expect(findHelp()).toBe(initial)
+    expect(findHelp()).toContain('不重复查找')
     expect(directory()).not.toContain('仅凭文字')
     expect(names()).toContain('browser_click')
     expect(names()).toContain('browser_navigate')
@@ -264,9 +272,11 @@ it('普通网页的现场提示聚焦当前页面的可见结果，保留写入�
   expect(plain).toContain('effect="accept_terms"')
   expect(plain).not.toMatch(/site-learn|read_agent_skill|references\/|课时|视频监控/)
   expect(browserWorkflowForTurn(tools, [{ name: 'browser_select_option', status: 'done' }], page)).toContain('effect="draft"')
-  for (const text of ['请记录这个操作流程', '登录这个站点', '检查网站经验', '播放并监控课程视频']) {
-    expect(browserWorkflowForTurn(tools, steps, { ...page, text }), text).toBe(browserWorkflowInstructions)
+  for (const action of ['browser_request_credentials', 'install_website_repository', 'browser_watch', 'browser_site_graph']) {
+    expect(browserWorkflowForTurn(tools, [...steps, { name: action }], page), action).toBe(browserWorkflowInstructions)
   }
+  expect(browserWorkflowForTurn(tools, [{ name: 'read_agent_skill', arguments: '{"skill_id":"site-learn"}' }], page)).toBe(browserWorkflowInstructions)
+  expect(browserWorkflowForTurn(tools, [{ name: 'read_agent_skill', arguments: '{"skill_id":"app-help"}' }], page)).toBe(plain)
   expect(browserWorkflowForTurn(tools, [{ name: 'browser_navigate', result: '{"website_experience":{"status":"failed"}}' }], page)).toBe(browserWorkflowInstructions)
   expect(browserWorkflowForTurn([{ function: { name: 'browser_site_demo__read' } }], [], page)).toBe(siteToolWorkflowInstructions)
   expect(browserWorkflowForTurn(tools, [], { ...page, url: 'https://i.chaoxing.com/base' })).toBe(browserWorkflowInstructions)
@@ -277,7 +287,9 @@ it('普通网页的现有同名候选交给用户消歧，不把安装经验当�
   const session = { browserId: 'owned-tab', messages: [
     { role: 'user', content: '打开导论' },
     { role: 'assistant', status: 'streaming', steps: [
-      { kind: 'tool', name: 'browser_get_page', status: 'done', result: '{"snapshot":"南校区 导论 北校区 导论"}' },
+      { kind: 'tool', id: 'catalog', name: 'browser_get_page', status: 'done', result: JSON.stringify({
+        url: 'https://catalog.example.org/list', observation_id: 'catalog', observed_at: Date.now(),
+        observed_browser_id: 'owned-tab', snapshot: '南校区 导论 北校区 导论' }) },
     ] },
   ] } as any
   const page = 'https://catalog.example.org/list'
@@ -285,7 +297,7 @@ it('普通网页的现有同名候选交给用户消歧，不把安装经验当�
   expect(names()).toContain('browser_click')
   expect(names()).toContain('browser_get_page')
   expect(names()).not.toContain('install_website_repository')
-  expect(names()).not.toContain('read_agent_skill')
+  expect(names()).toContain('read_agent_skill')
   expect(names()).not.toContain('read_agent_skill_file')
   expect(names()).toContain(LOAD_AGENT_TOOLS)
   const load = loadAgentTools(available, ['网站经验', '技能'])
@@ -308,17 +320,17 @@ it('按控件或按文字点击时都能区分暂存、最终提交和协议确�
   }
 })
 
-it('保存普通网页表单时按需发现技能，要求记住入口时直接提供读法', () => {
+it('普通网页首轮允许直接选择技能，不依赖用户要求的语言或措辞', () => {
   const available = assembleAgentTools('')
   const page = 'https://forms.example.org/card'
   const names = (content: string) => modelAgentTools(available, { browserId: 'owned-tab', messages: [] } as any,
     { content }, undefined, page).map(t => t.function.name)
   const save = names('修改卡片，保存一次后刷新核实。')
   expect(save).toEqual(expect.arrayContaining(['browser_click', 'browser_type', LOAD_AGENT_TOOLS]))
-  expect(save).not.toContain('read_agent_skill')
-  expect(save).not.toContain('read_agent_skill_file')
+  expect(save).toContain('read_agent_skill')
+  expect(save).toContain('read_agent_skill_file')
   for (const task of ['修改卡片并记住这个入口', '请记录操作步骤', '帮我更新网站经验', 'remember how to do this']) {
-    expect(names(task)).toEqual(expect.arrayContaining(['read_agent_skill', 'read_agent_skill_file']))
+    expect(names(task)).toEqual(save)
   }
 })
 
@@ -335,8 +347,8 @@ it('登录、明确安装、已知站点以及导航安装失败时仍可立即�
   expect(hasInstall('安装本站适配包', page)).toBe(true)
   expect(hasInstall('查我的课程', 'https://i.chaoxing.com/base')).toBe(true)
   expect(hasInstall('打开我的记录', page, 'error')).toBe(true)
-  expect(hasInstall('打开我的记录', page, 'unavailable')).toBe(false)
-  expect(hasInstall('打开我的记录', page)).toBe(false)
+  expect(hasInstall('打开我的记录', page, 'unavailable')).toBe(true)
+  expect(hasInstall('打开我的记录', page)).toBe(true)
 })
 
 it('已在网页中的登录任务首轮即可请求安装经验，而非等待用户明确要求安装', () => {
@@ -349,12 +361,20 @@ it('已在网页中的登录任务首轮即可请求安装经验，而非等待�
   expect(prompt).not.toContain('未安装时主动 install_website_repository')
 })
 
-it('本轮新建浏览器后立即提供普通输入、悬停、按键和等待，仍拒绝不存在或被移除的工具', () => {
+it('普通输入常驻，悬停、按键和等待按现场或显式加载提供，不按用户措辞猜测', () => {
   const available = assembleAgentTools('')
   const session = { messages: [] as any[], browserId: undefined as string | undefined }
   expect(modelAgentTools(available, session as any).some(tool => tool.function.name === 'browser_type')).toBe(false)
   session.messages.push({ role: 'user', content: '悬停后输入，按下回车再等待' })
   session.browserId = 'new-browser-in-this-turn'
+  const before = modelAgentTools(available, session as any)
+  const gestures = ['browser_hover', 'browser_press', 'browser_wait']
+  expect(before.map(tool => tool.function.name)).toContain('browser_type')
+  expect(before.some(tool => gestures.includes(tool.function.name))).toBe(false)
+  session.messages[0].content = 'Find a waiter at the welcome center, read the hovercraft details'
+  expect(modelAgentTools(available, session as any).some(tool => gestures.includes(tool.function.name))).toBe(false)
+  const receipt = loadAgentTools(available, gestures)
+  session.messages.push({ role: 'assistant', status: 'streaming', steps: [{ name: LOAD_AGENT_TOOLS, kind: 'tool', status: 'done', result: receipt }] })
   const tools = modelAgentTools(available, session as any)
   for (const [name, args] of [
     ['browser_type', { ref: 'e1', text: '合成搜索词' }],

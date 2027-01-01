@@ -385,6 +385,7 @@
                   :message="message.error"
                   @open-model="emit('open-model')"
                 />
+                <button v-if="resumeId === message.id" type="button" class="resume-task" @click="emit('resume', message.id)">继续任务</button>
               </div>
             </div>
             <div class="chat-thread-spacer" aria-hidden="true"></div>
@@ -419,6 +420,7 @@ import AgentImportTemplateOffer from '../../components/agent/AgentImportTemplate
 import AgentLoginForm from '../../components/agent/AgentLoginForm.vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../../services/agent/chatLogin'
 import { activeChat, activeChatId, activeModelRequests, parseMessageParts } from '../../services/agent/chat'
+import { resumableTurn } from '../../services/agent/taskGoals'
 import type { AgentChatMessage } from '../../services/agent/chat'
 import { themeState } from '../../composables/useTheme'
 
@@ -525,6 +527,7 @@ const emit = defineEmits<{
   'reveal-file': [filePath: string]
   quote: [text: string]
   ask: [text: string]
+  resume: [messageId: string]
   'open-model': []
   'hide-composer-menu': []
 }>()
@@ -575,7 +578,9 @@ const hasTurnFooter = (message: AgentChatMessage) => Boolean(
   || waitingForReply(message)
 )
 const siteCourses = computed(() => coursesByMessage(activeChat.value?.messages || []))
+const resumeId = computed(() => resumableTurn(activeChat.value?.messages || []))
 const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || [], hasTurnFooter)
+  .filter(({ message }) => !message.inputUnavailable)
   .map(({ message, timeline, receipt }) => ({
     message,
     receipt,
@@ -1827,6 +1832,23 @@ button:focus-visible .search-results-chevron {
 
 .write-more:hover {
   color: var(--color-success, #166534);
+}
+
+.resume-task {
+  display: block;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.resume-task:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--text-primary);
 }
 
 .chat-stopped {

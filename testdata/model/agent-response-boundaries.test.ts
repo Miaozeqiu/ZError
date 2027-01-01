@@ -39,6 +39,18 @@ beforeEach(() => {
   api.model.hasVision = false
 })
 
+describe('附加网页的请求边界', () => {
+  it('脱敏和预算估算期间页面失效，不向模型发出请求', async () => {
+    const current = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    const openingObservation = async () => ({ id: 'attached', name: 'browser_get_page', result: '{"snapshot":"fixture"}', current })
+    await expect(runTextModel('概括', undefined, {
+      compactBrowserContext: true, openingObservation, executeTool: vi.fn(),
+      tools: [{ type: 'function', function: { name: 'browser_get_page', description: '读取', parameters: { type: 'object', properties: {} } } }],
+    })).rejects.toThrow('附加的网页已变化')
+    expect(api.request).not.toHaveBeenCalled()
+  })
+})
+
 describe('模型无有效输出与拒绝', () => {
   it('动态状态恢复正常后移除旧提醒，同时保留完整的助手和工具记录', async () => {
     api.request.mockResolvedValueOnce(reply({ tool_calls: [call('browser_get_page', 'verify')] }))
