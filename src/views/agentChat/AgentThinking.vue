@@ -26,21 +26,23 @@ onUnmounted(() => window.clearTimeout(timer))
 }
 
 /* 只改变四个字的亮度，长对话和工具内容不参与重绘。 */
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .agent-thinking {
-    color: var(--text-primary);
-    transition: opacity 140ms var(--disclosure-feedback);
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
+    .agent-thinking {
+      color: var(--text-primary);
+      transition: opacity 140ms var(--disclosure-feedback);
+    }
+    @starting-style {
+      .agent-thinking { opacity: 0; }
+    }
+    .agent-thinking span {
+      opacity: 0.62;
+      animation: thinking-highlight 1.4s linear infinite;
+    }
+    .agent-thinking span:nth-child(2) { animation-delay: 140ms; }
+    .agent-thinking span:nth-child(3) { animation-delay: 280ms; }
+    .agent-thinking span:nth-child(4) { animation-delay: 420ms; }
   }
-  @starting-style {
-    .agent-thinking { opacity: 0; }
-  }
-  .agent-thinking span {
-    opacity: 0.62;
-    animation: thinking-highlight 1.4s linear infinite;
-  }
-  .agent-thinking span:nth-child(2) { animation-delay: 140ms; }
-  .agent-thinking span:nth-child(3) { animation-delay: 280ms; }
-  .agent-thinking span:nth-child(4) { animation-delay: 420ms; }
 }
 
 @keyframes thinking-highlight {

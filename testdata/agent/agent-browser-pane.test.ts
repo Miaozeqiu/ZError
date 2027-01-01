@@ -15,10 +15,11 @@ vi.mock('../../src/services/agent/chatStore', async () => {
 vi.mock('../../src/services/agent/agentBrowser', async () => {
   const { ref } = await import('vue')
   state.expanded = ref(false)
+  state.idle = ref(false)
   state.tab = ref({ id: 'tab-one', title: '测试网页', url: 'https://example.com', zoom: 1 })
   return {
     agentBrowserExpanded: state.expanded, currentAgentBrowser: state.tab, currentAgentBrowsers: ref([state.tab.value]),
-    currentAgentBrowserOpen: ref(true), agentBrowserHasTasks: ref(false), suspendAgentBrowsers: vi.fn(),
+    currentAgentBrowserOpen: ref(true), currentBrowserSessionIdle: state.idle, agentBrowserHasTasks: ref(false), suspendAgentBrowsers: vi.fn(),
     ensureAgentBrowser: native.ensure, startAgentBrowserWorkspace: vi.fn().mockResolvedValue(undefined),
     bindChatBrowser: vi.fn(), discardChatBrowser: native.close, refreshAgentBrowsers: vi.fn(),
   }
@@ -69,6 +70,7 @@ describe('浏览器小窗原生视图生命周期', () => {
     native.control.mockResolvedValue(undefined)
     state.audioMuted.value = {}
     state.userControl.value = false
+    state.idle.value = false
     native.rect = { x: 300, y: 100, width: 800, height: 450 }
     state.expanded.value = false
     state.activeId.value = 'chat-one'
@@ -123,7 +125,7 @@ describe('浏览器小窗原生视图生命周期', () => {
     }
   })
 
-  it('展开后显示浏览器，收起后恢复实时预览且不关闭', async () => {
+  it('任务中展开仅观看，收起后恢复实时预览且不关闭', async () => {
     await mount()
     expect(root.querySelector('.browser-preview')).not.toBeNull()
     expect(native.ensure).not.toHaveBeenCalled()
@@ -138,6 +140,52 @@ describe('浏览器小窗原生视图生命周期', () => {
     await vi.waitFor(() => expect(state.expanded.value).toBe(false))
     await vi.waitFor(() => expect(native.bounds).toHaveBeenLastCalledWith('tab-one', expect.objectContaining({ preview: true })))
     expect(native.close).not.toHaveBeenCalled()
+  })
+
+  it('空闲时预览不接管，放大直接可用，点停止后保持仅观看', async () => {
+    state.idle.value = true
+    native.control.mockImplementation(async (_id, _session, owner) => { state.userControl.value = owner === 'user' })
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(native.control).not.toHaveBeenCalled()
+    clickToggle()
+    await vi.waitFor(() => expect(document.querySelector('.browser-control-status')?.textContent).toContain('你正在控制'))
+    expect(native.control).toHaveBeenCalledWith('tab-one', 'chat-one', 'user', 'idle')
+    expect((document.querySelector('.browser-address') as HTMLInputElement).disabled).toBe(false)
+    ;(document.querySelector('.browser-stop-control') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(document.querySelector('.browser-claim-button')?.textContent).toBe('取得控制权'))
+    expect(native.control).toHaveBeenCalledTimes(2)
+    expect(native.control).toHaveBeenLastCalledWith('tab-one', 'chat-one', 'agent')
+  })
+
+  it('展开中任务结束自动交还，开始下一轮后不会抢回控制权', async () => {
+    state.expanded.value = true
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(native.control).not.toHaveBeenCalled()
+    state.idle.value = true
+    await nextTick()
+    expect(native.control).toHaveBeenCalledWith('tab-one', 'chat-one', 'user', 'idle')
+    state.idle.value = false
+    state.userControl.value = false
+    await nextTick()
+    expect(native.control).toHaveBeenCalledOnce()
+  })
+
+  it('原生页面尚未就绪时开始新任务，迟到的显示回调不能接管', async () => {
+    state.expanded.value = true
+    state.idle.value = true
+    let finish!: () => void
+    native.show.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    await mount()
+    await vi.waitFor(() => expect(native.show).toHaveBeenCalledOnce())
+    expect(document.querySelector('.browser-claim-button')).toBeNull()
+    state.idle.value = false
+    finish()
+    await nextTick()
+    await nextTick()
+    expect(native.control).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('仅观看')
   })
 
   it('放大和收起使用同一个原生视图及渲染尺寸', async () => {

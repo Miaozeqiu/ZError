@@ -1,14 +1,10 @@
 # 远程模型：用 `hasVision` 代替「文本 / 视觉」分类
 
-客户端已不再把模型拆成两类。`models.json` 里每个模型只发一份，用布尔字段标明**是否有视觉能力**。
+客户端通过 `GET https://open.zerrorai.com/v1/config/models` 获取模型配置。每个对话模型在 `models` 中只下发一次，用布尔字段 `hasVision` 标明是否支持视觉输入。
 
-地址（测试 / 正式同一份）：
+ZE 平台的文生图型号单独放在 `imageModels`。设置页在「内置模型 → 生图」展示型号和 `questionCallsPerImage` 参考价格，缺失时不估算。默认选择保存为 `selectedImageModel`，对话中指定的型号仅用于当前调用。下文的分类规则只适用于对话模型。
 
-```text
-https://webapi.zaizhexue.top/live/models.json
-```
-
-数据流仍是：ze-admin → backend → `models.json` → 客户端。
+客户端以 `async: true` 提交 `POST /ai/v1/images/generations`。提交断线且未收到任务 ID 时，在当前调用内复用原令牌、请求体和 `Idempotency-Key` 恢复任务。收到 ID 后只用 `GET /ai/v1/images/generations/{id}` 查询，默认每 2 秒一次。完成时从 `data[0].b64_json` 取图并随对话加密保存，实际消耗取 `usage.question_calls`。`failed`、`uncertain`、`expired` 和 HTTP 410 都会结束查询。停止对话只中断本机等待，不会撤销服务端已受理的任务。
 
 ---
 
@@ -103,7 +99,7 @@ https://webapi.zaizhexue.top/live/models.json
 
 ---
 
-## 5. `models.json` 片段示例
+## 5. 模型配置响应示例
 
 顶层结构不用改，还是 `platforms[].models[]`。只改模型字段。
 
@@ -168,11 +164,11 @@ https://webapi.zaizhexue.top/live/models.json
 
 1. 去掉「模型类型 = 文本 / 视觉」这种互斥选项（如果有）。
 2. 加一个开关：**视觉能力** → 写入 `hasVision`。
-3. 保存 / 发布 `models.json` 时带上该字段。
+3. 保存配置时保留该字段，并在模型配置接口中返回。
 4. 过渡期：`hasVision === true` 时继续写 `category: "vision"`，否则 `"text"`。
 5. 库里如果同一个模型存了两条（文本一条、视觉一条），合并成一条，只保留 `hasVision`。
 
-发布后清一下 EdgeOne 对 `/live/models.json` 和旧路径 `/models.json` 的缓存（和发版文档里一样）。
+发布后检查 `GET /v1/config/models` 返回的 `platforms[].models[]`，确认修改已生效。
 
 ---
 
@@ -184,4 +180,4 @@ https://webapi.zaizhexue.top/live/models.json
 4. 客户端同步后：文本 / 总结 / agent 能看到全部；视觉列表只有带视觉能力的。
 5. 远程模型点「查看」时，视觉开关是管理员下发的，本地改不了。
 
-相关客户端代码：`src/services/modelConfig.ts` 里的 `resolveRemoteHasVision`。
+客户端在 `src/services/model/configRemote.ts` 获取配置，在 `src/services/model/configTypes.ts` 的 `resolveRemoteHasVision` 中解析视觉能力。

@@ -20,6 +20,7 @@ const topics = new Map<string, string>([
 ])
 
 const actions = new Map<string, string>([
+  ['generate_image', '生成了图片'],
   ['run_file_script', '解析了文件'],
   ['create_folder', '创建了文件夹'],
   ['rename_folder', '重命名了文件夹'],

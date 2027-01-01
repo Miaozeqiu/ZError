@@ -294,9 +294,10 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
 
   let waitingForApproval = false
   let waitingForVideo = false
-  let runningChapterWorkflow = false
+  let independentlyTimedTools = 0
   const pauseListeners = new Set<(paused: boolean) => void>()
-  const updateTimeout = () => pauseListeners.forEach(listener => listener(waitingForVideo || waitingForApproval || runningChapterWorkflow))
+  const timeoutPaused = () => waitingForVideo || waitingForApproval || independentlyTimedTools > 0
+  const updateTimeout = () => pauseListeners.forEach(listener => listener(timeoutPaused()))
   const chatId = parentSessionId || sessionId
   const stopApprovalWatch = watch(() => Boolean(pendingAgentApproval(sessionId))
     || chatLoginRequests.has(chatId) || pendingWebsiteVerification.has(chatId), pending => {
@@ -449,7 +450,7 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         return completion.beforeComplete(remaining, continuation)
       },
       subscribePause: listener => {
-        pauseListeners.add(listener); listener(waitingForVideo || waitingForApproval || runningChapterWorkflow)
+        pauseListeners.add(listener); listener(timeoutPaused())
         return () => { pauseListeners.delete(listener) }
       },
       onTurnTranscript: (items) => {
@@ -484,13 +485,12 @@ export const runAgentTurnLoop = async (input: RunAgentTurnLoopInput): Promise<Ru
         })))
         let result: string
         const resumesWebsiteWorkflow = call.name === 'browser_workflows' && parseToolArgs(call.arguments).action === 'resume'
-        if (isWebsiteRuntimeToolName(call.name) || resumesWebsiteWorkflow) {
-          // Package invocation enforces its own active deadline. Media/form waits
-          // must also pause the parent model deadline for every website.
-          runningChapterWorkflow = true
+        if (call.name === 'generate_image' || isWebsiteRuntimeToolName(call.name) || resumesWebsiteWorkflow) {
+          // 生图和网站工具各自限制执行时长。并发时，等最后一个结束再恢复对话模型的响应计时。
+          independentlyTimedTools++
           updateTimeout()
           try { result = await dispatch() }
-          finally { runningChapterWorkflow = false; updateTimeout() }
+          finally { independentlyTimedTools--; updateTimeout() }
         } else result = await dispatch()
         const receipt = parseToolArgs(result)
         if ((call.name === 'get_question_server_config' || call.name === 'question_server') && role === 'parent' && !parentSessionId &&

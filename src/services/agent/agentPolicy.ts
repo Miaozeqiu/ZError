@@ -8,6 +8,8 @@ export type AgentPolicy = {
   permissionMode: PermissionMode
   writeSkills: ConfirmPolicy
   submit: SubmitPolicy
+  alwaysStartQuestionServer: boolean
+  alwaysStopQuestionServer: boolean
   campusUpload: boolean
   campusEdit: boolean
 }
@@ -19,6 +21,8 @@ const defaultPolicy = (): AgentPolicy => ({
   permissionMode: 'explore',
   writeSkills: 'ask',
   submit: 'ask',
+  alwaysStartQuestionServer: false,
+  alwaysStopQuestionServer: false,
   campusUpload: false,
   campusEdit: false,
 })
@@ -35,6 +39,8 @@ const asPolicy = (raw: unknown): AgentPolicy => {
   const submit = row.submit === 'allow' ? 'allow' : 'ask'
   return {
     permissionMode, writeSkills, submit,
+    alwaysStartQuestionServer: row.alwaysStartQuestionServer === true,
+    alwaysStopQuestionServer: row.alwaysStopQuestionServer === true,
     campusUpload: row.campusUpload === true,
     campusEdit: row.campusEdit === true,
   }
@@ -95,6 +101,8 @@ void import('@tauri-apps/plugin-fs').then(async ({ readTextFile, BaseDirectory }
     const local = readLocal()
     save(asPolicy({
       ...local, ...raw,
+      alwaysStartQuestionServer: local.alwaysStartQuestionServer ?? raw?.alwaysStartQuestionServer,
+      alwaysStopQuestionServer: local.alwaysStopQuestionServer ?? raw?.alwaysStopQuestionServer,
       campusUpload: local.campusUpload ?? raw?.campusUpload,
       campusEdit: local.campusEdit ?? raw?.campusEdit,
     }))

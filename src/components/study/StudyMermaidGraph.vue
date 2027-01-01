@@ -731,6 +731,9 @@ onBeforeUnmount(() => {
   left: 16px;
   font-size: 11px;
   color: var(--text-primary, #222);
+}
+
+:where(html[data-motion="on"]) .study-mermaid-live {
   animation: study-mermaid-pulse 1.2s ease-in-out infinite;
 }
 

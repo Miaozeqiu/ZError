@@ -43,8 +43,10 @@ beforeEach(() => {
 })
 afterEach(() => { app.unmount(); root.remove(); vi.unstubAllGlobals() })
 
-it('仅同名会话显示时间，同分钟精确到秒，不自动概括历史', () => {
-  expect(Array.from(root.querySelectorAll('.chat-item-time'), el => el.textContent)).toEqual(['14:50:01', '14:50:02'])
+it('同名和不同名会话的列表及悬停提示只显示标题，不自动概括历史', () => {
+  const rows = Array.from(root.querySelectorAll<HTMLElement>('.chat-item-main'))
+  expect(rows.map(row => row.textContent?.trim())).toEqual(['复习材料', '复习材料', '独立话题'])
+  expect(rows.map(row => row.title)).toEqual(['复习材料', '复习材料', '独立话题'])
   expect(api.summarize).not.toHaveBeenCalled()
 })
 

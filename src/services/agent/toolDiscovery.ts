@@ -16,7 +16,7 @@ import { visualObservationHint } from './visualObservation'
 export const LOAD_AGENT_TOOLS = 'load_agent_tools'
 // 网站名称没有附带网址时，首轮即可读取本地导航，不必先解锁工具或联网搜索。
 const core = ['protect_credentials', 'read_agent_skill', 'browser_navigate', 'browser_home_shortcuts', 'web_search',
-  'question_server']
+  'question_server', 'generate_image']
 const browserCore = [
   'browser_get_page', 'browser_find', 'browser_click', 'browser_type',
   'browser_scroll', 'browser_request_credentials',

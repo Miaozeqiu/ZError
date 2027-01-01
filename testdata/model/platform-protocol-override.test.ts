@@ -30,6 +30,7 @@ test('legacy text and vision choices share one selection after reload and import
     platforms: [{
       id: 'custom_test',
       name: 'Test',
+      apiKey: 'test-key',
       enabled: true,
       models: allIds.map(id => ({ id, category: id.includes('vision') ? 'vision' : 'text', enabled: true })),
     }],

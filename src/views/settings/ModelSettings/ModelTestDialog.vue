@@ -412,7 +412,7 @@ const handleOverlayClick = () => {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .dialog-overlay,
   .test-dialog-panel,
   .status-spinner,

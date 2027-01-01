@@ -23,8 +23,10 @@ describe('installed CLI contracts', () => {
     for (const method of Object.keys(CLI_METHODS)) expect(method).toMatch(/^[a-z_.]+$/)
   })
   it('allows only supported typed config writes and never traverses prototypes', () => {
-    const settings = { theme: 'auto', modelRetryCount: 2, network: { serverPort: 3000, enableLanAccess: false }, adminToken: 'hidden' }
+    const settings = { theme: 'auto', motion: 'on', modelRetryCount: 2, network: { serverPort: 3000, enableLanAccess: false }, adminToken: 'hidden' }
     expect(patchConfig(settings, 'theme', 'dark').theme).toBe('dark')
+    expect(patchConfig(settings, 'motion', 'system').motion).toBe('system')
+    expect(() => patchConfig(settings, 'motion', 'invalid')).toThrow()
     expect(patchConfig(settings, 'network.serverPort', 4000).network.serverPort).toBe(4000)
     expect(settings.network.serverPort).toBe(3000)
     for (const [key, value] of [['__proto__.polluted', true], ['constructor.name', 'x'], ['network.serverPort', 70000], ['network.enableLanAccess', 'true'], ['adminToken', 'plaintext'], ['theme', 'red']]) {

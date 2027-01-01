@@ -1,5 +1,6 @@
 import { defaultQuestionImportSettings, type QuestionImportSettings } from '../agent/importTemplateTypes'
 import { reactive, watch } from 'vue'
+import { motionModes, type MotionMode } from '../ui/motion'
 import { readSecureDocument, writeSecureDocument } from '../security/secureStore'
 import { createDocumentPersistence, replaceDocument } from '../security/documentPersistence'
 
@@ -11,6 +12,7 @@ export { DEFAULT_SEARCH_SETTINGS, normalizeSearchSettings, type SearchSettings }
 export interface AppSettings {
   // 常规设置
   theme: 'light' | 'dark' | 'auto'
+  motion: MotionMode
   language: 'zh-CN' | 'en-US'
   autoSave: boolean
   
@@ -76,6 +78,7 @@ export interface AlgorithmConfig {
 // 默认设置
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
+  motion: 'on',
   language: 'zh-CN',
   autoSave: true,
   autoAddToQuestionBank: true,
@@ -157,6 +160,7 @@ class SettingsManager {
       const parsed = await readSecureDocument<Partial<AppSettings>>('app_settings', SETTINGS_STORAGE_KEY)
       if (parsed) Object.assign(this.settings, {
         ...DEFAULT_SETTINGS, ...parsed,
+        motion: parsed.motion && motionModes.includes(parsed.motion) ? parsed.motion : DEFAULT_SETTINGS.motion,
         network: { ...DEFAULT_SETTINGS.network, ...(parsed.network || {}) },
         search: normalizeSearchSettings(parsed.search),
         questionImport: { ...defaultQuestionImportSettings(), ...(parsed.questionImport || {}) },
@@ -330,6 +334,7 @@ class SettingsManager {
     // 验证必要的设置项类型
     const validations = [
       () => !settings.theme || ['light', 'dark', 'auto'].includes(settings.theme),
+      () => settings.motion === undefined || motionModes.includes(settings.motion),
       () => !settings.language || ['zh-CN', 'en-US'].includes(settings.language),
       () => !settings.autoSave || typeof settings.autoSave === 'boolean',
       () => !settings.autoAddToQuestionBank || typeof settings.autoAddToQuestionBank === 'boolean',
@@ -356,6 +361,7 @@ class SettingsManager {
   getSettingsInfo(): Record<keyof AppSettings, string> {
     return {
       theme: '界面主题模式',
+      motion: '界面动画',
       language: '应用界面语言',
       autoSave: '自动保存设置',
       autoAddToQuestionBank: '自动将AI返回的题目添加到本地题库',

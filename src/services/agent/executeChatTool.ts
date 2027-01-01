@@ -1,6 +1,7 @@
 import { fileImportToolHandlers } from './toolHandlers/fileImport'
 import { ImportResultUnavailableError } from './questionImport'
 import { synthesizeSpeech } from './toolHandlers/speech'
+import { generateImage } from './toolHandlers/image'
 import { SUBAGENTS_ENABLED, SUBAGENT_DISABLED_HINT } from './subagent/enabled'
 import { protectCredentials } from './credentialTools'
 import { redactObject } from '../security/secretRedaction'
@@ -68,6 +69,7 @@ const approveSkillChange = async (
 }
 
 const CHAT_TOOL_HANDLERS: Record<string, ChatToolHandler> = {
+  generate_image: generateImage,
   synthesize_speech: synthesizeSpeech,
   ...folderToolHandlers,
   ...fileImportToolHandlers,

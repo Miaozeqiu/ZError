@@ -458,7 +458,7 @@ const docTitle = computed(() => {
   line-height: 16px;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .tab,
   .rail-item {
     transition: none;

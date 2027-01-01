@@ -174,7 +174,8 @@ const pickCompactBoundary = (kept: AgentChatMessage[], keepTokens = CONTEXT_KEEP
   let tokens = 0
   let start = kept.length
   for (let i = kept.length - 1; i >= 0; i -= 1) {
-    const images = includeImages ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
+    // 只有用户图片进入模型历史，助手生成的原图始终留在本地。
+    const images = includeImages && kept[i].role === 'user' ? (kept[i].attachments || []).filter(item => isImageAttachment(item) && item.imageUrl) : []
     const size = estimateTextTokens(messageHistoryText(kept[i])) + images.reduce((sum, item) => sum + estimateImageTokens(item.imageUrl), 0)
     const overMin = kept.length - i > CONTEXT_KEEP_MIN_MESSAGES
     if (overMin && tokens + size > keepTokens) break

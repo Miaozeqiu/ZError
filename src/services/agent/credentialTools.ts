@@ -106,7 +106,9 @@ export const protectCredentials: ChatToolHandler = async ({ args, ctx }) => {
     if (typeof config?.deepseekApiKey === 'string') modelConfigManager.setDeepSeekApiKey(config.deepseekApiKey)
     for (const row of config?.platforms || []) {
       const platform = modelConfigManager.getSettings().platforms.find(item => item.id === row.id)
-      if (platform) platform.apiKey = row.apiKey
+      if (platform && !usesSharedDeepSeekKey(platform) && platform.apiKey !== row.apiKey) {
+        modelConfigManager.updatePlatform(platform.id, { apiKey: row.apiKey })
+      }
     }
     const settings = await readSecureDocument<any>('app_settings')
     if (settings?.search) Object.assign(settingsManager.getSettings().search, settings.search)

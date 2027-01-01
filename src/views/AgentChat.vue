@@ -86,6 +86,9 @@
           @hide-selection-menu="hideSelectionMenu"
           @height-change="composerHeight = $event"
         >
+          <template #permissions>
+            <AgentApprovalMode v-if="active" />
+          </template>
           <template #status>
             <BrowserAgentWatchBar v-if="!agentBrowserExpanded" :browser-id="activeChat?.browserId" />
             <AgentApprovalBar v-if="approvalPending" :key="approvalPending.id" :request="approvalPending" />
@@ -202,6 +205,7 @@ import { isTauriEnvironment } from '../services/app/environmentDetector'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import AgentApprovalBar from '../components/agent/AgentApprovalBar.vue'
+import AgentApprovalMode from '../components/agent/AgentApprovalMode.vue'
 import { pendingAgentApproval } from '../services/agent/agentApproval'
 import AgentChatComposer from './agentChat/AgentChatComposer.vue'
 import { pendingTurns, cancelQueuedTurn } from '../services/agent/turnInbox'
@@ -735,7 +739,7 @@ useWorkspaceEvent('agent', 'open-study-graph', onOpenStudyGraph)
 .file-drop-overlay.is-unsupported .file-drop-label { color: var(--color-error, #c2410c); }
 .file-drop-enter-active, .file-drop-leave-active { transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1); }
 .file-drop-enter-from, .file-drop-leave-to { opacity: 0; }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .file-drop-enter-active, .file-drop-leave-active { transition: none; }
 }
 

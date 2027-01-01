@@ -82,6 +82,7 @@ it('启停操作由实际动作触发确认，拒绝和同意均保留动作与�
     const output = start()
     await vi.waitFor(() => expect(pendingAgentApproval('chat')?.kind).toBe('question_server'))
     const req = pendingAgentApproval('chat')!
+    expect(req.serverAction).toBe('start')
     expect(req.title).toContain('启动')
     expect(api.controlQuestionServer).not.toHaveBeenCalled()
     resolveAgentApproval('chat', req.id, approved)
@@ -117,6 +118,7 @@ it('停止任务会撤销待确认的启停请求，子任务或不同调用不�
   expect(JSON.parse(await stop({ cliServerCall: { id: 'previous', action: 'stop' } }))).toMatchObject({ denied: true })
   const output = stop()
   await vi.waitFor(() => expect(pendingAgentApproval('chat')?.title).toContain('停止'))
+  expect(pendingAgentApproval('chat')?.serverAction).toBe('stop')
   abort.abort()
   await expect(output).rejects.toMatchObject({ name: 'AbortError' })
   expect(pendingAgentApproval('chat')).toBeUndefined()

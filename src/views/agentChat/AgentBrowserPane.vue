@@ -67,15 +67,15 @@
       <div v-if="loading" class="browser-loading" role="progressbar" aria-label="网页加载中" />
       <div ref="hostRef" class="browser-host" :aria-readonly="!canInteract"><span v-if="busy" class="browser-opening">正在打开浏览器…</span></div>
     </div>
-    <div v-if="agentBrowserExpanded" class="browser-control-dock" role="group" aria-label="浏览器操作权">
+    <div v-if="agentBrowserExpanded && (shownId || !currentBrowserSessionIdle)" class="browser-control-dock" role="group" aria-label="浏览器操作权">
       <div class="browser-control-pill" :class="{ 'is-controlling': displayedUserControl }">
         <template v-if="displayedUserControl">
           <span class="browser-control-status" role="status"><Icon icon="lucide:square-mouse-pointer" width="18" height="18" />你正在控制</span>
-          <button class="browser-stop-control" type="button" :disabled="controlBusy" @click="changeControl">停止</button>
+          <button class="browser-stop-control" type="button" :disabled="controlBusy" @click="changeControl('agent')">停止</button>
         </template>
         <template v-else>
           <span class="browser-view-button"><Icon icon="lucide:eye" width="14" height="14" />仅观看</span>
-          <button class="browser-claim-button" type="button" :disabled="controlBusy || !currentAgentBrowser" @click="changeControl">取得控制权</button>
+          <button class="browser-claim-button" type="button" :disabled="controlBusy || !currentAgentBrowser" @click="changeControl('user')">取得控制权</button>
         </template>
       </div>
     </div>
@@ -88,7 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowReactive, watch } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import { invoke } from '@tauri-apps/api/core'
 import '../../utils/ui/agentIcons'
@@ -98,7 +98,7 @@ import { alignPreviewFrame } from './browserPreview'
 import { activeChat, activeChatId, ensureNewChatDraft } from '../../services/agent/chatStore'
 import {
   agentBrowserExpanded, agentBrowserHasTasks, bindChatBrowser, discardChatBrowser, createChatBrowserTab,
-  currentAgentBrowser, currentAgentBrowsers, ensureAgentBrowser,
+  currentAgentBrowser, currentAgentBrowsers, currentBrowserSessionIdle, ensureAgentBrowser,
   refreshAgentBrowsers, startAgentBrowserWorkspace, suspendAgentBrowsers,
 } from '../../services/agent/agentBrowser'
 import {
@@ -139,7 +139,8 @@ const busy = ref(false)
 const capabilities = ref<BrowserCapabilities>({ secureFill: false, secureFillInFrames: false, audioMute: false, snapshotViaScript: false, pageScriptActions: false, cdpInput: false, nativeGtkInput: false, nativeAppKitHover: false })
 const audioBusy = ref(false)
 const loading = ref(false)
-const controlBusy = ref(false)
+const controlTargets = shallowReactive(new Map<string, 'agent' | 'user'>())
+const controlBusy = computed(() => controlTargets.has(activeChatId.value || ''))
 const closingTabId = ref('')
 const shownId = ref('')
 // 原生网页不能盖住弹窗。侧栏保留布局，全屏浏览器仍需整体让出弹窗层级。
@@ -200,9 +201,8 @@ const answerDialog = async (accept: boolean) => {
   } catch (error) { if (stillActive()) showError(error) }
 }
 // 按钮立即显示目标状态；实际操作权仍由原生切换和页面同步完成后确认。
-const controlTarget = ref<{ sessionId: string; owner: 'agent' | 'user' } | null>(null)
-const displayedUserControl = computed(() => controlTarget.value?.sessionId === activeChatId.value
-  ? controlTarget.value.owner === 'user' : userInControl.value)
+const displayedUserControl = computed(() => controlBusy.value
+  ? controlTargets.get(activeChatId.value || '') === 'user' : userInControl.value)
 const paneEntering = ref(false)
 const muted = computed(() => browserAudioMuted.value[currentAgentBrowser.value?.id || ''] ?? true)
 const zoomPercent = computed(() => Math.round((currentAgentBrowser.value?.zoom || 1) * 100))
@@ -215,37 +215,32 @@ let syncFlight: Promise<void> | undefined
 let syncAgain = false
 let disposed = false
 let shownKey = ''
-let takeFlight: Promise<void> | undefined
 
 const showError = (value: unknown) => { error.value = value instanceof Error ? value.message : String(value) }
 const requireSession = () => activeChatId.value || ensureNewChatDraft().id
-const takeControl = async () => {
-  if (userInControl.value) return takeFlight
-  if (takeFlight) return takeFlight
-  const sessionId = requireSession()
-  const currentId = currentAgentBrowser.value?.id
-  takeFlight = (async () => {
-    const id = currentId || await ensureAgentBrowser(sessionId)
-    await setBrowserControl(id, sessionId, 'user')
-  })().finally(() => { takeFlight = undefined })
-  return takeFlight
-}
 const requireUserControl = () => {
   if (!canInteract.value) throw new Error('浏览器当前仅供观看，请先取得控制权')
 }
-const changeControl = async () => {
-  if (controlBusy.value || !agentBrowserExpanded.value) return
-  const returning = userInControl.value && !!currentAgentBrowser.value
-  controlTarget.value = { sessionId: requireSession(), owner: returning ? 'agent' : 'user' }
-  controlBusy.value = true
+const changeControl = async (target: 'agent' | 'user' | 'idle') => {
+  const sessionId = activeChatId.value
+  const id = currentAgentBrowser.value?.id
+  if (!sessionId || !id || controlBusy.value || !agentBrowserExpanded.value) return
+  controlTargets.set(sessionId, target === 'agent' ? 'agent' : 'user')
   try {
-    if (returning && currentAgentBrowser.value) {
-      await setBrowserControl(currentAgentBrowser.value.id, requireSession(), 'agent')
-    } else await takeControl()
-    error.value = ''
-  } catch (value) { showError(value) }
-  finally { controlTarget.value = null; controlBusy.value = false }
+    if (target === 'idle') await setBrowserControl(id, sessionId, 'user', 'idle')
+    else await setBrowserControl(id, sessionId, target)
+    if (sessionId === activeChatId.value) error.value = ''
+  } catch (value) { if (sessionId === activeChatId.value) showError(value) }
+  finally { controlTargets.delete(sessionId) }
 }
+// 只在展开或任务结束时交还，不能在用户点「停止」后又立即自动接管。
+const idleExpandedSession = computed(() => {
+  if (!nativeVisible.value || !agentBrowserExpanded.value || !currentBrowserSessionIdle.value) return null
+  return shownId.value && shownId.value === currentAgentBrowser.value?.id ? activeChatId.value : null
+})
+watch(idleExpandedSession, sessionId => {
+  if (sessionId && !userInControl.value) void changeControl('idle')
+}, { flush: 'post' })
 const selectTab = async (id: string) => {
   try { requireUserControl(); bindChatBrowser(requireSession(), id) } catch (value) { showError(value) }
 }
@@ -547,5 +542,5 @@ button:focus-visible { outline: 2px solid var(--color-primary, #2563eb); outline
 @media (hover: hover) and (pointer: fine) { .browser-icon-button:hover:not(:disabled), .browser-tab-close:hover { background: var(--bg-tertiary, #eef0f3); } .browser-preview:hover .browser-preview-frame { box-shadow: 0 3px 10px rgb(0 0 0 / 7%); } .browser-preview:hover .browser-preview-expand { opacity: 1; } }
 @media (max-width: 1150px) { .agent-browser-pane { --browser-pane-width: var(--preview-medium-width); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-medium-padding); } }
 @media (max-width: 760px) { .agent-browser-pane { --browser-pane-width: var(--preview-compact-width); --browser-screen-inset: var(--browser-compact-inset); } .agent-browser-pane:not(.is-expanded) .browser-pane-inner { padding: 0 var(--preview-compact-padding); } .browser-preview-hint { display: none; } }
-@media (prefers-reduced-motion: reduce) { .browser-icon-button, .browser-preview-frame, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
+:where(html[data-motion="reduced"]) { .browser-icon-button, .browser-preview-frame, .browser-preview-expand, .browser-pane-enter-active:not(.is-expanded), .browser-pane-leave-active:not(.is-expanded), .browser-pane-enter-active .browser-pane-inner, .browser-pane-leave-active .browser-pane-inner { transition: none; } }
 </style>

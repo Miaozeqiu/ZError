@@ -29,7 +29,7 @@ vi.mock('../../src/services/platform', () => ({ bindAllWatchAgents: vi.fn(), flu
 vi.mock('../../src/services/platform/panelAccess', () => ({ packAgentPanel: vi.fn() }))
 vi.mock('../../src/services/chaoxing/browser/playback', () => ({ ensureStudyWatch: vi.fn(), liveStudyPlayback: () => ({ playing: false }) }))
 vi.mock('../../src/services/agent/chatWatch', () => ({ stopWatchFor: vi.fn() }))
-vi.mock('../../src/services/agent/agentApproval', () => ({ cancelApprovalsForSession: vi.fn() }))
+vi.mock('../../src/services/agent/agentApproval', () => ({ cancelApprovalsForSession: vi.fn(), setAutomaticApproval: vi.fn() }))
 vi.mock('../../src/services/agent/agentWait', () => ({ wakeAgentWait: vi.fn() }))
 vi.mock('../../src/services/agent/subagent/owner', () => ({ abortChildrenOf: vi.fn() }))
 vi.mock('../../src/services/agent/chatStudy', () => ({
@@ -208,6 +208,10 @@ describe('会话标题', () => {
     if (action === 'clear') {
       session.browserId = 'browser'
       store.clearBrowserChat('browser')
+    }
+    if (action !== 'rename') {
+      const { setAutomaticApproval } = await import('../../src/services/agent/agentApproval')
+      expect(setAutomaticApproval).toHaveBeenCalledWith(session.id, false)
     }
     expect(signal.aborted).toBe(true)
     title.resolve('迟到的内容')

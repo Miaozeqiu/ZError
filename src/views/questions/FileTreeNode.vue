@@ -176,6 +176,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue';
 import FileTypeIcon from '../../components/ui/FileTypeIcon.vue';
+import { prefersReducedMotion } from '../../services/ui/motion';
 
 interface TreeNode {
   id: string;
@@ -221,9 +222,6 @@ const showChildren = ref(isExpanded.value);
 const childrenOpen = ref(isExpanded.value);
 const CHILDREN_ANIM_MS = 200;
 let collapseTimer: ReturnType<typeof setTimeout> | null = null;
-
-const prefersReducedMotion = () =>
-  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 watch(isExpanded, async (open) => {
   if (collapseTimer != null) {
@@ -617,7 +615,7 @@ const findNodeByIdInProps = (id: string): TreeNode | null => {
   transition: transform 200ms ease-out;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .children-clip,
   .expand-arrow,
   .arrow-icon,

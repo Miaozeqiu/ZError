@@ -480,6 +480,9 @@ watch(() => props.logs, async () => {
 
 .status-text.pending {
   color: #3182ce;
+}
+
+:where(html[data-motion="on"]) .status-text.pending {
   animation: pulse 2s infinite;
 }
 

@@ -135,7 +135,7 @@ export const bindModelIcons = (
     platformIconBackgrounds.value[platformId] = false
   }
 
-  const getModelIcon = (model: AIModel): string => {
+  const getModelIcon = (model: Pick<AIModel, 'id' | 'displayName' | 'icon'>): string => {
     if (model.icon) {
       return resolveModelIconUrl(model.icon)
     }

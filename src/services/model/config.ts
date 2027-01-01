@@ -2,11 +2,13 @@
 import { computed } from 'vue'
 import { modelConfigManager } from './configManager'
 import { modelHasVision } from './configTypes'
+import { selectImageModel } from './builtinPlatforms'
 
 export type {
   AIModel,
   AIPlatform,
   ApiProtocol,
+  ImageModel,
   ModelSettings,
   ModelSelectionCategory,
   RemoteModelIconMapping,
@@ -51,6 +53,7 @@ export function useModelConfig() {
     setSelectedTextModel: modelConfigManager.setSelectedTextModel.bind(modelConfigManager),
     setSelectedSummaryModel: modelConfigManager.setSelectedSummaryModel.bind(modelConfigManager),
     setSelectedAgentModel: modelConfigManager.setSelectedAgentModel.bind(modelConfigManager),
+    setSelectedImageModel: (id: string) => modelConfigManager.commit(draft => selectImageModel(draft, id)),
     toggleSelectedTextModel: modelConfigManager.toggleSelectedTextModel.bind(modelConfigManager),
     toggleSelectedSummaryModel: modelConfigManager.toggleSelectedSummaryModel.bind(modelConfigManager),
     toggleSelectedAgentModel: modelConfigManager.toggleSelectedAgentModel.bind(modelConfigManager),

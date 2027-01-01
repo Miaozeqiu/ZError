@@ -167,6 +167,7 @@
         <button class="composer-model" type="button" @click="emit('open-model')" :title="agentModelLabel">
           {{ agentModelLabel }}
         </button>
+        <slot name="permissions" />
         <div
           ref="contextMeterRef"
           class="context-meter"

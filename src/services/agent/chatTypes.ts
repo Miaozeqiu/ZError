@@ -48,6 +48,8 @@ export interface AgentChatAttachment {
   folderName?: string
   folderPath?: string
   imageUrl?: string
+  /** 生成结果随助手消息加密保存，模型只接收工具回执。 */
+  generatedBy?: { modelId: string; displayName: string; toolCallId: string; questionCalls?: number }
   /** 已加密的图片附件引用，旧记录只包含 imageUrl。 */
   imageRef?: { id: string }
   mimeType?: string

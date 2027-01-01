@@ -42,10 +42,10 @@ export const folderToolHandlers: Record<string, ChatToolHandler> = {
     const cli = ctx.cliServerCall
     if (!cli || !call.id || cli.id !== call.id || cli.action !== action) {
       const allowed = !cli && !ctx.parentSessionId && !ctx.jobId && ctx.sessionId && await requestAgentApproval({
-        sessionId: ctx.sessionId, kind: 'question_server', signal: ctx.abort,
+        sessionId: ctx.sessionId, kind: 'question_server', serverAction: action, signal: ctx.abort,
         title: action === 'start' ? '启动本机题库服务？' : '停止本机题库服务？',
-        detail: action === 'start' ? '将按本机题库设置监听端口。如果已开启局域网访问，同一网络的设备也能连接。'
-          : '停止后，OCS 等客户端将无法通过本机服务查题，正在处理的请求会中断。',
+        detail: action === 'start' ? '将监听已配置的端口。若已开启局域网访问，同一网络的设备也能连接。'
+          : '停止后，OCS 等客户端将无法查题，当前请求会中断。',
       })
       if (!allowed) return JSON.stringify({ ok: false, action, denied: true, changed: false, ...before,
         error: '未获确认，未执行本次操作。请勿重复请求。' })

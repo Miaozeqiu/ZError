@@ -7,7 +7,7 @@ import { redactObject } from '../security/secretRedaction'
 import { createSkillMarkdown, normalizeLegacySkillMarkdown, parseSkillFrontmatter } from './skillFormat'
 import { createWebsiteRepository, recoverCachedWebsiteDocument, repositoryPath, validateWebsiteSnapshot, type StoredWebsiteRepositoryDocument, type WebsiteRepositoryDocument, type WebsiteSnapshot } from './websiteRepositoryCore'
 import { publishedWebsite, CHAOXING_REPOSITORY, ZJOOC_REPOSITORY, ZHIHUISHU_REPOSITORY, downloadWebsiteRepository, discoverWebsiteRepositories, WebsiteRepositoryHttpError, type WebsiteRepositoryCandidate } from './websiteRepositoryGitHub'
-import { findOpenWebsite, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
+import { findOpenWebsite, listOpenWebsites, customWebsiteExperienceUrl, downloadCustomWebsiteExperience, downloadOpenWebsiteExperience } from './websiteRepositoryOpen'
 import { parseGitHubWebsiteUrl, type GitHubWebsiteSource } from './websiteRepositoryManifest'
 import { BUILTIN_WEBSITES, normalizeWebsiteHost, loadWebsiteIdentities, websiteIdentityForHost, websitePrimaryHost } from './websiteIdentity'
 import { browseEntryUrl, loginEntryUrl, mentionedWebsite } from './websiteLoginEntry'
@@ -249,6 +249,11 @@ export const websiteIdentityLocked = (host: string, customUrl = websiteRepositor
 const wasRemovedFromOpen = (host: string) => registry.removedOpenHosts?.includes(host) ?? false
 export const repositorySourceFor = (host: string) => configurations.get(host)?.source
 export const websiteRepositoryHosts = async () => { await loadRegistry(); return [...configurations.keys()] }
+
+export async function listOpenWebsiteRepositories(refresh = false) {
+  await loadRegistry()
+  return listOpenWebsites(await request(), refresh)
+}
 
 export type WebsiteEntryHints = {
   host: string

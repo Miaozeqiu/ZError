@@ -1125,7 +1125,7 @@ const {
   to { transform: rotate(360deg); }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .thinking-effort-fill {
     transition: none;
   }

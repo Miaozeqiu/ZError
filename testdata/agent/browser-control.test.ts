@@ -16,6 +16,12 @@ describe('用户与 Agent 的浏览器操作权', () => {
     api.invoke.mockReset()
     api.read.mockReset().mockResolvedValue({ snapshot: '- button 新页面 [ref=e10]' })
   })
+  it('空闲自动交还失败不显示虚假的用户控制权', async () => {
+    applyBrowserControl(event('agent', 2))
+    api.invoke.mockRejectedValueOnce(new Error('切换失败'))
+    await expect(setBrowserControl('tab', 'test-control', 'user', 'idle')).rejects.toThrow('切换失败')
+    expect(controlForSession('test-control')).toMatchObject({ owner: 'agent', epoch: 2 })
+  })
   it('用户发送新消息自动交还当前浏览器，先读最新页面再执行', async () => {
     applyBrowserControl(event('user', 1))
     api.invoke.mockResolvedValueOnce(event('agent', 2))

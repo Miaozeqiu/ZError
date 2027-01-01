@@ -1,5 +1,6 @@
 import { REGISTER_CREDENTIALS } from '../security/credentialCall'
 import { SEARCH_PROVIDERS } from '../searchProviders'
+import { motionModes } from '../ui/motion'
 import { validateToolCall } from '../agent/core/tools'
 
 type Schema = { type?: string; enum?: readonly unknown[]; anyOf?: readonly Schema[]; properties?: Record<string, Schema>; required?: readonly string[]; [key: string]: unknown }
@@ -22,7 +23,7 @@ export const CLI_METHODS = {
     model: object({ modelId: text, displayName: text, maxTokens: { type: 'integer', minimum: 1, maximum: 1000000 }, supportsTools: bool, hasVision: bool }, ['modelId']),
   }, ['model']),
   'models.key': command('设置供应商密钥，必须从标准输入读取 JSON', { platformId: text, apiKey: text }, ['platformId', 'apiKey']),
-  'models.select': command('选择模型，id 为 null 时清除选择', { id: { anyOf: [text, { type: 'null' }] }, role: { type: 'string', enum: ['answer', 'summary', 'agent'] } }, ['id', 'role']),
+  'models.select': command('选择模型，id 为 null 时清除选择（生图恢复默认）', { id: { anyOf: [text, { type: 'null' }] }, role: { type: 'string', enum: ['answer', 'summary', 'agent', 'image'] } }, ['id', 'role']),
   'models.platform_remove': command('删除自定义供应商及其模型', { platformId: text, confirm: { type: 'boolean', enum: [true] } }, ['platformId', 'confirm']),
   'models.remove': command('删除自定义模型', { id: text, confirm: { const: true, type: 'boolean', enum: [true] } }, ['id', 'confirm']),
   'accounts.list': command('列出网站凭据的配置状态'),
@@ -145,7 +146,7 @@ export function configValue(settings: unknown, key?: string): unknown {
 export function patchConfig<T extends object>(settings: T, key: string, value: unknown): T {
   const next = JSON.parse(JSON.stringify(settings))
   if (!searchKeyPaths.has(key)) configValue(next, key)
-  const enums: Record<string, unknown[]> = { 'questionImport.saveMode': ['ask', 'auto', 'never'], theme: ['light', 'dark', 'auto'], language: ['zh-CN', 'en-US'], defaultDifficulty: ['easy', 'medium', 'hard'], 'search.provider': ['exa', 'deepseek', 'tavily', 'brave', 'you'] }
+  const enums: Record<string, readonly unknown[]> = { 'questionImport.saveMode': ['ask', 'auto', 'never'], theme: ['light', 'dark', 'auto'], motion: motionModes, language: ['zh-CN', 'en-US'], defaultDifficulty: ['easy', 'medium', 'hard'], 'search.provider': ['exa', 'deepseek', 'tavily', 'brave', 'you'] }
   const booleans = ['autoSave', 'autoAddToQuestionBank', 'showExplanation', 'autoUpdate', 'enableNotifications', 'suppressNoModelWarning', 'network.enableLanAccess', 'search.enabled']
   const ranges: Record<string, [number, number]> = { modelResponseTimeout: [5, 600], modelRetryCount: [0, 10], itemsPerPage: [1, 200], 'network.serverPort': [1, 65535] }
   if (searchKeyPaths.has(key)) { if (typeof value !== 'string') throw new Error('搜索密钥必须是字符串') }

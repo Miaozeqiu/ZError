@@ -14,6 +14,7 @@ vi.mock('../../src/services/agent/agentBrowser', () => ({
   currentAgentBrowser: { __v_isRef: true, get value() { return test.selected.value } }, currentAgentBrowsers: { __v_isRef: true, value: [] },
   currentAgentBrowserOpen: { __v_isRef: true, get value() { return test.open.value } },
   agentBrowserHasTasks: { __v_isRef: true, value: false },
+  currentBrowserSessionIdle: { __v_isRef: true, value: false },
   bindChatBrowser: vi.fn(), browserIdsForChat: () => [], ensureAgentBrowser: test.ensure,
   refreshAgentBrowsers: vi.fn(), startAgentBrowserWorkspace: async () => {},
 }))
@@ -55,6 +56,7 @@ beforeEach(() => {
   test.expanded = ref(false); test.sessionId = ref('chat-1'); test.open = ref(true)
   test.bounds.mockResolvedValue(undefined); test.show.mockResolvedValue(undefined); test.hide.mockResolvedValue(undefined)
   test.ensure.mockImplementation(async () => test.selected.value?.id)
+  test.screenshot.mockResolvedValue({ image: 'data:image/png;base64,AA==' })
   props.active = true; props.obscured = false
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -140,6 +142,7 @@ describe('live native browser miniature', () => {
     await mount()
     props.obscured = true; await settle()
     expect(test.hide).toHaveBeenCalled()
+    expect(test.screenshot).toHaveBeenCalledWith('tab-1')
     const shownBefore = test.show.mock.calls.length
     test.selected.value = { id: 'tab-2', url: 'https://other.test' }; await settle()
     expect(test.show.mock.calls.length).toBe(shownBefore)

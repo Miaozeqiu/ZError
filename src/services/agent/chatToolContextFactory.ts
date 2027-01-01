@@ -39,6 +39,19 @@ export async function createChatToolContext(input: ContextInput): Promise<ChatTo
     setCourseCovers: siteCourseCovers => {
       if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { siteCourseCovers })
     },
+    setImageProgress: status => {
+      if (!input.abort.aborted && !input.parentStepId) {
+        store.patchStep(target, messageId, input.call.id, { label: status === 'queued' ? '图片排队中' : '正在生成图片' })
+      }
+    },
+    addGeneratedImage: input.parentStepId || input.parentSessionId || input.jobId ? undefined : image => {
+      input.abort.throwIfAborted()
+      const message = store.liveSession(target)?.messages.find(row => row.id === messageId)
+      if (!message || message.role !== 'assistant') throw new Error('原对话已删除，无法保存生成的图片。')
+      const attachments = message.attachments ?? []
+      if (attachments.some(item => item.generatedBy?.toolCallId === input.call.id)) return
+      store.patchMessage(target, messageId, { attachments: [...attachments, image] })
+    },
     setCampusDirectory: (campusCovers, campusCatalogResult) => {
       if (!input.abort.aborted && !input.parentStepId) store.patchStep(target, messageId, input.call.id, { campusCovers, campusCatalogResult })
     },

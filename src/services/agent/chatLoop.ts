@@ -251,7 +251,8 @@ export const sendChatMessage = async (
     // and file contents never suggest a site, and a mention grants no access.
     const entry = !checkpoint && !options?.kind && !attachments?.length && isBrowserHome(currentUrl)
       ? await prepareTurn(abort.signal, () => websiteEntryHints(content).catch(() => undefined)) : undefined
-    const currentTools = () => availableAgentTools(assembleAgentTools(peekAppBrowserUrl(liveBrowserId())), useSettings().settings.search)
+    const currentTools = () => availableAgentTools(
+      assembleAgentTools(peekAppBrowserUrl(liveBrowserId()), undefined, modelConfigManager.getSettings?.()), useSettings().settings.search)
     const titleModel = initialTitle && isTopicMessage(userMessage)
       ? modelConfigManager.getSelectedAgentModel?.() || modelConfigManager.getSelectedTextModel?.() : null
     const loop = await runAgentTurnLoop({

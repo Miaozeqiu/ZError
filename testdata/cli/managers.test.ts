@@ -6,6 +6,24 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 const settle = async () => { const { nextTick } = await import('vue'); await nextTick(); await Promise.resolve() }
 describe('actual GUI configuration owners', () => {
   beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); f.read.mockResolvedValue(null); f.write.mockImplementation(async (_name, value) => clone(value)); f.invoke.mockResolvedValue(undefined) })
+  it('defaults existing profiles to motion on and restores a saved choice on restart', async () => {
+    f.read.mockResolvedValue({ theme: 'dark' })
+    const { settingsManager } = await import('../../src/services/app/settings')
+    await settingsManager.ready
+    expect(settingsManager.get('motion')).toBe('on')
+    settingsManager.set('motion', 'reduced')
+    await settingsManager.save()
+    const saved = f.write.mock.calls.at(-1)?.[1]
+    expect(saved).toMatchObject({ theme: 'dark', motion: 'reduced' })
+    vi.resetModules()
+    f.read.mockResolvedValue(saved)
+    const { settingsManager: restored } = await import('../../src/services/app/settings')
+    await restored.ready
+    expect(restored.get('motion')).toBe('reduced')
+    expect(() => restored.import('{"motion":true}')).toThrow()
+    restored.resetKey('motion')
+    expect(restored.get('motion')).toBe('on')
+  })
   it('GUI autosave and CLI commit cannot overwrite each other after delayed IO', async () => {
     const { settingsManager } = await import('../../src/services/app/settings'); await settingsManager.ready
     let release!: () => void

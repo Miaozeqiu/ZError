@@ -34,6 +34,14 @@ export const describeActivity = (name: string, args: any, status: ImportTaskStep
     label: status === 'running' ? '正在处理合成语音输入' : status === 'failed' ? '合成语音输入失败'
       : args?.action === 'cancel' ? '已取消合成语音输入' : args?.action === 'status' ? '已检查合成语音输入' : '已准备一次合成语音输入',
   }
+  if (name === 'generate_image') return {
+    target: extra?.display_name || args?.model || '默认生图模型',
+    label: status === 'running' ? '正在提交生图任务'
+      : extra?.status === 'uncertain' ? '生图结果待核对'
+      : extra?.status === 'expired' ? '图片已过期'
+      : extra?.status === 'failed' ? '图片生成失败，已退款'
+      : status === 'failed' ? '图片生成失败' : '已生成图片',
+  }
   if (name === 'synthesize_speech') return {
     target: extra?.voice || args?.language || '系统音色',
     label: status === 'running' ? '正在本地合成语音' : status === 'failed' ? '语音合成失败' : '已在本地合成语音',

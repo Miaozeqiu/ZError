@@ -169,7 +169,7 @@
   outline-offset: 2px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .model-config-footer button {
     transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 100ms ease;
   }
@@ -179,7 +179,7 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .model-config-footer button {
     transition: none;
   }
@@ -221,7 +221,7 @@
 @media (hover: hover) and (pointer: fine) {
   .account-dialog-cancel:hover { background: color-mix(in srgb, var(--text-primary) 15%, var(--platform-config-dialog-bg)); }
 }
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .account-dialog-cancel { transition: none; }
 }
 
@@ -595,7 +595,7 @@
   animation: popup-in 180ms cubic-bezier(0.2, 0.7, 0.2, 1) reverse both;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .dialog-overlay.dialog-overlay--vue.dialog-fade-enter-active,
   .dialog-overlay.dialog-overlay--vue.dialog-fade-leave-active,
   .dialog-overlay.dialog-overlay--vue.dialog-fade-enter-active .dialog-panel,

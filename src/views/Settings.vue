@@ -344,7 +344,7 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   pointer-events: none;
 }
 
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .page-switch-enter-active {
     z-index: 1;
     transition: opacity 200ms var(--workspace-ease), transform 240ms var(--workspace-ease);
@@ -374,7 +374,7 @@ useWorkspaceEvent('settings', 'open-model-settings', handleOpenModelSettings)
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .page-switch-enter-active,
   .page-switch-leave-active {
     transition: none;

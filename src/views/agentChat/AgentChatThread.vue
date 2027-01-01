@@ -23,7 +23,7 @@
               @graph="emit('graph')"
             />
             <div
-              v-for="{ message, sections, elapsed, timing, hasProcess } in displayedTurns"
+              v-for="{ message, sections, elapsed, timing, hasProcess, compactFailure, notice } in displayedTurns"
               :key="message.id"
               class="chat-turn"
               :class="`is-${message.role}`"
@@ -80,7 +80,7 @@
                   </template>
                 </div>
               </div>
-              <div v-else class="assistant-turn">
+              <div v-else class="assistant-turn" :class="{ 'is-failure-card': compactFailure }">
                 <button
                   v-if="hasProcess"
                   class="task-elapsed reasoning-toggle"
@@ -170,7 +170,10 @@
                                   @click="canExpandStep(step) && togglePanel($event, stepPanelStates, key)"
                                 >
                                   <span v-if="step.status === 'failed'" class="activity-icon" role="img" aria-label="步骤未成功">
-                                    <Icon icon="lucide:x" width="14" height="14" />
+                                    <svg v-if="compactFailure" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                                      <path fill="currentColor" fill-rule="evenodd" d="M8 15a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm-.75-10.5a.75.75 0 0 1 1.5 0V8a.75.75 0 0 1-1.5 0ZM8 12a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" />
+                                    </svg>
+                                    <Icon v-else icon="lucide:x" width="14" height="14" />
                                   </span>
                                   <span v-else class="activity-icon" aria-hidden="true">
                                     <Icon :icon="activityIconName(step.name)" width="14" height="14" />
@@ -345,6 +348,10 @@
                   </div>
                 </div>
 
+                <template v-for="item in message.attachments" :key="item.filePath">
+                  <AgentGeneratedImage v-if="item.generatedBy" :image="item" @preview="emit('preview-image', item)" />
+                </template>
+
                 <AgentQuizCard
                   v-for="homework in homeworkByMessage.get(message.id)"
                   :key="homework.assignmentId"
@@ -377,15 +384,20 @@
                 </div>
                 <div v-else-if="message.status === 'streaming' && message.awaitingVideo" class="assistant-notice" role="status">正在监控视频，等待完成后继续任务</div>
                 <AgentThinking v-else-if="waitingForReply(message)" />
-                <div v-if="message.status === 'done' && message.taskOutcome === 'blocked'" class="chat-stopped" role="status">任务受阻，未完成步骤已保留</div>
-                <div v-if="message.status === 'done' && message.taskOutcome === 'incomplete'" class="chat-stopped" role="status">任务未全部完成，可继续处理</div>
-                <div v-if="message.status === 'stopped'" class="chat-stopped">{{ message.stopReason === 'steer' ? '已按补充要求调整任务' : message.stopReason === 'browser-takeover' ? '已接管浏览器，自动操作已停止' : '已停止生成' }}</div>
                 <AgentChatError
                   v-if="message.error && hasTurnError(message)"
                   :message="message.error"
                   @open-model="emit('open-model')"
                 />
-                <button v-if="resumeId === message.id" type="button" class="resume-task" @click="emit('resume', message.id)">继续任务</button>
+                <div v-if="notice || resumeId === message.id" class="task-footer">
+                  <span v-if="notice" class="chat-stopped" role="status">{{ notice }}</span>
+                  <button v-if="resumeId === message.id" type="button" class="resume-task" @click="emit('resume', message.id)">
+                    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                      <path fill="currentColor" d="M2.5 2a1 1 0 0 1 1.52-.85l6.5 4a1 1 0 0 1 0 1.7l-6.5 4A1 1 0 0 1 2.5 10Z" />
+                    </svg>
+                    继续任务
+                  </button>
+                </div>
               </div>
             </div>
             <div class="chat-thread-spacer" aria-hidden="true"></div>
@@ -417,6 +429,7 @@ import { useThreadView } from './useThreadView'
 import { defineAsyncComponent, computed, ref, useId, watch, type ObjectDirective } from 'vue'
 import { Icon } from '@iconify/vue/offline'
 import AgentImportTemplateOffer from '../../components/agent/AgentImportTemplateOffer.vue'
+import AgentGeneratedImage from './AgentGeneratedImage.vue'
 import AgentLoginForm from '../../components/agent/AgentLoginForm.vue'
 import { chatLoginRequests, pendingWebsiteVerification } from '../../services/agent/chatLogin'
 import { activeChat, activeChatId, activeModelRequests, parseMessageParts } from '../../services/agent/chat'
@@ -579,6 +592,17 @@ const hasTurnFooter = (message: AgentChatMessage) => Boolean(
 )
 const siteCourses = computed(() => coursesByMessage(activeChat.value?.messages || []))
 const resumeId = computed(() => resumableTurn(activeChat.value?.messages || []))
+const taskNotice = (message: AgentChatMessage) => {
+  if (message.status === 'stopped') {
+    if (message.stopReason === 'steer') return '已按补充要求调整任务'
+    if (message.stopReason === 'browser-takeover') return '已接管浏览器，自动操作已停止'
+    return '已停止生成'
+  }
+  if (message.status !== 'done' || (message.taskOutcome !== 'blocked' && message.taskOutcome !== 'incomplete')) return ''
+  const pending = message.todos?.filter(item => item.status === 'pending').length
+  if (pending) return `还有 ${pending} 项未完成`
+  return message.taskOutcome === 'blocked' ? '任务受阻' : '任务未全部完成'
+}
 const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || [], hasTurnFooter)
   .filter(({ message }) => !message.inputUnavailable)
   .map(({ message, timeline, receipt }) => ({
@@ -590,7 +614,16 @@ const displayedTurns = computed(() => threadTurns(activeChat.value?.messages || 
   .map(({ message, timeline }) => {
     const reasoning = Boolean(message.reasoning)
     if (!isCompletedTask(message)) {
-      return { message, sections: [{ process: false, reasoning, timeline }], elapsed: '', timing: '', hasProcess: false }
+      const first = timeline[0]
+      // 单次操作的失败标题已经说明状态，长回复和多步骤任务保留正常阅读宽度。
+      const compactFailure = message.status === 'done' && (message.taskOutcome === 'blocked' || message.taskOutcome === 'incomplete')
+        && first?.type === 'step' && first.step.status === 'failed' && !first.group && !first.quiz && !first.catalog
+        && (timeline.length === 1 || (timeline.length === 2 && timeline[1].type === 'text'))
+        && message.content.length <= 200 && !message.todos?.length && !message.attachments?.length && !message.error
+      return {
+        message, sections: [{ process: false, reasoning, timeline }], elapsed: '', timing: '', hasProcess: false,
+        compactFailure, notice: compactFailure ? '' : taskNotice(message),
+      }
     }
     const progress = [], reply = []
     for (const block of timeline) {
@@ -826,32 +859,36 @@ defineExpose({
   max-width: 72%;
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .user-turn.is-entering {
-    transform-origin: right bottom;
-    transition: transform 240ms var(--chat-ease-out), opacity 240ms var(--chat-ease-out);
-  }
-
-  .user-turn.is-entering > .user-bubble:not(:first-child) {
-    transition: transform 200ms var(--chat-ease-out) 30ms, opacity 160ms var(--chat-ease-out) 30ms;
-  }
-
-  @starting-style {
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
     .user-turn.is-entering {
-      opacity: 0;
-      transform: translateY(14px) scale(.97);
+      transform-origin: right bottom;
+      transition: transform 240ms var(--chat-ease-out), opacity 240ms var(--chat-ease-out);
     }
+
     .user-turn.is-entering > .user-bubble:not(:first-child) {
-      opacity: 0;
-      transform: translateY(6px);
+      transition: transform 200ms var(--chat-ease-out) 30ms, opacity 160ms var(--chat-ease-out) 30ms;
+    }
+
+    @starting-style {
+      .user-turn.is-entering {
+        opacity: 0;
+        transform: translateY(14px) scale(.97);
+      }
+      .user-turn.is-entering > .user-bubble:not(:first-child) {
+        opacity: 0;
+        transform: translateY(6px);
+      }
     }
   }
 }
 
-@media (prefers-reduced-motion: reduce) and (forced-colors: none) {
-  .user-turn.is-entering { transition: opacity 120ms ease; }
-  @starting-style {
-    .user-turn.is-entering { opacity: 0; }
+@media (forced-colors: none) {
+  :where(html[data-motion="reduced"]) {
+    .user-turn.is-entering { transition: opacity 120ms ease; }
+    @starting-style {
+      .user-turn.is-entering { opacity: 0; }
+    }
   }
 }
 
@@ -1113,7 +1150,7 @@ button:focus-visible .search-results-chevron {
   transition: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .search-results-chevron,
   .reasoning-chevron,
   .disclosure-panel,
@@ -1834,26 +1871,68 @@ button:focus-visible .search-results-chevron {
   color: var(--color-success, #166534);
 }
 
+.assistant-turn.is-failure-card {
+  --assistant-turn-gap: 8px;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: min(100%, 390px);
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.is-failure-card .activity-text {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.is-failure-card .assistant-text {
+  color: color-mix(in srgb, var(--text-primary) 65%, var(--text-secondary));
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.task-footer {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 6px 12px;
+}
+
 .resume-task {
-  display: block;
-  margin-top: 6px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  color: var(--text-secondary);
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 12%, transparent);
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  user-select: none;
   cursor: pointer;
 }
 
 .resume-task:hover {
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-primary) 6%, var(--bg-primary));
+}
+
+.resume-task:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 2px;
 }
 
 .chat-stopped {
   font-size: 12px;
-  color: color-mix(in srgb, var(--text-primary, #2d3748) 42%, transparent);
+  color: var(--assistant-meta-color);
 }
 
 [data-theme="dark"] :deep(.folder-mention) {
@@ -1967,15 +2046,17 @@ button:focus-visible .search-results-chevron {
   border-color: color-mix(in srgb, var(--border-primary, #3d3d3f) 88%, transparent);
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .activity-text.is-live,
-  .study-eval-note.is-running {
-    animation: chat-think-pulse 1.2s ease-in-out infinite;
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
+    .activity-text.is-live,
+    .study-eval-note.is-running {
+      animation: chat-think-pulse 1.2s ease-in-out infinite;
+    }
   }
+}
 
-  @keyframes chat-think-pulse {
-    0%, 100% { opacity: 0.72; }
-    50% { opacity: 1; }
-  }
+@keyframes chat-think-pulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }
 </style>

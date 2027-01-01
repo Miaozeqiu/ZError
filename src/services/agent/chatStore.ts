@@ -3,7 +3,7 @@ import { releaseQuizSteps } from '../../utils/question/quizPractice'
 import { MAX_AGENT_IMAGES as MAX_COMPOSER_IMAGES } from './attachmentFiles'
 import { interruptRun } from './core/run'
 /** 会话列表、持久化、作曲栏。发送循环在 chatLoop.ts，不要把模型调用写回这里。 */
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import { readSecureDocument } from '../security/secureStore'
 import { CHAT_HISTORY_LIMIT, createChatPersistence, disposableChatIds } from './chatPersistence'
 import { restoreChatTitle } from './chatTitle'
@@ -11,7 +11,7 @@ import { browserControlState } from '../browser/control'
 import { saveTemporaryBrowsers } from '../browser/appBrowser'
 import type { ImportTaskStep } from '../app/importTasks'
 import { dropAllWatchQueues } from '../platform'
-import { cancelApprovalsForSession } from './agentApproval'
+import { cancelApprovalsForSession, setAutomaticApproval } from './agentApproval'
 import { wakeAgentWait } from './agentWait'
 import { stopWatchFor } from './chatWatch'
 import type {
@@ -31,7 +31,7 @@ export const sessions = ref<AgentChatSession[]>([])
 export const activeId = ref<string | null>(null)
 export const newChatDraft = ref<AgentChatSession | null>(null)
 export const chatListCollapsed = ref(false)
-export const chatAborts = new Map<string, AbortController>()
+export const chatAborts = shallowReactive(new Map<string, AbortController>())
 export const titleRequests = reactive(new Map<string, AbortController>())
 export const activeModelRequests = reactive(new Map<string, string>())
 export const composerAttachments = ref<AgentChatAttachment[]>([])
@@ -512,7 +512,7 @@ const offBrowserTakeover = watch(
   () => Object.values(browserControlState),
   (next, previous) => {
     for (const state of next) {
-      if (state.owner === 'user' && previous?.find(item => item.sessionId === state.sessionId)?.owner !== 'user') {
+      if (state.owner === 'user' && !state.idleHandoff && previous?.find(item => item.sessionId === state.sessionId)?.owner !== 'user') {
         stopChat(state.sessionId, 'browser-takeover')
       }
     }
@@ -578,6 +578,7 @@ const releaseQuizCache = (session: AgentChatSession) => {
 }
 
 const releaseChatMemory = (id: string) => {
+  setAutomaticApproval(id, false)
   titleRequests.get(id)?.abort()
   titleRequests.delete(id)
   void import('@tauri-apps/api/core').then(({ invoke }) => invoke('revoke_agent_documents', {sessionId: id})).catch(() => {})

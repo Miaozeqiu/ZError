@@ -445,7 +445,7 @@
   transform: translateX(16px);
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .list-fade-enter-active,
   .list-fade-leave-active,
   .list-next-enter-active,

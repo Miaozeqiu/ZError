@@ -90,7 +90,7 @@ button:focus-visible { outline: 2px solid currentColor; }
 @media (hover: hover) and (pointer: fine) {
   button:hover { background: var(--quiz-line); color: var(--text-primary); }
 }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   button:active:not(:focus-visible) { transform: scale(.96); }
 }
 @container (max-width: 345px) {

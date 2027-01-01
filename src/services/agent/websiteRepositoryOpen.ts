@@ -33,8 +33,8 @@ let catalogExpires = 0
 let loadingCatalog: Promise<void> | undefined
 let catalogError: unknown
 
-export async function findOpenWebsite(host: string, request: typeof fetch, strict = false) {
-  if (Date.now() >= catalogExpires || (strict && catalogError)) {
+async function loadOpenCatalog(request: typeof fetch, strict: boolean, refresh = false) {
+  if (refresh || Date.now() >= catalogExpires || (strict && catalogError)) {
     loadingCatalog ??= (async () => {
       const response = await request(catalogUrl, {
         headers: { Accept: 'application/json' }, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(12000),
@@ -58,9 +58,19 @@ export async function findOpenWebsite(host: string, request: typeof fetch, stric
     await loadingCatalog
   }
   if (strict && catalogError) throw catalogError
+  return catalog
+}
+
+export async function listOpenWebsites(request: typeof fetch, refresh = false) {
+  const entries = await loadOpenCatalog(request, true, refresh)
+  return Array.from(entries.values(), ({ id, name, host, source }) => ({ id, name, host, url: source.url }))
+}
+
+export async function findOpenWebsite(host: string, request: typeof fetch, strict = false) {
+  const entries = await loadOpenCatalog(request, strict)
   // Match locally, most specific domain first. Never send the visited URL to Open.
   for (let suffix = host; suffix.includes('.'); suffix = suffix.slice(suffix.indexOf('.') + 1)) {
-    const match = catalog.get(suffix)
+    const match = entries.get(suffix)
     if (match) return match
   }
   return undefined

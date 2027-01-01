@@ -212,6 +212,9 @@ onUnmounted(() => {
 .step.active .step-indicator {
   background: var(--stepper-active-text);
   color: white;
+}
+
+:where(html[data-motion="on"]) .step.active .step-indicator {
   animation: pulse-ring 2s infinite;
 }
 

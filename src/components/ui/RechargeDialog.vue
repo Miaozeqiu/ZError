@@ -258,7 +258,7 @@ onUnmounted(() => { stop(); document.removeEventListener('keydown', escape); win
 .recharge-order-actions { display: flex; justify-content: center; gap: 16px; }
 .recharge-error { font-size: 13px; color: var(--multi-model-tab-failed-text, #b94343); line-height: 1.6; margin: 12px 0 0; }
 .recharge-link { margin-top: 8px; padding: 4px 0; border: 0; background: transparent; color: var(--text-primary); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .recharge-product, .recharge-method { transition: background-color 140ms ease, box-shadow 140ms ease; }
 }
 @media (max-width: 420px) {

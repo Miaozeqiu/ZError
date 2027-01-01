@@ -760,7 +760,7 @@ td:first-child { color: var(--profile-muted); font-size: 12px; white-space: nowr
   white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .profile-button { transition: none; }
   .profile-page :deep(.profile-skeleton) { animation: none; }
 }

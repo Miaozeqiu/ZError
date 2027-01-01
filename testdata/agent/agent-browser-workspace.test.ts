@@ -9,7 +9,7 @@ const native = vi.hoisted(() => ({
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: native.listen }))
-vi.mock('../../src/services/platform/panelAccess', () => ({ agentWatchBusy: () => false }))
+vi.mock('../../src/services/platform/panelAccess', () => ({ agentWatchBusy: vi.fn(() => false) }))
 vi.mock('../../src/services/browser/appBrowser', () => {
   let serial = 0
   const list = () => JSON.parse(localStorage.getItem('test-tabs') || '[]')
@@ -43,18 +43,21 @@ import { activeChat, activeId, chatAborts, chatSessions, commitNewChatDraft, cre
 import { applyBrowserControl, browserControlState, setBrowserControl } from '../../src/services/browser/control'
 import { listAppBrowsers, saveTemporaryBrowsers } from '../../src/services/browser/appBrowser'
 import {
-  agentBrowserExpanded, bindChatBrowser, browserIdsForChat, currentAgentBrowsers,
+  agentBrowserExpanded, bindChatBrowser, browserIdsForChat, currentAgentBrowsers, currentBrowserSessionIdle,
   ensureAgentBrowser, startAgentBrowserWorkspace, retainCliBrowser, agentBrowserHasTasks, suspendAgentBrowsers,
 } from '../../src/services/agent/agentBrowser'
 import { assembleAgentTools, availableAgentTools } from '../../src/services/agent/tools'
 import { buildAgentSystemPrompt } from '../../src/services/agent/prompts'
 import { registerPackageWait } from '../../src/services/agent/websiteRuntime/submissionWait'
+import { clearTurnQueue, pauseUnsentTurn, pendingTurns } from '../../src/services/agent/turnInbox'
+import { agentWatchBusy } from '../../src/services/platform/panelAccess'
 
 describe('统一 Agent 浏览器工作区', () => {
   beforeEach(() => {
     localStorage.clear()
     for (const key of Object.keys(browserControlState)) delete browserControlState[key]
     chatAborts.clear()
+    vi.mocked(agentWatchBusy).mockReset()
     sessions.value = []
     activeId.value = null
     native.invoke.mockReset().mockResolvedValue(undefined)
@@ -64,6 +67,30 @@ describe('统一 Agent 浏览器工作区', () => {
       if (name === 'app-browser-state') native.state = handler
       return () => undefined
     })
+  })
+
+  it('控制权按当前对话判断，空闲交还保留暂停的消息', async () => {
+    const other = createChat()
+    const chat = createChat()
+    chatAborts.set(other.id, new AbortController())
+    expect(currentBrowserSessionIdle.value).toBe(true)
+    chatAborts.set(chat.id, new AbortController())
+    expect(currentBrowserSessionIdle.value).toBe(false)
+    chatAborts.delete(chat.id)
+    expect(currentBrowserSessionIdle.value).toBe(true)
+    pauseUnsentTurn(chat.id, { text: '等我修改' })
+    native.invoke.mockResolvedValueOnce({ sessionId: chat.id, owner: 'user', epoch: 1 })
+    await setBrowserControl('tab-test', chat.id, 'user', 'idle')
+    expect(pendingTurns(chat.id)).toHaveLength(1)
+    clearTurnQueue(chat.id)
+  })
+
+  it('同一会话的其它标签仍在监控时不交还控制权', () => {
+    const chat = createChat()
+    vi.mocked(agentWatchBusy).mockImplementation(id => id === 'video')
+    bindChatBrowser(chat.id, 'video')
+    bindChatBrowser(chat.id, 'page')
+    expect(currentBrowserSessionIdle.value).toBe(false)
   })
 
   it.each(['native', 'button'])('%s 接管立即停止当前回合，交还不续跑且不影响其它对话', async source => {

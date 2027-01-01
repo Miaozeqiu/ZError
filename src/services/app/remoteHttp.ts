@@ -1,4 +1,4 @@
-export const AUTH_API_BASE = 'https://app.zaizhexue.top'
+export const AUTH_API_BASE = 'https://backend.zerrorai.com'
 export const CAMPUS_API_BASE = 'https://campuses.zerror.cc'
 export const AUTH_TOKEN_KEY = 'zerror-auth-token'
 
@@ -57,18 +57,14 @@ const messageFrom = (data: unknown, fallback: string) => {
 }
 
 const mergeHeaders = (init?: RequestInit, withAuth = true) => {
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
+  const headers = new Headers(init?.headers)
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
+  if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
   }
-  if (init?.body && !(init.body instanceof FormData)) headers['Content-Type'] = 'application/json'
-  if (init?.headers) {
-    new Headers(init.headers).forEach((value, key) => {
-      headers[key] = value
-    })
-  }
-  const token = readStoredAuthToken()
-  if (withAuth && token && !headers.Authorization) {
-    headers.Authorization = `Bearer ${token}`
+  if (withAuth && !headers.has('Authorization')) {
+    const token = readStoredAuthToken()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
   }
   return headers
 }

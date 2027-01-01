@@ -13,6 +13,21 @@
       </div>
       <div class="setting-item">
         <div class="setting-info">
+          <h3 class="setting-title">界面动画</h3>
+          <p class="setting-description">仅影响 ZError 界面，不改变网页的动画设置。</p>
+        </div>
+        <div class="setting-control">
+          <SegmentedControl
+            class="motion-switch"
+            label="界面动画"
+            :options="motionOptions"
+            :model-value="settings.motion"
+            @update:model-value="setSetting('motion', $event)"
+          />
+        </div>
+      </div>
+      <div class="setting-item">
+        <div class="setting-info">
           <h3 class="setting-title">ZError CLI</h3>
           <p class="setting-description">安装后自动配置，可在终端使用 zerror 管理题库和运行 Agent。已有终端需要重新打开。</p>
           <p v-if="cliMessage" class="setting-description cli-install-message" role="status">{{ cliMessage }}</p>
@@ -30,10 +45,7 @@
         <div class="setting-control">
           <button type="button" class="settings-action" :disabled="skillCopying" @click="copySkillInstruction">{{ skillCopying ? '复制中…' : '复制安装语句' }}</button>
         </div>
-        <details class="skill-install-details">
-          <summary>查看安装语句</summary>
-          <pre class="skill-install-instruction" aria-label="Skill 安装语句">{{ skillInstallInstruction }}</pre>
-        </details>
+        <pre class="skill-install-instruction" aria-label="Skill 安装语句">{{ skillInstallInstruction }}</pre>
       </div>
     </div>
 
@@ -250,6 +262,8 @@ import { useSettingsManager } from '../../composables/useSettingsManager'
 import { useTheme } from '../../composables/useTheme'
 import { environmentDetector } from '../../services/app/environmentDetector'
 import ThemeSwitch from './GeneralSettings/ThemeSwitch.vue'
+import SegmentedControl from '../../components/ui/SegmentedControl.vue'
+import type { MotionMode } from '../../services/ui/motion'
 import Toggle from '../../components/ui/Toggle.vue'
 import FolderPickerDialog from '../../components/ui/FolderPickerDialog.vue'
 
@@ -316,6 +330,11 @@ const openCacheFolder = async () => {
 }
 // 设置管理
 const { settings, saveSettings, setSetting } = useSettingsManager()
+const motionOptions = [
+  { value: 'on', label: '开启' },
+  { value: 'system', label: '跟随系统' },
+  { value: 'reduced', label: '减少动画' },
+] as const satisfies readonly { value: MotionMode; label: string }[]
 const canOpenQuestionSaveFolder = computed(() => settings.value.questionSaveFolderId !== null && settings.value.questionSaveFolderId !== undefined)
 
 
@@ -391,20 +410,15 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.skill-install-details {
-  grid-column: 1 / -1;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.skill-install-details summary {
-  width: fit-content;
-  cursor: pointer;
+.motion-switch {
+  --segmented-radius: 999px;
+  --segmented-option-padding: 0.2rem 0.35rem;
 }
 
 .skill-install-instruction {
+  grid-column: 1 / -1;
   min-width: 0;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 14px 16px;
   border-radius: 10px;
   background: var(--bg-tertiary, #f4f4f5);

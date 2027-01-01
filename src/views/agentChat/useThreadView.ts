@@ -172,8 +172,8 @@ watch(input.chatId, async () => {
   clearThreadSelection(threadRef.value)
   await nextTick()
   threadScroll.bind()
+  scrollController.syncLayout()
   scheduleHighlight()
-  scheduleThreadFollow()
 })
 
 watch(
@@ -190,9 +190,8 @@ const observeThreadGrowth = () => {
   if (!pane || typeof ResizeObserver === 'undefined') return
   contentObserver?.disconnect()
   childObserver?.disconnect()
-  contentObserver = new ResizeObserver(() => {
-    scheduleThreadFollow()
-  })
+  // ResizeObserver 在绘制前执行，此时再排下一帧会让停止提示等高度变化闪动一次。
+  contentObserver = new ResizeObserver(scrollController.syncLayout)
   contentObserver.observe(pane)
   const observed = new Set<Element>()
   const watchChildren = () => {
@@ -217,9 +216,7 @@ onMounted(() => {
   threadScroll.bind()
   observeThreadGrowth()
   scheduleHighlight()
-  void nextTick(() => {
-    scheduleThreadFollow()
-  })
+  void nextTick(scrollController.syncLayout)
   document.addEventListener('pointerdown', onSelectionMenuPointerDown, true)
   document.addEventListener('keydown', onSelectionMenuKeydown)
 })

@@ -41,7 +41,7 @@ beforeEach(async () => {
   graphData.nodes[0].sketch!.caption = graphData.nodes[0].path
   Object.defineProperty(document, 'elementFromPoint', { value: vi.fn(() => null), configurable: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
-  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  document.documentElement.dataset.motion = 'reduced'
   // Real layout is verified separately in WKWebView; jsdom supplies only viewport dimensions.
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(700)
@@ -51,7 +51,7 @@ beforeEach(async () => {
   view = root.querySelector('.graph-scroll')!
   view.setPointerCapture = vi.fn()
 })
-afterEach(() => { app.unmount(); root.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); Reflect.deleteProperty(document, 'elementFromPoint'); Reflect.deleteProperty(navigator, 'clipboard') })
+afterEach(() => { app.unmount(); root.remove(); delete document.documentElement.dataset.motion; vi.restoreAllMocks(); vi.unstubAllGlobals(); Reflect.deleteProperty(document, 'elementFromPoint'); Reflect.deleteProperty(navigator, 'clipboard') })
 
 describe('website graph layout zoom', () => {
   it('keeps the world point under the cursor fixed through enlargement, reduction and limits', async () => {

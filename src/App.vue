@@ -21,6 +21,9 @@ import { initGlobalTheme } from "./composables/useTheme";
 import { useAppUpdate } from "./composables/useAppUpdate";
 import { agentBrowserExpanded } from './services/agent/agentBrowser';
 import { defineWorkspace, warmWorkspaces } from './services/ui/workspaceLoader';
+import { useInterfaceMotion } from './services/ui/motion';
+
+useInterfaceMotion(() => settingsManager.get('motion'));
 
 const Settings = defineWorkspace(() => import('./views/Settings.vue'));
 const QuestionBank = defineWorkspace(() => import('./views/QuestionBank.vue'));
@@ -37,8 +40,8 @@ onMounted(() => {
 onUnmounted(() => stopWarming?.())
 
 // 当前活跃的页面
-const activeTab = ref('home');
-const visitedWorkspaces = reactive(new Set(['home']));
+const activeTab = ref('agent');
+const visitedWorkspaces = reactive(new Set([activeTab.value]));
 // 顶层 tab 切换时用于触发各视图折叠的触发器
 const collapseTrigger = ref(0);
 const questionBankFocusFolderId = ref<number | null>(null);
@@ -486,7 +489,7 @@ html[data-window-backdrop="mica"] .app-container {
 }
 
 /* 首次异步挂载和 v-show 再次显示都从实际页面开始。保持原生浏览器的坐标不变。 */
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .content-view > :not(.workspace-loading) {
     transition:
       opacity 200ms var(--workspace-ease),

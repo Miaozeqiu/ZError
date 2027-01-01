@@ -5,12 +5,12 @@ import { listen } from '@tauri-apps/api/event'
 import { invalidatePageSnap } from './engine/pageSnap'
 import { rememberPageRefs } from './engine/refs'
 
-export type BrowserControlState = { sessionId: string; owner: 'agent' | 'user'; epoch: number; revision: number }
+type NativeControl = { sessionId: string; owner: 'agent' | 'user'; epoch: number }
+export type BrowserControlState = NativeControl & { revision: number; idleHandoff?: boolean }
 export const browserControlState = reactive<Record<string, BrowserControlState>>({})
 export const controlForSession = (sessionId: string) => browserControlState[sessionId]
 export const browserControlRevision = (sessionId: string) => controlForSession(sessionId)?.revision || 0
 export const userControlsBrowser = (sessionId: string) => controlForSession(sessionId)?.owner === 'user'
-type NativeControl = Omit<BrowserControlState, 'revision'>
 const registered = new Map<string, Set<string>>()
 const resuming = new Set<string>()
 const controlRequests = new Map<string, symbol>()
@@ -47,14 +47,15 @@ export const registerBrowserControl = async (id: string, sessionId: string) => {
   tabs.add(id); registered.set(sessionId, tabs)
   applyBrowserControl(await invoke<NativeControl>('browser_control_register', { id, sessionId }))
 }
-export const setBrowserControl = async (id: string, sessionId: string, owner: 'agent' | 'user') => {
+export const setBrowserControl = async (id: string, sessionId: string, owner: 'agent' | 'user', source?: 'idle') => {
   const request = Symbol()
   controlRequests.set(sessionId, request)
   let handoffEpoch: number | undefined
-  if (owner === 'user' && !userControlsBrowser(sessionId)) {
+  const prev = controlForSession(sessionId)
+  if (owner === 'user' && prev?.owner !== 'user') {
     // 工具入口先暂停，不能等 IPC 往返结束才阻止排队中的操作。
-    const prev = controlForSession(sessionId)
-    browserControlState[sessionId] = { sessionId, owner, epoch: prev?.epoch || 0, revision: (prev?.revision || 0) + 1 }
+    // 空闲交还不应触发 stopChat 清空待发送消息。原生确认仍沿用同一份用户控制权。
+    browserControlState[sessionId] = { sessionId, owner, epoch: prev?.epoch || 0, revision: (prev?.revision || 0) + 1, idleHandoff: source === 'idle' }
     invalidate(sessionId)
   }
   if (owner === 'agent') resuming.add(sessionId)
@@ -68,11 +69,18 @@ export const setBrowserControl = async (id: string, sessionId: string, owner: 'a
       const page = await readBrowserPage(id, { controlEpoch: state.epoch })
       if ('error' in page && page.error) throw new Error(String(page.error))
     }
-    resuming.delete(sessionId)
+    if (controlRequests.get(sessionId) === request) resuming.delete(sessionId)
     applyBrowserControl(state)
     return state
   } catch (error) {
-    resuming.delete(sessionId)
+    if (controlRequests.get(sessionId) === request) {
+      resuming.delete(sessionId)
+      const current = controlForSession(sessionId)
+      if (owner === 'user' && current?.idleHandoff && current.epoch === (prev?.epoch || 0)) {
+        if (prev) browserControlState[sessionId] = { ...prev, revision: current.revision + 1 }
+        else delete browserControlState[sessionId]
+      }
+    }
     if (owner === 'agent' && controlRequests.get(sessionId) === request
       && (handoffEpoch == null || (controlForSession(sessionId)?.epoch || 0) <= handoffEpoch)) {
       const state = await invoke<NativeControl>('browser_control_set', { id, owner: 'user' }).catch(() => undefined)

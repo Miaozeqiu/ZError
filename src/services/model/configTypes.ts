@@ -10,6 +10,17 @@ type BuiltinApiProtocol = Exclude<ApiProtocol, 'custom'>
 export const isBuiltinApiProtocol = (protocol: unknown): protocol is BuiltinApiProtocol =>
   protocol === 'openai-chat' || protocol === 'openai-response' || protocol === 'anthropic'
 
+/** 图片输出与对话模型的图片输入能力独立，不能送给 chat/completions。 */
+export interface ImageModel {
+  id: string
+  modelId: string
+  displayName: string
+  category: 'image'
+  apiProtocol: 'openai-images'
+  endpoint: string
+  questionCallsPerImage?: number
+}
+
 export interface AIPlatform {
   id: string
   name: string
@@ -21,6 +32,7 @@ export interface AIPlatform {
   apiKey: string
   enabled: boolean
   models: AIModel[]
+  imageModels?: ImageModel[]
   /** 平台级协议；该平台下所有模型共用 */
   apiProtocol?: ApiProtocol
   remoteApiProtocol?: BuiltinApiProtocol
@@ -107,12 +119,15 @@ export const resolveModelApiProtocol = (
 export interface ModelSettings {
   /** 密钥由 DeepSeek 官方模型和联网搜索共用。 */
   deepseekApiKey?: string
+  /** 只记录本机手动切换过的平台，未切换的平台跟随密钥状态。 */
+  platformEnabledOverrides?: Record<string, boolean>
   selectedTextModel: string | null    // 选中的文本模型（向后兼容，等于 selectedTextModels[0] 或 null）
   selectedTextModels: string[]        // 答题模型列表，沿用旧配置字段名
   selectedSummaryModel: string | null // 选中的总结模型（向后兼容，等于 selectedSummaryModels[0] 或 null）
   selectedSummaryModels: string[]     // 选中的总结模型列表（最多5个）
   selectedVisionModel?: string | null // 旧配置字段，加载后合并到答题模型
   selectedAgentModel: string | null   // agent 使用的模型（文本或视觉）
+  selectedImageModel?: string | null // 默认生图模型的目录 ID
   platforms: AIPlatform[]
   globalSettings: {
     timeout: number

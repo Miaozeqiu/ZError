@@ -18,6 +18,8 @@ const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   selectedSummaryModel: null,
   selectedSummaryModels: [],
   selectedAgentModel: null,
+  selectedImageModel: null,
+  platformEnabledOverrides: {},
   platforms: [createZEDefaultPlatform()],
   globalSettings: {
     timeout: 30000,
@@ -30,6 +32,11 @@ const DEFAULT_MODEL_SETTINGS: ModelSettings = {
 
 // 模型配置存储键
 const MODEL_SETTINGS_STORAGE_KEY = 'model_settings'
+
+// 旧版默认全部开启，只有关闭状态能确定是用户主动选择的。
+const platformOverrides = (saved: ModelSettings) => saved.platformEnabledOverrides ?? Object.fromEntries(
+  (saved.platforms || []).filter(platform => platform.enabled === false).map(platform => [platform.id, false])
+)
 
 /**
  * 模型配置管理器类
@@ -71,12 +78,13 @@ class ModelConfigManager {
       const saved = await readSecureDocument<ModelSettings>('model_settings', MODEL_SETTINGS_STORAGE_KEY)
       if (saved) {
         Object.assign(this.settings, { ...DEFAULT_MODEL_SETTINGS, ...saved,
+          platformEnabledOverrides: platformOverrides(saved),
           platforms: includeBuiltinPlatforms(sanitizeStoredPlatforms(saved.platforms || []), saved.deletedPredefinedPlatforms) })
-        this.normalizeSelectedModels()
       }
       this.settings.deepseekApiKey ??= this.settings.platforms
         .find(platform => usesSharedDeepSeekKey(platform) && platform.apiKey)?.apiKey
         || settingsManager.getSettings().search.deepseekApiKey || ''
+      this.normalizeSelectedModels()
       this.hydrated = true
     } catch { /* secureStorageState reports the failure; never overwrite unread data */ }
   }
@@ -98,8 +106,8 @@ class ModelConfigManager {
     return uniqueIds
   }
 
-  private autoDetectEnableThinking(): void {
-    for (const platform of this.settings.platforms) {
+  private autoDetectEnableThinking(settings: ModelSettings): void {
+    for (const platform of settings.platforms) {
       for (const model of platform.models || []) {
         // 用户已明确设置过（true/false）则不再覆盖，避免“关闭思考”被启动/同步逻辑改回开启
         if (typeof model.enableThinking === 'boolean') continue
@@ -119,21 +127,26 @@ class ModelConfigManager {
     }
   }
 
-  private normalizeSelectedModels(): void {
-    this.autoDetectEnableThinking()
-    const enabledPlatforms = this.settings.platforms.filter(platform => platform.enabled !== false)
+  private normalizeSelectedModels(settings = this.settings): void {
+    for (const platform of settings.platforms) {
+      const override = settings.platformEnabledOverrides?.[platform.id]
+      const key = usesSharedDeepSeekKey(platform) ? settings.deepseekApiKey : platform.apiKey
+      platform.enabled = typeof override === 'boolean' ? override : isZEPlatform(platform) || Boolean(key?.trim())
+    }
+    this.autoDetectEnableThinking(settings)
+    const enabledPlatforms = settings.platforms.filter(platform => platform.enabled)
     const allModels = enabledPlatforms.flatMap(platform => platform.models || [])
     const enabledModels = allModels.filter(model => model.enabled !== false)
     const enabledModelIds = new Set(enabledModels.map(model => model.id))
-    const legacyVisionId = this.settings.selectedVisionModel
+    const legacyVisionId = settings.selectedVisionModel
     const legacyVision = legacyVisionId
       ? enabledModels.find(model => model.id === legacyVisionId && modelHasVision(model))
       : undefined
 
     const normalizedAnswerModels = this.dedupeAndFilterModelIds(
       [
-        ...(this.settings.selectedTextModels || []),
-        this.settings.selectedTextModel,
+        ...(settings.selectedTextModels || []),
+        settings.selectedTextModel,
         legacyVision?.id,
       ],
       enabledModelIds,
@@ -142,21 +155,25 @@ class ModelConfigManager {
 
     const normalizedSummaryModels = this.dedupeAndFilterModelIds(
       [
-        ...(this.settings.selectedSummaryModels || []),
-        ...(this.settings.selectedSummaryModel ? [this.settings.selectedSummaryModel] : [])
+        ...(settings.selectedSummaryModels || []),
+        ...(settings.selectedSummaryModel ? [settings.selectedSummaryModel] : [])
       ],
       enabledModelIds,
       1
     )
 
-    this.settings.selectedTextModels = normalizedAnswerModels
-    this.settings.selectedTextModel = normalizedAnswerModels[0] || null
-    this.settings.selectedSummaryModels = normalizedSummaryModels
-    this.settings.selectedSummaryModel = normalizedSummaryModels[0] || null
-    delete this.settings.selectedVisionModel
-    this.settings.selectedAgentModel = this.settings.selectedAgentModel && enabledModelIds.has(this.settings.selectedAgentModel)
-      ? this.settings.selectedAgentModel
+    settings.selectedTextModels = normalizedAnswerModels
+    settings.selectedTextModel = normalizedAnswerModels[0] || null
+    settings.selectedSummaryModels = normalizedSummaryModels
+    settings.selectedSummaryModel = normalizedSummaryModels[0] || null
+    delete settings.selectedVisionModel
+    settings.selectedAgentModel = settings.selectedAgentModel && enabledModelIds.has(settings.selectedAgentModel)
+      ? settings.selectedAgentModel
       : null
+    const images = settings.platforms.find(isZEPlatform)?.imageModels ?? []
+    if (!images.some(model => model.id === settings.selectedImageModel)) {
+      settings.selectedImageModel = images[0]?.id ?? null
+    }
   }
 
   private clearSelectedModelsForPlatform(platformId: string): void {
@@ -241,7 +258,10 @@ class ModelConfigManager {
   }
 
   commit(mutate: (draft: ModelSettings) => void | Promise<void>): Promise<ModelSettings> {
-    return this.persistence.commit(mutate).then(saved => { this.notifyListeners(); return saved })
+    return this.persistence.commit(async draft => {
+      await mutate(draft)
+      this.normalizeSelectedModels(draft)
+    }).then(saved => { this.notifyListeners(); return saved })
   }
 
   save(): Promise<void> {
@@ -295,6 +315,7 @@ class ModelConfigManager {
 
   setDeepSeekApiKey(key: string): void {
     this.settings.deepseekApiKey = key
+    this.normalizeSelectedModels()
   }
 
   /**
@@ -472,14 +493,14 @@ class ModelConfigManager {
   /**
    * 添加自定义平台
    */
-  addPlatform(platform: Omit<AIPlatform, 'id'>): string {
+  addPlatform(platform: Omit<AIPlatform, 'id' | 'enabled'>): string {
     const id = `custom_${Date.now()}`
     const apiProtocol = inferPlatformApiProtocol(platform)
     const newPlatform: AIPlatform = {
       ...platform,
       id,
       displayName: platform.name,
-      enabled: platform.enabled ?? true,
+      enabled: Boolean(platform.apiKey?.trim()),
       isRemote: false,
       apiProtocol,
       models: (platform.models || []).map((model) => ({ ...model, apiProtocol }))
@@ -523,10 +544,13 @@ class ModelConfigManager {
     const platform = this.settings.platforms.find(p => p.id === platformId)
     if (platform) {
       if (updates.apiKey !== undefined && usesSharedDeepSeekKey({ ...platform, ...updates })) {
-        this.setDeepSeekApiKey(updates.apiKey)
+        this.settings.deepseekApiKey = updates.apiKey
         updates = { ...updates, apiKey: '' }
       }
       const wasEnabled = platform.enabled !== false
+      if (typeof updates.enabled === 'boolean') {
+        this.settings.platformEnabledOverrides = { ...this.settings.platformEnabledOverrides, [platformId]: updates.enabled }
+      }
       Object.assign(platform, updates)
       if (isZEPlatform(platform)) Object.assign(platform, normalizeZEPlatform(platform))
       if (platform.isRemote && updates.baseUrl !== undefined) {
@@ -560,6 +584,7 @@ class ModelConfigManager {
     const duplicatedModelIds = new Set(duplicatedPlatforms.flatMap(platform => (platform.models || []).map(model => model.id)))
 
     this.settings.platforms = this.settings.platforms.filter(platform => platform.id !== platformId)
+    delete this.settings.platformEnabledOverrides?.[platformId]
     this.settings.selectedTextModels = (this.settings.selectedTextModels || []).filter(id => !duplicatedModelIds.has(id))
     this.settings.selectedSummaryModels = (this.settings.selectedSummaryModels || []).filter(id => !duplicatedModelIds.has(id))
 
@@ -657,6 +682,7 @@ class ModelConfigManager {
         Object.assign(this.settings, {
           ...DEFAULT_MODEL_SETTINGS,
           ...importedSettings,
+          platformEnabledOverrides: platformOverrides(importedSettings),
           deepseekApiKey: this.settings.deepseekApiKey,
           platforms: includeBuiltinPlatforms(sanitizeStoredPlatforms(importedSettings.platforms || []), importedSettings.deletedPredefinedPlatforms),
         })

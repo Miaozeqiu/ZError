@@ -79,18 +79,21 @@ defineProps<{ title: string; meta: string; open: boolean }>()
   }
 }
 
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .quiz-entry:not(:focus-visible) {
-    transition: transform 120ms var(--disclosure-feedback), background-color 120ms ease;
+@media (forced-colors: none) {
+  :where(html[data-motion="on"]) {
+    .quiz-entry:not(:focus-visible) {
+      transition: transform 120ms var(--disclosure-feedback), background-color 120ms ease;
+    }
+    .quiz-entry:active:not(:focus-visible) { transform: scale(.985); }
   }
-  .quiz-entry:active:not(:focus-visible) { transform: scale(.985); }
 }
 
-@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+:where(html[data-motion="reduced"]) {
   .quiz-entry, .quiz-entry * { transition: none; }
 }
 
 @media (forced-colors: active) {
+  .quiz-entry, .quiz-entry * { transition: none; }
   .quiz-entry { border: 1px solid ButtonText; }
 }
 </style>

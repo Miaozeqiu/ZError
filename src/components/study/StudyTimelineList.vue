@@ -22,6 +22,7 @@
 
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
+import { prefersReducedMotion } from '../../services/ui/motion'
 
 export type StudyTimelineItem = {
   key: string
@@ -61,7 +62,6 @@ const measureDay = (key: string) => {
 }
 
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3
-const reduceMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 let scrollAnim = 0
 let scrolling = false
@@ -79,7 +79,7 @@ const jumpToDay = (key: string) => {
   if (raw == null) return
   const clamp = (value: number) => Math.max(0, Math.min(value, Math.max(0, list.scrollHeight - list.clientHeight)))
   const target = clamp(raw)
-  if (reduceMotion() || Math.abs(target - list.scrollTop) < 2) {
+  if (prefersReducedMotion() || Math.abs(target - list.scrollTop) < 2) {
     cancelScrollAnim()
     list.scrollTop = target
     return

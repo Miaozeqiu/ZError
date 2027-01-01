@@ -1,7 +1,8 @@
 import type { AIPlatform, ModelSettings } from '../../model/configTypes'
+import { usesSharedDeepSeekKey } from '../../model/configKeyPolicy'
 import type { CliHandler, CliHandlerGroup, CliParams } from '../contracts'
 import { requiredText, webUrl } from '../values'
-import { platformNeedsLogin, ZE_DEFAULT_PLATFORM_ID } from '../../model/builtinPlatforms'
+import { platformNeedsLogin, selectImageModel, ZE_DEFAULT_PLATFORM_ID } from '../../model/builtinPlatforms'
 
 type Mutation = Exclude<keyof CliHandlerGroup<'models'>, 'models.list'>
 function mutateModel<M extends Mutation>(mutate: (settings: ModelSettings, p: CliParams<M>) => void): CliHandler<M> {
@@ -31,15 +32,20 @@ export const modelHandlers = {
     let platform = p.platformId ? platformOf(settings, p.platformId) : undefined
     if (platform?.isRemote) throw new Error('请创建自定义供应商，不能向远程供应商添加模型')
     if (!platform) {
-      platform = { id: `custom_${crypto.randomUUID()}`, name: requiredText(p.name, 'name'), displayName: requiredText(p.name, 'name'), baseUrl: webUrl(requiredText(p.baseUrl, 'baseUrl')), apiKey: p.apiKey || '', enabled: true, isRemote: false, apiProtocol: p.protocol || 'openai-chat', models: [] }
+      platform = { id: `custom_${crypto.randomUUID()}`, name: requiredText(p.name, 'name'), displayName: requiredText(p.name, 'name'), baseUrl: webUrl(requiredText(p.baseUrl, 'baseUrl')), apiKey: p.apiKey || '', enabled: Boolean(p.apiKey?.trim()), isRemote: false, apiProtocol: p.protocol || 'openai-chat', models: [] }
       settings.platforms.push(platform)
     }
     const modelId = requiredText(p.model.modelId, 'model.modelId')
     if (platform.models.some(row => row.modelId === modelId)) throw new Error('该供应商已存在此模型')
     platform.models.push({ id: `model_${crypto.randomUUID()}`, modelId, displayName: p.model.displayName || modelId, platformId: platform.id, maxTokens: p.model.maxTokens || 4096, temperature: 0.7, topP: 1, enabled: true, category: 'text', supportsTools: p.model.supportsTools ?? true, hasVision: p.model.hasVision ?? false, isRemote: false })
   }),
-  'models.key': mutateModel<'models.key'>((settings, p) => { platformOf(settings, p.platformId).apiKey = p.apiKey }),
+  'models.key': mutateModel<'models.key'>((settings, p) => {
+    const platform = platformOf(settings, p.platformId)
+    if (usesSharedDeepSeekKey(platform)) settings.deepseekApiKey = p.apiKey
+    else platform.apiKey = p.apiKey
+  }),
   'models.select': mutateModel<'models.select'>((settings, p) => {
+    if (p.role === 'image') return selectImageModel(settings, p.id)
     if (p.id !== null) {
       const platform = settings.platforms.find(row => row.models.some(model => model.id === p.id))
       const model = platform?.models.find(row => row.id === p.id)
@@ -66,6 +72,7 @@ export const modelHandlers = {
       settings.deletedPredefinedPlatforms = [...new Set([...(settings.deletedPredefinedPlatforms || []), p.platformId])]
     }
     settings.platforms = settings.platforms.filter(row => row.id !== p.platformId)
+    delete settings.platformEnabledOverrides?.[p.platformId]
     clearSelection(settings, new Set(platform.models.map(model => model.id)))
   }),
 } satisfies CliHandlerGroup<'models'>

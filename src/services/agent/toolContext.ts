@@ -18,6 +18,8 @@ export type ChatToolContext = {
   importGoalId?: string
   setCampusDirectory?: (covers: Record<number, string>, fullResult?: string) => void
   setCourseCovers?: (covers: Record<string, string>) => void
+  addGeneratedImage?: (image: AgentChatAttachment) => void
+  setImageProgress?: (status: 'queued' | 'processing') => void
   checkpointImport?: (progress: {result_id:string;file_id?:string;total:number;total_saved:number;remaining:number;complete:boolean;folderId:number}) => Promise<void>
   attachedFiles?: (includeHistory?: boolean) => AgentChatAttachment[]
   importSources?: () => string[]

@@ -19,7 +19,7 @@ export const PRACTICE_QUIZ_TOOLS = [
     type: 'function',
     function: {
       name: 'question_server',
-      description: '本机题库服务。config 含状态，ocs_json 完整配置。仅展示用 reply_directly，启停需确认。',
+      description: '本机题库服务。config 含状态，ocs_json 完整配置。仅展示用 reply_directly，启停由客户端按权限处理确认。',
       parameters: {
         type: 'object', additionalProperties: false, required: ['action'],
         properties: {

@@ -169,7 +169,7 @@
   50% { opacity: 1; }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:where(html[data-motion="reduced"]) {
   .study-status-kicker.is-eval {
     animation: none;
     opacity: 1;

@@ -1,9 +1,11 @@
 /** 模型设置页的 ref 袋。滚动条、测连通、图标、平台操作都改这里的状态。 */
-import { computed, ref } from 'vue'
-import type { AIModel, AIPlatform, ModelSelectionCategory, RemoteModelIconMapping } from '../../../services/model/config'
-import { platformNeedsLogin } from '../../../services/model/builtinPlatforms'
+import { computed, ref, watch } from 'vue'
+import type { AIModel, AIPlatform, ImageModel, ModelSelectionCategory, RemoteModelIconMapping } from '../../../services/model/config'
+import { isZEPlatform, platformNeedsLogin } from '../../../services/model/builtinPlatforms'
 import type { ModelConfigApi } from './types'
 import type { ModelTestMetrics, ModelTestResult } from './testModel'
+
+export type ModelSettingsCategory = ModelSelectionCategory | 'image'
 
 export const createModelSettingsState = (config: ModelConfigApi) => {
   const {
@@ -23,7 +25,14 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
   const selectedPlatform = ref<AIPlatform | null>(null)
   const selectedModel = ref<AIModel | null>(null)
   const showApiKey = ref(false)
-  const selectedCategory = ref<ModelSelectionCategory>('answer')
+  const selectedCategory = ref<ModelSettingsCategory>('answer')
+  const imageModels = computed(() => isZEPlatform(selectedPlatform.value) ? selectedPlatform.value?.imageModels ?? [] : [])
+  const hasImageModels = computed(() => imageModels.value.length > 0)
+  const imageSelectionError = ref('')
+  // 访客的分类栏会随远程目录一起卸载，在列表状态中处理回退。
+  watch(hasImageModels, available => {
+    if (!available && selectedCategory.value === 'image') selectedCategory.value = 'answer'
+  })
 
   const currentMultiModels = computed(() => {
     if (selectedCategory.value === 'answer') return answerModels.value
@@ -32,6 +41,9 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
   })
 
   const getPlatformSelectedCount = (platform: AIPlatform): number => {
+    if (selectedCategory.value === 'image') {
+      return isZEPlatform(platform) && platform.enabled && platform.imageModels?.some(model => model.id === config.settings.selectedImageModel) ? 1 : 0
+    }
     if (selectedCategory.value === 'agent') {
       return globalSelectedAgentModel.value?.platformId === platform.id ? 1 : 0
     }
@@ -39,13 +51,15 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
     return platform.models.filter((model) => ids.includes(model.id)).length
   }
 
-  const isCurrentCategoryModelSelected = (model: AIModel) => {
+  const isCurrentCategoryModelSelected = (model: AIModel | ImageModel) => {
+    if (model.category === 'image') return model.id === config.settings.selectedImageModel
     if (selectedCategory.value === 'summary') return isSummaryModelSelected(model.id)
     if (selectedCategory.value === 'agent') return isAgentModelSelected(model.id)
     return isTextModelSelected(model.id)
   }
 
   const filteredModels = computed(() => {
+    if (selectedCategory.value === 'image') return imageModels.value
     if (!selectedPlatform.value) return []
     return selectedPlatform.value.models || []
   })
@@ -97,6 +111,8 @@ export const createModelSettingsState = (config: ModelConfigApi) => {
     selectedModel,
     showApiKey,
     selectedCategory,
+    hasImageModels,
+    imageSelectionError,
     currentMultiModels,
     getPlatformSelectedCount,
     isCurrentCategoryModelSelected,

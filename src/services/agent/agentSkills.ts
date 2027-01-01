@@ -339,10 +339,16 @@ const removeLegacySkillOverrideFile = async (id: string) => {
   }
 }
 
-export const listSkillFiles = async (id: string): Promise<string[]> => {
+// 设置列表只消费已校验的本地快照。实际打开经验或调用工具仍走原有更新策略。
+type SkillReadOptions = { localOnly?: boolean }
+
+export const listSkillFiles = async (id: string, options: SkillReadOptions = {}): Promise<string[]> => {
   const item = skillItemOf(id)
   if (!item) return []
-  if (id === 'chaoxing') return (await listChaoxingRepositoryFiles()).sort((a, b) => a === SKILL_MAIN_FILE ? -1 : b === SKILL_MAIN_FILE ? 1 : a.localeCompare(b, 'en'))
+  if (id === 'chaoxing') {
+    const files = options.localOnly ? await repositoryForHost('chaoxing.com').list() : await listChaoxingRepositoryFiles()
+    return files.sort((a, b) => a === SKILL_MAIN_FILE ? -1 : b === SKILL_MAIN_FILE ? 1 : a.localeCompare(b, 'en'))
+  }
   const files = new Set<string>()
   if (item.builtin) {
     for (const path of listBundledSkillFiles(id)) files.add(path)
@@ -357,7 +363,8 @@ export const listSkillFiles = async (id: string): Promise<string[]> => {
   if (id === 'site-learn') for (const host of await websiteRepositoryHosts()) {
     if (host === 'chaoxing.com') continue
     for (const path of files) if (path.startsWith(`sites/${host}/`)) files.delete(path)
-    for (const path of await listWebsiteRepositoryFiles(host)) files.add(`sites/${host}/${path}`)
+    const paths = options.localOnly ? await repositoryForHost(host).list() : await listWebsiteRepositoryFiles(host)
+    for (const path of paths) files.add(`sites/${host}/${path}`)
   }
   return [...files].filter((path) => !isParserScriptPath(path) && (!item.builtin || isBuiltinRuntimeSkillFile(path))
     && !(id === 'chaoxing' && path.startsWith('sites/'))
@@ -428,10 +435,11 @@ const buildItems = async (config: SkillConfigFile): Promise<AgentSkillItem[]> =>
   for (const [id, def] of Object.entries(BUILTIN_SKILLS)) {
     if (id === 'chaoxing' && !hosts.includes('chaoxing.com')) continue
     const row = config.skills[id]
-    const customized = await hasSkillOverride(id)
+    const localMain = id === 'chaoxing' ? await repositoryForHost('chaoxing.com').read(SKILL_MAIN_FILE) : null
+    const customized = localMain ? websiteRepositoryState.changedPaths.length > 0 : await hasSkillOverride(id)
     let name = def.name
     let description = def.description
-    const markdown = id === 'chaoxing' ? await readStoredSkillMarkdown(id) : (customized ? await readSkillOverride(id) : null) || readBundledSkillFile(id, SKILL_MAIN_FILE)
+    const markdown = localMain ? localMain.content : (customized ? await readSkillOverride(id) : null) || readBundledSkillFile(id, SKILL_MAIN_FILE)
     if (markdown) {
       const parsed = parseSkillFrontmatter(markdown)
       if (parsed.displayName) name = parsed.displayName
@@ -829,7 +837,7 @@ export const getSkillDocument = async (id: string, siteHost?: string): Promise<S
   }
 }
 
-export const getSkillFileContent = async (id: string, relativePath: string): Promise<SkillFileContent | null> => {
+export const getSkillFileContent = async (id: string, relativePath: string, options: SkillReadOptions = {}): Promise<SkillFileContent | null> => {
   const item = skillItemOf(id)
   if (!item) return null
   const path = normalizeSkillRelativePath(relativePath || SKILL_MAIN_FILE)
@@ -837,10 +845,12 @@ export const getSkillFileContent = async (id: string, relativePath: string): Pro
   const repository = await resolveWebsiteRepositoryTarget(id, path)
   if (repository) {
     if (!isRepositoryPath(repository.path)) return null
-    const file = await readWebsiteRepositoryFile(repository.host, repository.path)
+    const file = options.localOnly
+      ? await repositoryForHost(repository.host).read(repository.path)
+      : await readWebsiteRepositoryFile(repository.host, repository.path)
     return file.content == null ? null : { id, path, content: file.content, readonly: false, repositoryVersion: file.version }
   }
-  const files = await listSkillFiles(id)
+  const files = await listSkillFiles(id, options)
   if (!files.includes(path)) return null
   let content = ''
   if (path === SKILL_MAIN_FILE) {

@@ -259,7 +259,7 @@ footer button:hover { background: var(--hover-bg); color: var(--text-primary); }
   .books { gap: 24px 18px; }
 }
 
-@media (prefers-reduced-motion: no-preference) {
+:where(html[data-motion="on"]) {
   .book:hover .cover { transform: rotateY(-9deg); }
   .book:active .cover { transform: rotateY(-20deg); }
   .shelf-leave-active .opening .cover {

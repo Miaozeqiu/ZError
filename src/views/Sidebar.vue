@@ -293,10 +293,12 @@ const ringStyle = computed(() => {
   }
 }
 
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .nav-item:not(.update-tip, :focus-visible)::before,
-  .nav-item.update-tip:not([aria-disabled="true"], :focus-visible) {
-    transition: background-color 120ms ease-out;
+@media (hover: hover) and (pointer: fine) {
+  :where(html[data-motion="on"]) {
+    .nav-item:not(.update-tip, :focus-visible)::before,
+    .nav-item.update-tip:not([aria-disabled="true"], :focus-visible) {
+      transition: background-color 120ms ease-out;
+    }
   }
 }
 
@@ -364,7 +366,7 @@ const ringStyle = computed(() => {
   transition: stroke-dashoffset 0.2s ease;
 }
 
-.fly-icon {
+:where(html[data-motion="on"]) .fly-icon {
   transform-origin: center;
   animation: fly-idle 3s ease-in-out infinite;
 }
