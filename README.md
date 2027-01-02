@@ -1,77 +1,102 @@
-
-
 <div align="center">
-  <img src="https://free.picui.cn/free/2026/03/30/69ca3ec05ae5f.ico" alt="ZError Logo" width="128">
-  <br>
-  <h2>ZError</h3>
-  <span>支持OCS网课助手的AI题库管理软件</span>
+  <img src="public/icons/app-icon.png" width="96" height="96" alt="ZError 图标">
+  <h1>ZError</h1>
+  <p><strong>用 AI 完成学习通、在浙学等平台的网课</strong><br>管理本地题库，支持 OCS 网课助手</p>
+  <p>
+    <a href="https://github.com/Miaozeqiu/ZError/releases/latest"><strong>下载最新版</strong></a> ·
+    <a href="https://app.zerror.cc/">官网</a> ·
+    <a href="https://www.bilibili.com/video/BV12PSQBLE5G">视频教程</a> ·
+    <a href="docs/cli.md">命令行文档</a>
+  </p>
 </div>
 
-## 项目简介
+![ZError 的 Agent 首页，提供完成网课、文件导入、题目讲解、出题练习和知识图谱等入口](docs/images/agent-home.png)
 
-安装版支持 [ZError CLI](docs/cli.md)，可从终端配置模型与网站账号、管理题库、运行 Agent 和调用浏览器工具。安装入口位于「设置 → 常规 → 命令行」。
+## 完成网课
 
-ZError是一款专为OCS网课助手设计的AI题库软件，可以方便地为OCS网课助手搭建本地AI题库。软件由Tauri架构开发，支持AI平台以及模型的自定义。
+在 **Agent → 新对话** 点击 **完成网课**，告诉 Agent 平台、课程名称和要完成的任务。也可以直接发消息。
 
-![软件首页](https://free.picui.cn/free/2025/11/09/691031b4dd824.png)
+- **学习通**　「帮我完成学习通《大学英语》第三章还没做完的任务，遇到测验先让我看答案。」
+- **在浙学**　「帮我把在浙学《高等数学》第二章的视频看完，再检查一下还有哪些任务没完成。」
 
-## 主要功能
+你可以在内置浏览器中查看进度，随时接管操作。使用内置 Agent 无需安装 OCS，也无需启动本机题库服务。
 
-- OCS题库配置
-- 自定义AI供应商以及AI模型
-- 本地题库管理与缓存
+**U 校园 AI** 支持播放课时视频、核对学习进度和完成练习。**智慧树** 目前支持查看课表、打开指定课程。
 
-## 题库管理
+在 **设置 → Agent 设置** 中可以管理[网站适配包](docs/website-repository.md)，并设置提交作业前是否需要确认。
 
-软件内置题库管理功能，支持题目编辑，文件夹分类。
+## 第一次使用
 
-![题库页面](https://free.picui.cn/free/2025/11/09/691031f9db6f9.png)
+从 [GitHub Releases](https://github.com/Miaozeqiu/ZError/releases/latest) 下载适合你电脑的安装包。
 
-## 使用教程
+- **Windows 10/11**（x64）下载 `.exe`
+- **macOS**（Apple Silicon）下载 `.dmg`
+- **Linux**（x64，实验性）下载 `.deb` 或 `.AppImage`
 
-https://www.bilibili.com/video/BV12PSQBLE5G
+打开 **设置 → 模型设置**，登录 ZE 默认平台，或启用其他平台并填写 API Key。要使用 Agent 完成网课或管理题库，请在 **Agent** 分类下选择一个模型。
 
-## 系统要求
+### 用 Agent 管理题库和复习
 
-- Windows 10/11
-- Linux（实验性，AppImage）
+- **导入题目**　拖入 Word 文档后说「把这些题放进『期末复习』文件夹，保留原答案，没给答案的先留空。」
+- **讲解题目**　粘贴题目截图后说「先给我一个提示，等我选完再逐项解释。」
+- **复习错题**　「从『期末复习』里挑 5 道我做错过的题，一次出一道。」
 
-## 安装方法
+导入后可以在 **题库** 里核对题干、修改答案或调整文件夹。处理图片题时，请选择支持视觉的模型。
 
-1. 从[官网](https://app.zerror.cc/)下载最新版本
-2. 运行安装程序
-3. 运行软件
+### 让 OCS 连接本机题库
 
-开发时在仓库根跑 `npm run rust:check` / `npm run rust:test`（会补上 pip 的 cmake/ninja 和 `CEF_PATH`）。
+1. 在 **模型设置 → 答题** 中至少选一个模型。答题模型和 Agent 模型分别设置。
+2. 打开左侧的 **本机题库服务**，点击 **启动**。
+3. 在同一页打开 **OCS 题库配置**，点击 **复制配置**，把完整的 JSON 粘贴到 OCS 网课助手的题库配置中。
 
-## Linux 构建
+查题时请保持服务运行。若 OCS 查不到题，先在 **本机题库服务** 查看请求记录。如果没有收到请求，检查端口是否一致。改过端口后，需要重新复制配置并更新到 OCS。
 
-Linux 默认构建 AppImage。需要提权时通过 Polkit 的 `pkexec` 请求；运行 AppImage 需要 FUSE 2，未安装时可使用 `APPIMAGE_EXTRACT_AND_RUN=1` 启动。
+## 命令行
 
-以 Debian/Ubuntu 为例安装构建依赖：
+桌面安装包自带 [ZError CLI](docs/cli.md)。首次打开软件后，新开一个终端即可使用。
 
-```bash
-sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
-bun install
-bun run tauri:build
+```sh
+zerror status
+zerror folders list
+zerror agent run "查找条件概率题" --wait
 ```
 
-产物位于 `src-tauri/target/release/bundle/appimage/`。也支持系统 OpenSSL 4.x。
+如果终端找不到 `zerror`，前往 **设置 → 常规设置 → ZError CLI**，点击 **修复命令行**，然后重新打开终端。
+
+## 开发与测试
+
+ZError 使用 Vue、TypeScript 和 Tauri。安装 Node.js 22、Rust 稳定版和对应平台的 Tauri 依赖后，在仓库根目录运行以下命令。
+
+```sh
+npm ci
+npm run tauri:dev
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run dev` / `npm run build` / `npm run preview` | 启动前端、检查类型并构建、预览构建结果 |
+| `npm run tauri:build` / `npm run tauri:build:win` | 构建桌面安装包 / 在 Windows 上打包 NSIS 并签署更新包 |
+| `npm test` / `npm run test:mcp` | 运行全部前端测试 / 搜索专项测试 |
+| `npm run rust:check` / `npm run rust:test` | 通过 Bash 脚本检查 Rust 代码 / 运行原生单元测试 |
+| `npm run test:release` | 执行前端、原生、CLI 与 Skill 安装升级回归 |
+
+<details>
+<summary>Linux 构建与 AppImage 启动</summary>
+
+以 Debian / Ubuntu 为例，先安装系统依赖，再在仓库根目录构建。
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libasound2-dev patchelf libsecret-tools
+npm ci
+npm run tauri:build -- --bundles appimage
+```
+
+AppImage 默认输出到 `src-tauri/target/release/bundle/appimage/`。运行时需要 FUSE 2，未安装时可用 `APPIMAGE_EXTRACT_AND_RUN=1 ./ZError.AppImage` 启动，请将文件名换成实际下载的文件名。需要提权时，软件通过 Polkit 的 `pkexec` 请求授权。
+
+</details>
+
+发布前请按[上线前测试说明](docs/release-testing.md)验证安装后的桌面流程。GitHub Actions 在当前提交通过回归和三平台安装包验证后签署更新包。
 
 ## 许可证
 
-本项目采用MIT许可证
-
-## 上线前回归
-
-运行 `npm run test:release` 检查全部前端、原生及 CLI Skill 安装升级场景。安装包的真实桌面流程使用 `--phase desktop --cli <包内 CLI>`，功能清单、报告及实机验收见 [上线前测试说明](docs/release-testing.md)。发布流水线必须等待当前提交的回归与三平台安装包验证通过。
-
-### npm 命令
-
-- `dev` / `build` / `preview`：前端开发、类型检查与构建、预览构建产物。
-- `tauri` / `tauri:dev` / `tauri:build`：原生 CLI 转发、桌面开发、包含平台后处理的桌面打包。
-- `tauri:build:win`：Windows 本地 NSIS 打包及更新签名。
-- `test` / `test:mcp` / `test:release`：全部前端测试、搜索专项、上线前回归。
-- `rust:check` / `rust:test`：本机原生检查与单元测试。
-
-外部 Agent 使用安装后的 `zerror` 命令，不依赖开发仓库的 npm 快捷命令。正式发布通过 GitHub Actions 校验并签署最终更新包。
+[MIT](LICENSE)
